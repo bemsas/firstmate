@@ -897,7 +897,6 @@ The worker launcher prepared a fresh task-private Codex home and trusted only it
 In both versions, the linked-worktree folder dialog showed the current worktree and the repository root where Codex would save trust.
 The check binds those paths to the recorded worktree and its registered primary Git checkout.
 On 0.172.0 the caret and selection moved together in the raw Herdr viewport with reverse video, indexed color, and RGB color.
-A watcher invocation binds one native Codex executable, and a worker running a different executable is refused before hook discovery or input.
 On 0.172.0, both source-home `features.hooks` settings produced the same guard-only initial trust, project-hook review and automatic readiness with the loopback Responses fixture.
 
 ```text
@@ -909,9 +908,15 @@ enter - dialog cleared and exact hook hashes trusted
 ok - fresh linked worker ran only the approved project hook, processed its loopback brief, and signaled turn end
 ```
 
+A second Herdr 0.9.5 lab run on 2026-11-24 enrolled both native releases through repeated `--codex-bin` arguments.
+One dry-run sweep verified both live workers' folder dialogs, and another verified both hook dialogs and their native pending inventories.
+A third recorded pane held a verified lone shell and produced no output in either sweep.
+A single-path dry run against the live worker from the other release still refused before viewport capture or hook discovery.
+
 `tests/fm-codex-trust-desktop.test.sh` drives the executable through an isolated linked Git worktree, a real Linux foreground process, and Herdr and app-server fixtures.
 The portable regression replays the styled five-hook viewport captured on 2026-11-20 with Herdr 0.9.5 and codex-cli 0.171.0, including its `enter confirm · esc skip` footer.
 It also replays the full native 0.172.0 folder and hook viewports captured on 2026-11-24, and exercises mismatched paths, a clipped viewport, a misleading copy, unexpected controls, a different selection and an unrelated binary or version.
+Its mixed-release fixture verifies the foreground binary used for selection and hook discovery and rejects a same-PID exec during viewport capture.
 
 ### Stop response parsing
 

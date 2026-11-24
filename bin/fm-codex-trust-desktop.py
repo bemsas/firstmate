@@ -7,7 +7,8 @@ and keeps a private, fsynced JSONL journal under Main/state/codex-trust-desktop.
 The Herdr adapter owns the idle-shell proof used to skip retired endpoints.
 --task limits an attended check to HOME_ID/TASK (main, ops, or a local registry
 ID). The watcher leaves it unset. See configuration.md for registration.
-One invocation uses a single pinned native Codex binary.
+Repeat --codex-bin to enroll one exact canonical native path per supported
+release. The foreground executable selects the release for each pane.
 """
 
 import argparse
@@ -89,6 +90,51 @@ def canonical(path):
     if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_dir():
         raise Refusal("directory is not a canonical path")
     return path
+
+
+def inode(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino
+
+
+def executable_inode(path):
+    if (not path.is_absolute() or path.resolve(strict=True) != path
+            or not path.is_file() or not os.access(path, os.X_OK)):
+        raise Refusal("native Codex requires an absolute canonical executable path")
+    return inode(path)
+
+
+@dataclass(frozen=True)
+class CodexBinary:
+    path: Path
+    version: str
+    file_id: tuple
+
+    def verify(self):
+        if executable_inode(self.path) != self.file_id:
+            raise Refusal("enrolled native Codex executable changed")
+
+
+def enroll_codex(paths):
+    binaries, files, versions = {}, set(), set()
+    for spelling in paths:
+        path = Path(spelling)
+        if str(path) != spelling:
+            raise Refusal("native Codex requires an absolute canonical executable path")
+        file_id = executable_inode(path)
+        if file_id in files:
+            raise Refusal("native Codex executable was enrolled more than once")
+        version = command(path, "--version").removesuffix("\n")
+        if version not in CODEX_VERSIONS:
+            raise Refusal("requires a verified native Codex version: " + " or ".join(CODEX_VERSIONS))
+        if version in versions:
+            raise Refusal("only one native Codex executable per verified release can be enrolled")
+        binary = CodexBinary(path, version, file_id)
+        binary.verify()
+        binaries[spelling] = binary
+        files.add(file_id)
+        versions.add(version)
+    return binaries
 
 
 def registry(main, ops):
@@ -320,13 +366,18 @@ def modal(screen, worktree, project, version):
     return None
 
 
-def process(pid, pgid, task, codex):
+def process(pid, pgid, task, binaries):
     proc = Path("/proc") / str(pid)
     stamp = (proc / "stat").read_text().rsplit(") ", 1)[1].split()
-    if (not own(proc, stat.S_ISDIR) or (proc / "exe").resolve(strict=True) != codex
+    exe = proc / "exe"
+    if not own(proc, stat.S_ISDIR):
+        raise Refusal("foreground process is not the expected native Codex worker")
+    codex = binaries.get(os.readlink(exe))
+    if (codex is None or inode(exe) != codex.file_id
             or (proc / "cwd").resolve(strict=True) != task.worktree
             or int(stamp[2]) != pgid or int(stamp[5]) != pgid or int(stamp[4]) == 0):
         raise Refusal("foreground process is not the expected native Codex worker")
+    codex.verify()
     expected = {"FM_TASK_ID": task.task, "FM_TASK_INBOX": str(task.home / "state" / f"{task.task}.inbox"),
                 "CODEX_HOME": str(task.private), "HERDR_PANE_ID": task.target["pane"]}
     entries = (proc / "environ").read_bytes().split(b"\0")
@@ -351,13 +402,24 @@ def process(pid, pgid, task, codex):
         elif arg not in {"--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox",
                          "resume", "--last"}:
             raise Refusal("worker uses an unrecognized Codex launch shape")
-    return stamp[19]
+    return stamp[19], codex
+
+
+@dataclass(frozen=True)
+class Identity:
+    git_dir: Path
+    shell: int
+    pgid: int
+    pid: int
+    start: str
+    terminal: str
+    codex: CodexBinary
 
 
 class Desktop:
-    def __init__(self, main, ops, herdr, codex):
-        self.main, self.ops, self.herdr, self.codex = main, ops, herdr, codex
-        self.codex_version = None
+    def __init__(self, main, ops, herdr):
+        self.main, self.ops, self.herdr = main, ops, herdr
+        self.binaries = {}
         self.discover = None
 
     def call(self, task, *args, raw=False):
@@ -424,11 +486,11 @@ fm_backend_herdr_pane_idle_shell_sample "$2" "$3"
         pid = candidates[0]["pid"]
         if pid <= 1 or candidates[0]["cwd"] != str(task.worktree):
             raise Refusal("foreground Codex worktree differs from its owner record")
-        start = process(pid, pgid, task, self.codex)
+        start, codex = process(pid, pgid, task, self.binaries)
         view = self.pane(task)
         if view.get("agent") != "codex" or view["scroll"]["offset_from_bottom"] != 0:
             raise Refusal("Herdr pane identity, foreground directory, or visible viewport changed")
-        return (git_dir, shell, pgid, pid, start, view["terminal_id"])
+        return Identity(git_dir, shell, pgid, pid, start, view["terminal_id"], codex)
 
     def observe(self, task, expected=None):
         identity = self.identity(task, allow_retired=expected is None)
@@ -437,7 +499,7 @@ fm_backend_herdr_pane_idle_shell_sample "$2" "$3"
         if expected is not None and identity != expected:
             raise Refusal("pane or foreground process changed")
         screen = self.call(task, "pane", "read", task.target["pane"], "--source", "visible", "--raw", raw=True)
-        result = modal(screen, task.worktree, task.project, self.codex_version)
+        result = modal(screen, task.worktree, task.project, identity.codex.version)
         if self.identity(task) != identity:
             raise Refusal("pane identity changed while reading the viewport")
         return identity, result
@@ -450,11 +512,13 @@ subagentStop stop interrupt
 """.split())
 
 
-def hook_inventory(desktop, task):
+def hook_inventory(desktop, task, codex):
     if desktop.discover is None:
         desktop.discover = runpy.run_path(str(BIN / "fm-codex-worker.py"))["discover"]
     try:
-        entries = desktop.discover(str(desktop.codex), str(task.worktree), task.private, timeout=3)["data"]
+        codex.verify()
+        entries = desktop.discover(str(codex.path), str(task.worktree), task.private, timeout=3)["data"]
+        codex.verify()
         entry, = entries
         if entry["cwd"] != str(task.worktree) or entry["errors"] or entry["warnings"]:
             raise ValueError
@@ -480,9 +544,9 @@ def pending_hooks(desktop, task, count, identity):
     origins = {str(root / ".codex" / name) for root in roots for name in ("hooks.json", "config.toml")}
     # A current inventory cannot identify a modal built from an older copy
     # of its hook file. ctime also detects replacement and backdated writes.
-    started = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(identity[4]) / os.sysconf("SC_CLK_TCK")
+    started = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(identity.start) / os.sysconf("SC_CLK_TCK")
     result = {}
-    for key, hook in hook_inventory(desktop, task).items():
+    for key, hook in hook_inventory(desktop, task, identity.codex).items():
         if hook["trustStatus"] in {"trusted", "managed"}:
             continue
         path, event = hook["sourcePath"], hook["eventName"]
@@ -614,7 +678,7 @@ def press(desktop, task, identity, expected, key, accepted, journal, record, eff
         desktop.call(task, "pane", "send-keys", task.target["pane"], key)
         observe_transition(desktop, task, identity, accepted)
         if key == "enter" and pending:
-            inventory = hook_inventory(desktop, task)
+            inventory = hook_inventory(desktop, task, identity.codex)
             for hook_key, (_, fingerprint) in pending.items():
                 hook = inventory.get(hook_key, {})
                 if hook.get("trustStatus") != "trusted" or hook.get("currentHash") != fingerprint:
@@ -662,7 +726,7 @@ def check_task(desktop, task, journal, deadline):
           journal, record, effect, pending, deadline)
 
 
-def sweep(desktop, journal, only):
+def sweep(desktop, journal, only, codex_paths):
     deadline = time.monotonic() + DEADLINE
     homes, _ = registry(desktop.main, desktop.ops)
     tasks = []
@@ -696,9 +760,7 @@ def sweep(desktop, journal, only):
         raise Refusal("requested task is outside the recorded desktop Codex worker inventory")
     if not tasks:
         return
-    desktop.codex_version = command(desktop.codex, "--version").removesuffix("\n")
-    if desktop.codex_version not in CODEX_VERSIONS:
-        raise Refusal("requires a verified native Codex version: " + " or ".join(CODEX_VERSIONS))
+    desktop.binaries = enroll_codex(codex_paths)
     for task in tasks:
         if time.monotonic() >= deadline - 5:
             raise Refusal("watcher time budget expired before all recorded workers could be inspected")
@@ -727,7 +789,8 @@ def main():
     parser.add_argument("--main-home", type=Path, required=True)
     parser.add_argument("--ops-home", type=Path, required=True)
     parser.add_argument("--herdr-bin", type=Path, required=True, help="absolute path to the installed Herdr binary")
-    parser.add_argument("--codex-bin", type=Path, required=True, help="absolute path to the native Codex binary")
+    parser.add_argument("--codex-bin", action="append", required=True,
+                        help="absolute canonical path to a native Codex executable (repeat per verified release)")
     parser.add_argument("--task", help="restrict the sweep to HOME_ID/TASK")
     args = parser.parse_args()
     if args.task and not re.fullmatch(f"{SLUG.pattern}/{SLUG.pattern}", args.task):
@@ -738,16 +801,15 @@ def main():
         main_home, ops = canonical(args.main_home), canonical(args.ops_home)
         if main_home == ops or not own(main_home, stat.S_ISDIR) or not own(ops, stat.S_ISDIR):
             raise Refusal("Main and Ops must be separate owner-controlled homes")
-        for binary in (args.herdr_bin, args.codex_bin):
-            if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
-                raise Refusal("installed Herdr and native Codex executable paths are required")
-        desktop = Desktop(main_home, ops, args.herdr_bin.resolve(strict=True), args.codex_bin.resolve(strict=True))
+        if not args.herdr_bin.is_absolute() or not args.herdr_bin.is_file() or not os.access(args.herdr_bin, os.X_OK):
+            raise Refusal("installed Herdr executable path is required")
+        desktop = Desktop(main_home, ops, args.herdr_bin.resolve(strict=True))
         root_record = {"home": "main", "task": "desktop", "lane": "", "worktree": "", "hook_keys": [], "hook_names": []}
         with Journal(main_home, args.apply) as journal:
             if journal is None:
                 return 0
             try:
-                sweep(desktop, journal, args.task)
+                sweep(desktop, journal, args.task, args.codex_bin)
             except Refusal as error:
                 journal.refuse(root_record, str(error))
             if args.apply and journal.messages:
