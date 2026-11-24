@@ -7,6 +7,7 @@ and keeps a private, fsynced JSONL journal under Main/state/codex-trust-desktop.
 The Herdr adapter owns the idle-shell proof used to skip retired endpoints.
 --task limits an attended check to HOME_ID/TASK (main, ops, or a local registry
 ID). The watcher leaves it unset. See configuration.md for registration.
+One invocation uses a single pinned native Codex binary.
 """
 
 import argparse
@@ -23,24 +24,35 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 
 
 BIN = Path(__file__).resolve().parent
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TARGET = re.compile(r"(?P<session>[A-Za-z0-9][A-Za-z0-9._-]*):(?P<pane>(?P<workspace>w[A-Za-z0-9]+):p[A-Za-z0-9]+)")
 HERDR_VERSION = "0.9.5"
-CODEX_VERSION = "codex-cli 0.171.0"
+CODEX_0171 = "codex-cli 0.171.0"
+CODEX_0172 = "codex-cli 0.172.0"
+CODEX_VERSIONS = (CODEX_0171, CODEX_0172)
 HOOK_COUNT = re.compile(r"(?:(1) hook is|([2-9]|[1-9][0-9]+) hooks are) new or changed\.")
 HOOK_WARNING = "Hooks can run outside the sandbox after you trust them."
 HOOK_CHOICES = ("Review hooks", "Trust all and continue", "Continue without trusting (hooks won't run)")
 HOOK_FOOTERS = {"enter confirm · esc skip", "Press enter to confirm or esc to go back"}
 SGR = re.compile(r"\x1b\[[0-9;:]*m")
 OTHER_CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+SGR_RESET = r"\x1b\[0m"
+SGR_BOLD = r"\x1b\[1m"
+SGR_DIM = r"\x1b\[2m"
+COLOR_CHANNEL = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])"
+SGR_COLOR = rf"(?:5;{COLOR_CHANNEL}|2;{COLOR_CHANNEL};{COLOR_CHANNEL};{COLOR_CHANNEL})"
+SGR_FOREGROUND = rf"\x1b\[38;{SGR_COLOR}m"
+SGR_BACKGROUND = rf"\x1b\[48;(?P<background>{SGR_COLOR})m"
 FOLDER_COPY = (
     "Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. "
     "Folder settings can run code automatically, even without a model request. Continue only if you trust "
     "these files. Your trust decision will be saved."
 )
+FOLDER_ROOT_NOTE = "Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:"
 FOLDER_CHOICES = ("Trust and continue", "Back to Agent Command Center")
 DENIED = re.compile(r"venipak|veni-recon|megodata", re.I)
 DEADLINE = 23
@@ -59,10 +71,11 @@ class AuditError(Exception):
     """Stop before any further input when the journal cannot persist."""
 
 
-def command(*args, timeout=2, env=None, stdin=None):
+def command(*args, timeout=2, env=None, stdin=None, raw=False):
     try:
-        return subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              text=True, check=True, timeout=timeout, input=stdin).stdout
+        output = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=not raw, check=True, timeout=timeout, input=stdin).stdout
+        return output.decode() if raw else output
     except (OSError, UnicodeError, subprocess.SubprocessError):
         raise Refusal("required command failed or timed out") from None
 
@@ -198,8 +211,8 @@ class Task:
                          "--show-toplevel", "--git-common-dir", env=git_env).splitlines()
         linked = command("git", "-C", worktree, "rev-parse", "--path-format=absolute",
                          "--show-toplevel", "--git-common-dir", "--absolute-git-dir", env=git_env).splitlines()
-        if (len(common) != 2 or len(linked) != 3 or common[0] != str(project)
-                or linked[0] != str(worktree) or linked[1] != common[1] or linked[2] == linked[1]):
+        if (len(common) != 2 or len(linked) != 3 or common[0] != f["project"]
+                or linked[0] != f["worktree"] or linked[1] != common[1] or linked[2] == linked[1]):
             raise Refusal("worktree is not linked to the registered project")
         git_dir = Path(linked[2])
         if (git_dir.parent != Path(linked[1]) / "worktrees" or canonical(git_dir) != git_dir
@@ -215,7 +228,29 @@ class Modal:
     count: int = 0
 
 
-def selection(rows, labels):
+def highlighted(rows, raw_rows, selected):
+    # Herdr renders Codex's selection with reverse video or a separate
+    # background, depending on the terminal's known color palette.
+    others = [(row, raw) for i, (row, raw) in enumerate(zip(rows, raw_rows, strict=True), 1) if i != selected]
+    focus = re.escape(rows[selected - 1])
+    raw = raw_rows[selected - 1]
+    end = " +" + SGR_RESET
+    if re.fullmatch(SGR_RESET + SGR_BOLD + r"\x1b\[7m" + focus + end, raw):
+        return all(raw == "  " + row for row, raw in others)
+    color = re.fullmatch(SGR_RESET + SGR_BOLD + SGR_FOREGROUND + SGR_BACKGROUND + focus + end, raw)
+    if not color:
+        return False
+    backgrounds = set()
+    for row, raw in others:
+        inactive = re.fullmatch(SGR_RESET + SGR_BACKGROUND + re.escape("  " + row) + end, raw)
+        if (not inactive or inactive["background"] == color["background"]
+                or inactive["background"][0] != color["background"][0]):
+            return False
+        backgrounds.add(inactive["background"])
+    return len(backgrounds) == 1
+
+
+def selection(rows, raw_rows, labels, version):
     selected = []
     for index, (row, label) in enumerate(zip(rows, labels, strict=True), 1):
         expected = f"{index}. {label}"
@@ -225,30 +260,63 @@ def selection(rows, labels):
             raise Refusal("unrecognized native Codex menu options")
     if len(selected) != 1:
         raise Refusal("native Codex selection is ambiguous")
+    if version == CODEX_0172 and not highlighted(rows, raw_rows, selected[0]):
+        raise Refusal("native Codex selection is missing its verified highlight")
     return selected[0]
 
 
-def modal(screen, worktree):
-    # Raw Herdr output contains the styled visible grid. Only discard color
-    # and rendition changes, which cannot move or erase terminal cells.
-    screen = SGR.sub("", screen)
-    if OTHER_CONTROLS.search(screen):
+def visible_path(raw, path):
+    # Herdr pads these dim path rows to the right edge. A path must fit with
+    # room to spare, and its spelling must match the independently bound path.
+    spelling = str(path)
+    if spelling.endswith(" ") or any(
+        unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in spelling
+    ):
+        return False
+    path_span = re.escape(spelling) + " +" + SGR_RESET
+    dim = "  " + SGR_RESET + SGR_DIM + path_span
+    # The colored variant has an outer margin on both sides. Only padding
+    # within the dim span proves the path has not reached the clipping edge.
+    background = rf"(?P<palette>\x1b\[48;{SGR_COLOR}m)"
+    colored = (SGR_RESET + background + "  " + SGR_RESET + SGR_DIM + r"(?P=palette)"
+               + path_span + r"(?P=palette)" + "  " + SGR_RESET)
+    return re.fullmatch(f"{dim}|{colored}", raw) is not None
+
+
+def modal(screen, worktree, project, version):
+    # Decode only Herdr's row separators and non-moving rendition changes.
+    # Keep the styled rows for the paths and selected option.
+    raw_rows = screen.replace("\r\n", "\n").split("\n")
+    rows = [SGR.sub("", raw).strip(" ") for raw in raw_rows]
+    if any(OTHER_CONTROLS.search(row) for row in rows):
         raise Refusal("visible viewport contains unsupported terminal controls")
-    rows = [row.strip(" ") for row in screen.split("\n") if row.strip(" ")]
-    if not rows:
+    visible_rows = [(raw, row) for raw, row in zip(raw_rows, rows, strict=True) if row]
+    if not visible_rows:
         raise Refusal("visible viewport is empty")
+    raw_rows, rows = zip(*visible_rows)
     if rows[-1] == "enter continue · esc back" or rows[0] == "Folder access":
         if (len(rows) < 6 or rows[0] != "Folder access" or rows[1] != str(worktree)
-                or " ".join(rows[2:-3]) != FOLDER_COPY or rows[-1] != "enter continue · esc back"):
+                or rows[-1] != "enter continue · esc back"):
             raise Refusal("folder dialog does not match the recorded worktree and native menu")
-        return Modal("folder", selection(rows[-3:-1], FOLDER_CHOICES))
+        body_start = 2
+        if version == CODEX_0172 or rows[2].startswith("Note: "):
+            root_row = next((i for i, row in enumerate(rows[2:-3], 2) if row.startswith("/")), 2)
+            if (" ".join(rows[2:root_row]) != FOLDER_ROOT_NOTE
+                    or not visible_path(raw_rows[root_row], project)
+                    or not visible_path(raw_rows[1], worktree)):
+                raise Refusal("folder dialog does not show the exact registered repository root and worktree")
+            body_start = root_row + 1
+        if " ".join(rows[body_start:-3]) != FOLDER_COPY:
+            raise Refusal("folder dialog does not match the recorded worktree and native menu")
+        return Modal("folder", selection(rows[-3:-1], raw_rows[-3:-1], FOLDER_CHOICES, version))
     if rows[0] == "Hooks need review" or rows[-1] in HOOK_FOOTERS:
         if len(rows) != 7 or rows[0] != "Hooks need review" or rows[2] != HOOK_WARNING:
             raise Refusal("unrecognized native Codex hook dialog")
         match = HOOK_COUNT.fullmatch(rows[1])
         if not match or rows[-1] not in HOOK_FOOTERS:
             raise Refusal("unrecognized visible hook count or confirmation footer")
-        return Modal("hooks", selection(rows[3:6], HOOK_CHOICES), int(match[1] or match[2]))
+        selected = selection(rows[3:6], raw_rows[3:6], HOOK_CHOICES, version)
+        return Modal("hooks", selected, int(match[1] or match[2]))
     return None
 
 
@@ -289,11 +357,12 @@ def process(pid, pgid, task, codex):
 class Desktop:
     def __init__(self, main, ops, herdr, codex):
         self.main, self.ops, self.herdr, self.codex = main, ops, herdr, codex
+        self.codex_version = None
         self.discover = None
 
-    def call(self, task, *args):
+    def call(self, task, *args, raw=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
-        return command(self.herdr, "--session", task.target["session"], *args, env=env)
+        return command(self.herdr, "--session", task.target["session"], *args, env=env, raw=raw)
 
     def pane(self, task):
         pane = task.target["pane"]
@@ -367,8 +436,8 @@ fm_backend_herdr_pane_idle_shell_sample "$2" "$3"
             return None, None
         if expected is not None and identity != expected:
             raise Refusal("pane or foreground process changed")
-        screen = self.call(task, "pane", "read", task.target["pane"], "--source", "visible", "--raw")
-        result = modal(screen, task.worktree)
+        screen = self.call(task, "pane", "read", task.target["pane"], "--source", "visible", "--raw", raw=True)
+        result = modal(screen, task.worktree, task.project, self.codex_version)
         if self.identity(task) != identity:
             raise Refusal("pane identity changed while reading the viewport")
         return identity, result
@@ -627,8 +696,9 @@ def sweep(desktop, journal, only):
         raise Refusal("requested task is outside the recorded desktop Codex worker inventory")
     if not tasks:
         return
-    if command(desktop.codex, "--version").strip() != CODEX_VERSION:
-        raise Refusal(f"requires the verified native {CODEX_VERSION}")
+    desktop.codex_version = command(desktop.codex, "--version").removesuffix("\n")
+    if desktop.codex_version not in CODEX_VERSIONS:
+        raise Refusal("requires a verified native Codex version: " + " or ".join(CODEX_VERSIONS))
     for task in tasks:
         if time.monotonic() >= deadline - 5:
             raise Refusal("watcher time budget expired before all recorded workers could be inspected")

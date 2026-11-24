@@ -886,8 +886,32 @@ The guard runs by default when Codex is installed and reports its version on fai
 The [desktop trust check](../configuration.md#desktop-codex-worker-trust-check) has an attended live guard in `tests/fm-codex-trust-desktop-live-e2e.test.sh`.
 Set the guard's `FM_CODEX_TRUST_*` inputs for an already launched eligible worker with a pending native dialog.
 It checks the installed versions and the dry-run plan without sending keys.
+
+```sh
+FM_CODEX_TRUST_LIVE=1 FM_CODEX_TRUST_PROMPT=folder bash tests/fm-codex-trust-desktop-live-e2e.test.sh
+FM_CODEX_TRUST_LIVE=1 FM_CODEX_TRUST_PROMPT=hooks bash tests/fm-codex-trust-desktop-live-e2e.test.sh
+```
+
+On 2026-11-24, these guards and the audited apply path passed in a named Herdr 0.9.5 lab on Linux with codex-cli 0.171.0 and 0.172.0.
+The worker launcher prepared a fresh task-private Codex home and trusted only its generated guard before entering the native TUI.
+In both versions, the linked-worktree folder dialog showed the current worktree and the repository root where Codex would save trust.
+The check binds those paths to the recorded worktree and its registered primary Git checkout.
+On 0.172.0 the caret and selection moved together in the raw Herdr viewport with reverse video, indexed color, and RGB color.
+A watcher invocation binds one native Codex executable, and a worker running a different executable is refused before hook discovery or input.
+On 0.172.0, both source-home `features.hooks` settings produced the same guard-only initial trust, project-hook review and automatic readiness with the loopback Responses fixture.
+
+```text
+ok - codex-cli 0.172.0, herdr 0.9.5: native folder dialog and affirmative key plan verified without input
+ok - codex-cli 0.172.0, herdr 0.9.5: native hooks dialog and affirmative key plan verified without input
+enter - dialog cleared
+down - affirmative selection visible
+enter - dialog cleared and exact hook hashes trusted
+ok - fresh linked worker ran only the approved project hook, processed its loopback brief, and signaled turn end
+```
+
 `tests/fm-codex-trust-desktop.test.sh` drives the executable through an isolated linked Git worktree, a real Linux foreground process, and Herdr and app-server fixtures.
 The portable regression replays the styled five-hook viewport captured on 2026-11-20 with Herdr 0.9.5 and codex-cli 0.171.0, including its `enter confirm · esc skip` footer.
+It also replays the full native 0.172.0 folder and hook viewports captured on 2026-11-24, and exercises mismatched paths, a clipped viewport, a misleading copy, unexpected controls, a different selection and an unrelated binary or version.
 
 ### Stop response parsing
 

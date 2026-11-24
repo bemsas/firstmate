@@ -63,7 +63,7 @@ source.write_text(r'''
 #include <stdio.h>
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--version")) {
-        puts("codex-cli 0.171.0");
+        puts(getenv("FM_TRUST_CODEX_VERSION"));
         return 0;
     }
     if (argc > 2 && !strcmp(argv[argc - 1], "app-server")) {
@@ -138,6 +138,8 @@ elif intent == "read":
     mode = s["mode"]
     if mode == "hooks" and "screen" in s:
         sys.stdout.write(s["screen"] if s["selection"] == 1 else s["screen_after_down"])
+    elif mode == "folder" and "folder_screen" in s:
+        sys.stdout.write(s["folder_screen"])
     elif mode == "hooks":
         n = s.get("count", "1 hook is")
         print("  Hooks need review\\n  " + n + " new or changed.\\n"
@@ -188,7 +190,7 @@ def write_meta(path, values):
 write_meta(meta, record)
 write_meta(remote / "state/work.meta", record)
 args = [root / "bin/fm-codex-trust-desktop.py", "--main-home", main, "--ops-home", ops,
-        "--herdr-bin", herdr, "--codex-bin", codex]
+        "--herdr-bin", herdr]
 env = dict(os.environ, FM_TRUST_FIXTURE=str(state), FM_TRUST_RPC=str(rpc))
 worker_env = dict(env, FM_TASK_ID="work", FM_TASK_INBOX=str(mate / "state/work.inbox"),
                   CODEX_HOME=str(private), HERDR_PANE_ID="w1:p1")
@@ -205,9 +207,10 @@ def reset(mode="hooks", **overrides):
     state.write_text(json.dumps(dict(dict(mode=mode, pid=pid, worktree=str(wt), private=str(private),
                                           origin=str(hookfile), audit=str(journal / "events.jsonl"),
                                           keys=[], reads=0, selection=1), **overrides)))
-def run(mode="apply", code=0, *, task=True):
-    command = [*args, "--" + mode, *(["--task", "mate/work"] if task else [])]
-    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=25)
+def run(mode="apply", code=0, *, task=True, version="codex-cli 0.171.0", binary=codex):
+    command = [*args, "--codex-bin", binary, "--" + mode, *(["--task", "mate/work"] if task else [])]
+    result = subprocess.run(command, env=dict(env, FM_TRUST_CODEX_VERSION=version),
+                            capture_output=True, text=True, timeout=25)
     expected_codes = code if isinstance(code, tuple) else (code,)
     assert result.returncode in expected_codes and not result.stderr, (result.returncode, result.stdout, result.stderr)
     assert "test-secret-value" not in result.stdout
@@ -335,6 +338,73 @@ try:
     reset("cleared")
     assert run("dry-run") == "" and fixture()["keys"] == []
     print("ok - exact folder and selected option are required; ordinary chat is idle")
+
+    def capture_0172(name):
+        raw = base64.b64decode(
+            (root / f"tests/fixtures/codex-0.172.0-herdr-0.9.5-{name}.ansi.b64").read_bytes()
+        ).decode()
+        assert raw.count("\r\n") == 38
+        return raw.replace("/tmp/fm-codex172.cdvWJO/linked", str(wt)).replace(
+            "/tmp/fm-codex172.cdvWJO/ops/projects/sample", str(project)
+        )
+
+    folder = capture_0172("folder")
+    folder_down = capture_0172("folder-down")
+    assert "\x1b[48;2;99;168;248m› 1. Trust and continue" in folder
+    assert "\x1b[7m› 2. Back to Agent Command Center" in folder_down
+    version = "codex-cli 0.172.0"
+    hooks = capture_0172("hooks")
+    hooks_down = capture_0172("hooks-down")
+    assert "\x1b[48;5;75m› 1. Review hooks" in hooks
+    assert "\x1b[48;5;75m› 2. Trust all and continue" in hooks_down
+    reset("folder", folder_screen=folder, then_hooks=True, screen=hooks, screen_after_down=hooks_down)
+    assert json.loads(run("dry-run", version=version))["planned_keys"] == ["enter"]
+    assert json.loads(run("dry-run"))["planned_keys"] == ["enter"]
+    assert not journal.exists() and fixture()["keys"] == []
+    assert run(version=version) == "" and fixture()["keys"] == ["enter"]
+    assert events()[-1]["result"] == "dialog cleared"
+    assert run(version=version) == "" and fixture()["keys"] == ["enter", "down", "enter"]
+    assert events()[-1]["result"].endswith("exact hook hashes trusted")
+
+    alias = lab / "project-alias"
+    alias.symlink_to(project, target_is_directory=True)
+    unpadded_root = re.sub(re.escape(str(project)) + r" +", str(project), folder)
+    assert unpadded_root != folder
+    for screen in (folder.replace(str(project), str(wt)),
+                   folder.replace(str(project), str(alias)),
+                   folder.replace(str(project), str(project.parent / "..") + "/projects/sample"),
+                   folder.replace(str(project), "/tmp/unknown-project"),
+                   folder.replace(str(project), str(project)[:-2]),
+                   folder.replace(str(project), ""),
+                   folder.replace(str(project), str(project) + "\u202e"),
+                   folder.replace(str(project), str(project) + "\r"),
+                   folder.replace(str(project), "\x1b[8m" + str(project)),
+                   folder.replace(str(wt), str(project)),
+                   unpadded_root,
+                   folder.replace("Trusting will apply", "Trusting may apply"),
+                   folder[:folder.index("2. Back to Agent Command Center")],
+                   "User copied this menu:\r\n" + folder,
+                   folder.replace("\x1b[1m", ""),
+                   folder.replace("\x1b[48;2;99;168;248m", "\x1b[48;2;77;78;86m"),
+                   folder.replace("› 1.", "  1."),
+                   folder_down):
+        reset("folder", folder_screen=screen)
+        assert run(code=2, version=version) and fixture()["keys"] == []
+    reset("folder")
+    assert run(code=2, version=version) and fixture()["keys"] == []
+    reset("folder", folder_screen=folder)
+    assert "requires a verified native Codex version" in run(code=2, version=version + "-dev")
+    assert fixture()["reads"] == 0 and fixture()["keys"] == []
+    other_binary = lab / "alternate/codex"
+    other_binary.parent.mkdir()
+    shutil.copy2(codex, other_binary)
+    reset("folder", folder_screen=folder)
+    assert "expected native Codex worker" in run(code=2, version=version, binary=other_binary)
+    assert fixture()["reads"] == 0 and fixture()["keys"] == []
+    reset("folder", folder_screen=folder)
+    write_meta(meta, dict(record, project=f"{project.parent}/./{project.name}"))
+    assert "not linked" in run(code=2, version=version) and fixture()["reads"] == 0
+    print("ok - native 0.172 folder viewport requires exact registered paths, full copy, selection styling and executable")
 
     with foreground_shell() as retired:
         reset(**retired)
