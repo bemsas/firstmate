@@ -40,6 +40,8 @@ done
 printf 'fixture\n' > "$code/AGENTS.md"
 git -C "$code" init -q
 git -C "$code" add AGENTS.md bin
+# The remote worker builds its own PATH with fixture bin first.
+ln -s "$(command -v python3)" "$code/bin/python3"
 
 cat > "$FM_SSH_BIN" <<'SH'
 #!/usr/bin/env bash
@@ -91,7 +93,7 @@ relay() {
 
 wire() {
   local home=$1 peer=$2 kind=$3 id=$4 file=$5 digest
-  digest=${6:-$(digest_input < "$file")}
+  digest=${6-$(digest_input < "$file")}
   FM_HOME="$home" "$code/bin/fm-on.sh" --stdin "$peer" fm-boston-batch-receive.sh \
     "$kind" "$id" "$digest" < "$file"
 }
@@ -113,11 +115,13 @@ test_default_local_vm_work() {
 }
 
 test_round_trip() {
-  local prior_worker
+  local prior_worker request_staged="$vm/data/boston-batch-relay/outbox/request-$corr.md"
+  local request_sent="${request_staged%.md}.sent"
   config "$vm" vm-build-mate ops ops-host "$ops"
   config "$ops" ops vm-build-mate vm-host "$vm"
   FM_BOSTON_TEST_LINK=down reject relay "$vm" send "$corr" "$request"
-  cmp "$request" "$vm/data/boston-batch-relay/outbox/request-$corr.md"
+  cmp "$request" "$request_staged"
+  assert_absent "$request_sent" "disconnected request recorded as confirmed"
   assert_absent "$ops/$request_path" "disconnected request reached Ops"
   assert_absent "$ops/$queue" "disconnected request woke Ops"
 
@@ -126,10 +130,12 @@ test_round_trip() {
   mkdir "$ops/$queue"
   reject relay "$vm" retry
   cmp "$request" "$ops/$request_path"
+  assert_absent "$request_sent" "request without a wake recorded as confirmed"
   rmdir "$ops/$queue"
   prior_worker=$(cat "$FM_REMOTE_JOB_STATE_ROOT/worker.pid")
   fm_remote_job_stop_worker_tree "$prior_worker" || true
   relay "$vm" retry
+  assert_equals delivered "$(cat "$request_sent")" "request retry not confirmed"
   assert_not_equals "$prior_worker" "$(cat "$FM_REMOTE_JOB_STATE_ROOT/worker.pid")" "worker did not restart"
   wire "$vm" ops request "$corr" "$request"
   assert_equals 1 "$(wc -l < "$ops/$queue" | tr -d ' ')" "duplicate request wakes"
@@ -155,6 +161,36 @@ test_round_trip() {
   assert_absent "$fixture/suite-executed" "suite text executed"
   assert_absent "$fixture/evidence-executed" "evidence text executed"
   pass "out-of-order case results arrive independently and replay after a lost acknowledgement"
+}
+
+test_receiver_validation() {
+  local bad=a0999999999bcdef digest receipt mock_bin="$fixture/mock-parser"
+  digest=$(digest_input < "$request")
+  reject wire "$vm" ops --help "$bad" "$request" "$digest"
+  assert_grep 'invalid batch kind' "$fixture/refused.err" "receiver accepted a parser option as a kind"
+  reject wire "$vm" ops request --help "$request" "$digest"
+  assert_grep 'invalid correlation' "$fixture/refused.err" "receiver accepted a parser option as a correlation"
+  reject wire "$vm" ops request "$bad" "$request" --help
+  assert_grep 'invalid digest' "$fixture/refused.err" "receiver accepted a parser option as a digest"
+  reject wire "$vm" ops request "$bad" "$request" ''
+  assert_grep 'invalid digest' "$fixture/refused.err" "receiver accepted an empty digest"
+  FM_HOME="$ops" reject "$code/bin/fm-boston-batch-receive.sh" request "$bad"
+  assert_grep 'Boston receiver: usage:' "$fixture/refused.err" "receiver accepted too few arguments"
+
+  mkdir "$mock_bin"
+  cat > "$mock_bin/python3" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$FM_BOSTON_TEST_RECEIPT"
+SH
+  chmod +x "$mock_bin/python3"
+  for receipt in '' $'usage: parser\nexit status 0' "$request_path" "data/boston-batch-relay/inbox/request-$bad.md"; do
+    FM_HOME="$ops" PATH="$mock_bin:$PATH" FM_BOSTON_TEST_RECEIPT="$receipt" \
+      reject "$code/bin/fm-boston-batch-receive.sh" request "$bad" "$digest" < "$request"
+    assert_grep 'invalid receipt' "$fixture/refused.err" "receiver accepted invalid parser output"
+  done
+  assert_absent "$ops/data/boston-batch-relay/inbox/request-$bad.md" "invalid receiver input stored a receipt"
+  assert_equals 1 "$(wc -l < "$ops/$queue" | tr -d ' ')" "invalid receiver input recorded a wake"
+  pass "native receiver requires valid arguments and a correlated receipt before waking Ops"
 }
 
 test_rejections() {
@@ -220,4 +256,4 @@ test_rejections() {
   pass "a sibling route cannot carry other commands, and malformed or mismatched batches leave no receipt"
 }
 
-fm_test_run test_default_local_vm_work test_round_trip test_rejections
+fm_test_run test_default_local_vm_work test_round_trip test_receiver_validation test_rejections

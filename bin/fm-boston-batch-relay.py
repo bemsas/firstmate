@@ -122,9 +122,11 @@ def safe_dir(path):
 def store(destination, body):
     # Publish a full record exactly once, even with concurrent senders. A replay
     # must match byte for byte. Sync payload and directory before acknowledging.
-    safe_dir(destination.parent.parent)
-    safe_dir(destination.parent)
-    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".staging-") as staged:
+    box = destination.parent
+    root = box.parent
+    safe_dir(root)
+    safe_dir(box)
+    with tempfile.NamedTemporaryFile(dir=box, prefix=".staging-") as staged:
         staged.write(body)
         staged.flush()
         os.fsync(staged.fileno())
@@ -132,7 +134,7 @@ def store(destination, body):
             os.link(staged.name, destination)
         except FileExistsError:
             require(read_record(destination) == body, f"conflicting Boston record at {destination}")
-        for directory in destination.parents[:3]:
+        for directory in (box, root, root.parent):
             sync_dir(directory)
 
 

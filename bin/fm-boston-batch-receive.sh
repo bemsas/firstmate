@@ -6,9 +6,26 @@
 # Retrying a partial publication reuses the receipt and any still-queued wake.
 set -euo pipefail
 
-[ "$#" -eq 3 ] || { printf 'usage: fm-boston-batch-receive.sh <request|result> <correlation> <sha256>\n' >&2; exit 2; }
+die() { printf 'Boston receiver: %s\n' "$1" >&2; exit 2; }
+
+[ "$#" -eq 3 ] || die 'usage: fm-boston-batch-receive.sh <request|result> <correlation> <sha256>'
+case "$1" in
+  request|result) ;;
+  *) die 'invalid batch kind' ;;
+esac
+HEX='[0123456789abcdef]'
+[[ $2 =~ ^${HEX}{16}$ ]] || die 'invalid correlation'
+[[ $3 =~ ^${HEX}{64}$ ]] || die 'invalid digest'
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RECEIPT=$(python3 "$SCRIPT_DIR/fm-boston-batch-relay.py" receive "$@")
+RECEIPT=$(python3 "$SCRIPT_DIR/fm-boston-batch-relay.py" receive -- "$@")
+RECEIPT_PATTERN="^data/boston-batch-relay/inbox/$1-$2"
+if [ "$1" = result ]; then
+  RECEIPT_PATTERN+="-${HEX}{64}"
+fi
+RECEIPT_PATTERN+="\.md$"
+[[ $RECEIPT =~ $RECEIPT_PATTERN ]] && [ -f "$FM_HOME/$RECEIPT" ] && [ ! -L "$FM_HOME/$RECEIPT" ] \
+  || die 'invalid receipt from Boston parser'
 KEY="boston-batch:${RECEIPT##*/}"
 MARKER="$FM_HOME/$RECEIPT.woken"
 
