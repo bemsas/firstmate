@@ -8,6 +8,7 @@
 #   fm-procevent-remote-reply.sh classify <result-file>
 #   fm-procevent-remote-reply.sh terminal <result-file>
 #   fm-procevent-remote-reply.sh self-announcing
+#   fm-procevent-remote-reply.sh silent <result-file>
 #   fm-procevent-remote-reply.sh source-id <secondmate-id>
 #   fm-procevent-remote-reply.sh relisten
 #   fm-procevent-remote-reply.sh retire <secondmate-id>
@@ -40,6 +41,17 @@
 # completely quiet. Only a capture autohandle could NOT
 # fully apply is published as a `check` wake for the manual handler, and
 # running `handle` on that wake is idempotent.
+#
+# A generation that failed to ingest leaves the cursor in place, so the next
+# capture reads from the same offset and carries the failed delta again. Once
+# that later generation commits, the failed one is superseded: its start no
+# longer continues the cursor. A delta is superseded only when its payload
+# matches its digest, the cursor is strictly past its end offset, and every
+# content-bearing line is already in the mirrored-source record. `silent`
+# answers exactly that, so the runner records it handled instead of announcing
+# it again on every reconcile, and `handle` accepts it without appending or
+# moving the cursor. A delta ending at the cursor is not superseded because its
+# own re-arm may still be owed, and any unmirrored line keeps it refused.
 #
 # This channel is a status-stream MIRROR, not a correlated-reply channel. A local
 # secondmate appends its whole status stream straight into the parent's
@@ -99,7 +111,7 @@ DOCUMENT_LOCAL_FAILURE=2
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-usage() { sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,79p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # Lifecycle-lock EXIT traps must compose temporary-path cleanup with lock
 # release; installing only one would silently drop the other obligation.
@@ -498,6 +510,53 @@ normalize_payload() { # <source> <destination>
   LC_ALL=C tr '\000-\010\013-\037\177' '?' < "$1" > "$2"
 }
 
+# Extract a result's payload and prove it matches the committed size and digest.
+extract_payload() { # <result> <destination> <payload-bytes> <payload-sha256>
+  local blank
+  blank=$(LC_ALL=C awk '$0 == "" { print NR; exit }' "$1")
+  case "$blank" in ''|*[!0-9]*) die "result has no payload boundary" ;; esac
+  tail -n "+$((blank + 1))" "$1" > "$2"
+  [ "$(LC_ALL=C wc -c < "$2" | tr -d ' ')" -eq "$3" ] && [ "$(sha256_file "$2")" = "$4" ] \
+    || die "result payload bytes do not match its committed digest"
+}
+
+# The superseded-delta proof the header describes.
+delta_superseded() { # <id> <to-offset> <normalized-payload>
+  local record
+  record=$(mirrored_source_path "$1")
+  [ -f "$record" ] && [ ! -L "$record" ] || return 1
+  read_cursor "$1"
+  [ "$CURSOR_OFFSET" -gt "$2" ] || return 1
+  LC_ALL=C awk '
+    FILENAME == ARGV[1] { mirrored[$0] = 1; next }
+    $0 == "" { next }
+    !($0 in mirrored) { missing = 1; exit }
+    { proved++ }
+    END { exit (missing || !proved) }
+  ' "$record" "$3"
+}
+
+cmd_silent() {
+  local result=$1 sid id to payload_bytes payload_hash
+  [ -f "$result" ] && [ ! -L "$result" ] || return 1
+  [ "$(classify_result "$result")" = delta ] || return 1
+  [ "$(result_field "$result" path)" = "$REMOTE_LOG" ] || return 1
+  sid=${result##*/}
+  sid=${sid%.result}
+  sid=${sid%.*}
+  id=${sid#remote-reply-}
+  [ "$(source_id "$id")" = "$sid" ] || return 1
+  to=$(result_field "$result" to_offset) || return 1
+  payload_bytes=$(result_field "$result" payload_bytes) || return 1
+  payload_hash=$(result_field "$result" payload_sha256) || return 1
+  case "$to" in ''|*[!0-9]*) return 1 ;; esac
+  case "$payload_bytes" in ''|*[!0-9]*) return 1 ;; esac
+  INGEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-reply-silent.XXXXXX") || return 1
+  extract_payload "$result" "$INGEST_TMP/payload" "$payload_bytes" "$payload_hash"
+  normalize_payload "$INGEST_TMP/payload" "$INGEST_TMP/normalized" || return 1
+  delta_superseded "$id" "$to" "$INGEST_TMP/normalized"
+}
+
 # Adapter-authored escalations and notes use exact-byte append suppression.
 # Their callers first apply fm-classify-lib.sh's retry contract and stamp only
 # the line they append. Mirrored payload lines keep their source time (or its
@@ -565,8 +624,8 @@ judge_first_hook() { # <id> <appended-lines-file>
 }
 
 cmd_ingest() {
-  local id=${1:-} result=${2:-} seq=${3:-} class blank payload normalized_payload schema status path from to from_hash to_hash payload_hash payload_bytes reason
-  local actual_bytes actual_hash line doc local_doc appended=0 cursor_already=0 lock status_file source_record tmp
+  local id=${1:-} result=${2:-} seq=${3:-} class payload normalized_payload schema status path from to from_hash to_hash payload_hash payload_bytes reason
+  local line doc local_doc appended=0 cursor_already=0 lock status_file source_record tmp
   local fetch_rc append_rc offered='' delivered_map='' mirrored='' status_additions='' source_additions='' undelivered=''
   validate_id "$id"
   [ -f "$result" ] && [ ! -L "$result" ] || die "result file is unavailable or unsafe: $result"
@@ -588,16 +647,10 @@ cmd_ingest() {
     case "$hash" in *[!A-Fa-f0-9]*|'') die "result carries an invalid SHA-256 value" ;; esac
     [ "${#hash}" -eq 64 ] || die "result carries an invalid SHA-256 length"
   done
-  blank=$(LC_ALL=C awk '$0 == "" { print NR; exit }' "$result")
-  case "$blank" in ''|*[!0-9]*) die "result has no payload boundary" ;; esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-reply-ingest.XXXXXX") || die "cannot create ingest staging directory"
   INGEST_TMP=$tmp
   payload="$tmp/payload"
-  tail -n "+$((blank + 1))" "$result" > "$payload"
-  actual_bytes=$(LC_ALL=C wc -c < "$payload" | tr -d ' ')
-  actual_hash=$(sha256_file "$payload")
-  [ "$actual_bytes" -eq "$payload_bytes" ] && [ "$actual_hash" = "$payload_hash" ] \
-    || die "result payload bytes do not match its committed digest"
+  extract_payload "$result" "$payload" "$payload_bytes" "$payload_hash"
   normalized_payload="$tmp/normalized-payload"
   normalize_payload "$payload" "$normalized_payload" || die "cannot normalize remote reply payload"
   status_file="$STATE/$id.status"
@@ -626,7 +679,15 @@ cmd_ingest() {
   if [ "$CURSOR_OFFSET" -eq "$to" ] && [ "$CURSOR_HASH" = "$to_hash" ]; then
     cursor_already=1
   elif [ "$CURSOR_OFFSET" -ne "$from" ] || [ "$CURSOR_HASH" != "$from_hash" ]; then
-    die "result does not continue the current cursor for $id"
+    if [ "$class" != delta ] || ! delta_superseded "$id" "$to" "$normalized_payload"; then
+      fm_lock_release "$lock"
+      die "result does not continue the current cursor for $id"
+    fi
+    fm_lock_release "$lock"
+    rm -rf -- "$tmp"
+    INGEST_TMP=''
+    printf 'superseded: %s appended=0 offset=%s\n' "$id" "$CURSOR_OFFSET"
+    return 0
   fi
   if [ "$class" = continuity-broken ]; then
     # The same offset, prefix, and retirement count build the same line, so a
@@ -886,6 +947,7 @@ case "${1:-}" in
   classify) shift; [ "$#" -eq 1 ] || usage; classify_result "$1" ;;
   terminal) shift; [ "$#" -eq 1 ] || usage; [ -s "$1" ] ;;
   self-announcing) shift; [ "$#" -eq 0 ] || usage; exit 0 ;;
+  silent) shift; [ "$#" -eq 1 ] || usage; cmd_silent "$@" ;;
   source-id) shift; [ "$#" -eq 1 ] || usage; source_id "$1" ;;
   relisten) shift; [ "$#" -eq 0 ] || usage; exit 0 ;;
   retire) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_retire "$@" ;;

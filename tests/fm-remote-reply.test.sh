@@ -282,6 +282,54 @@ wait "$leak_pid" 2>/dev/null || leak_rc=$?
 assert_no_leak "signal during a source read"
 pass "remote reply adapter leaves no temporary path or lifecycle lock behind on any exit"
 
+# A delta is superseded only when the cursor is strictly past it and every line
+# it carries already reached the parent stream. Anything else stays refused.
+SUPER_HOME="$TMP_ROOT/superseded-home"
+mkdir -p "$SUPER_HOME/data" "$SUPER_HOME/state/remote-replies" "$SUPER_HOME/state/procevent-inbox"
+printf 'done: mirrored reply\n' > "$SUPER_HOME/payload"
+SUPER_RESULT="$SUPER_HOME/state/procevent-inbox/remote-reply-ios.1.result"
+leak_result delta "$SUPER_HOME/payload" "$SUPER_RESULT"
+SUPER_END=$(LC_ALL=C wc -c < "$SUPER_HOME/payload" | tr -d ' ')
+super_env() {
+  FM_HOME="$SUPER_HOME" FM_ROOT_OVERRIDE="$ROOT" "$@"
+}
+super_cursor() { # <offset>
+  printf 'schema=fm-remote-reply-cursor.v1\noffset=%s\nprefix_sha256=%064d\n' "$1" 0 \
+    > "$SUPER_HOME/state/remote-replies/ios.cursor"
+}
+super_silent() {
+  super_env "$ADAPTER" silent "$SUPER_RESULT" >/dev/null 2>&1
+}
+super_refused() { # <label>
+  ! super_silent || fail "$1 was classified superseded"
+  if super_env "$ADAPTER" ingest ios "$SUPER_RESULT" > "$SUPER_HOME/ingest.out" 2>&1; then
+    fail "$1 was ingested"
+  fi
+  assert_grep 'does not continue the current cursor' "$SUPER_HOME/ingest.out" "$1 failed for another reason"
+}
+super_cursor "$((SUPER_END + 5))"
+: > "$SUPER_HOME/state/.remote-reply-mirrored-ios"
+super_refused "a delta with an unmirrored line"
+cp "$SUPER_HOME/payload" "$SUPER_HOME/state/.remote-reply-mirrored-ios"
+super_silent || fail "a superseded delta was not classified silent"
+out=$(super_env "$ADAPTER" ingest ios "$SUPER_RESULT") || fail "a superseded delta was refused"
+assert_contains "$out" "superseded: ios appended=0 offset=$((SUPER_END + 5))" \
+  "a superseded delta did not report the unchanged cursor"
+assert_grep "offset=$((SUPER_END + 5))" "$SUPER_HOME/state/remote-replies/ios.cursor" \
+  "a superseded delta moved the cursor"
+[ ! -s "$SUPER_HOME/state/ios.status" ] || fail "a superseded delta appended to the parent stream"
+super_cursor "$((SUPER_END - 1))"
+super_refused "a delta that overlaps the cursor"
+super_cursor "$SUPER_END"
+! super_silent || fail "a delta ending at the cursor was silenced before its re-arm"
+super_cursor "$((SUPER_END + 5))"
+printf 'x' >> "$SUPER_RESULT"
+! super_silent || fail "a delta that fails its payload digest was silenced"
+leak_result delta "$SUPER_HOME/payload" "$SUPER_RESULT"
+mv "$SUPER_HOME/state/remote-replies/ios.cursor" "$SUPER_HOME/retired.cursor"
+! super_silent || fail "a delta with no cursor was silenced"
+pass "only a fully mirrored delta behind the cursor is superseded"
+
 SID=$(remote_env "$ADAPTER" source-id ios)
 out=$(remote_env "$ADAPTER" arm ios)
 assert_contains "$out" "armed: $SID offset=0" "remote reply source was not armed at the empty cursor"
