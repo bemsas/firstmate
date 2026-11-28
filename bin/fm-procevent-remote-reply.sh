@@ -520,6 +520,35 @@ extract_payload() { # <result> <destination> <payload-bytes> <payload-sha256>
     || die "result payload bytes do not match its committed digest"
 }
 
+# Validate the same complete header before either ingesting or silencing it.
+# The caller supplies local variables for the decoded fields.
+read_result_header() { # <result>
+  schema=$(result_field "$1" schema) || return 1
+  status=$(result_field "$1" status) || return 1
+  path=$(result_field "$1" path) || return 1
+  from=$(result_field "$1" from_offset) || return 1
+  to=$(result_field "$1" to_offset) || return 1
+  from_hash=$(result_field "$1" from_prefix_sha256) || return 1
+  to_hash=$(result_field "$1" to_prefix_sha256) || return 1
+  payload_hash=$(result_field "$1" payload_sha256) || return 1
+  payload_bytes=$(result_field "$1" payload_bytes) || return 1
+  reason=$(result_field "$1" reason) || return 1
+  [ "$schema" = fm-remote-delta.v1 ] && [ "$path" = "$REMOTE_LOG" ] || return 1
+  local value hash
+  for value in "$from" "$to" "$payload_bytes"; do
+    case "$value" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${#value}" -le 18 ] || return 1
+  done
+  for hash in "$from_hash" "$to_hash" "$payload_hash"; do
+    case "$hash" in *[!A-Fa-f0-9]*|'') return 1 ;; esac
+    [ "${#hash}" -eq 64 ] || return 1
+  done
+  if [ "$status" = delta ]; then
+    [ "$((10#$payload_bytes))" -gt 0 ] || return 1
+    [ "$((10#$from + 10#$payload_bytes))" -eq "$((10#$to))" ] || return 1
+  fi
+}
+
 # The superseded-delta proof the header describes.
 delta_superseded() { # <id> <to-offset> <normalized-payload>
   local record
@@ -537,20 +566,15 @@ delta_superseded() { # <id> <to-offset> <normalized-payload>
 }
 
 cmd_silent() {
-  local result=$1 sid id to payload_bytes payload_hash
+  local result=$1 sid id schema status path from to from_hash to_hash payload_bytes payload_hash reason
   [ -f "$result" ] && [ ! -L "$result" ] || return 1
   [ "$(classify_result "$result")" = delta ] || return 1
-  [ "$(result_field "$result" path)" = "$REMOTE_LOG" ] || return 1
+  read_result_header "$result" || return 1
   sid=${result##*/}
   sid=${sid%.result}
   sid=${sid%.*}
   id=${sid#remote-reply-}
   [ "$(source_id "$id")" = "$sid" ] || return 1
-  to=$(result_field "$result" to_offset) || return 1
-  payload_bytes=$(result_field "$result" payload_bytes) || return 1
-  payload_hash=$(result_field "$result" payload_sha256) || return 1
-  case "$to" in ''|*[!0-9]*) return 1 ;; esac
-  case "$payload_bytes" in ''|*[!0-9]*) return 1 ;; esac
   INGEST_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-reply-silent.XXXXXX") || return 1
   extract_payload "$result" "$INGEST_TMP/payload" "$payload_bytes" "$payload_hash"
   normalize_payload "$INGEST_TMP/payload" "$INGEST_TMP/normalized" || return 1
@@ -631,22 +655,8 @@ cmd_ingest() {
   [ -f "$result" ] && [ ! -L "$result" ] || die "result file is unavailable or unsafe: $result"
   class=$(classify_result "$result")
   [ "$class" != malformed ] || die "remote reply result is malformed"
-  schema=$(result_field "$result" schema) || die "result schema is ambiguous"
-  status=$(result_field "$result" status) || die "result status is ambiguous"
-  path=$(result_field "$result" path) || die "result path is ambiguous"
-  from=$(result_field "$result" from_offset) || die "result start offset is ambiguous"
-  to=$(result_field "$result" to_offset) || die "result end offset is ambiguous"
-  from_hash=$(result_field "$result" from_prefix_sha256) || die "result start hash is ambiguous"
-  to_hash=$(result_field "$result" to_prefix_sha256) || die "result end hash is ambiguous"
-  payload_hash=$(result_field "$result" payload_sha256) || die "result payload hash is ambiguous"
-  payload_bytes=$(result_field "$result" payload_bytes) || die "result payload size is ambiguous"
-  reason=$(result_field "$result" reason) || die "result reason is ambiguous"
-  [ "$schema" = fm-remote-delta.v1 ] && [ "$path" = "$REMOTE_LOG" ] || die "result identifies the wrong source"
-  case "$from$to$payload_bytes" in *[!0-9]*) die "result carries a nonnumeric size or offset" ;; esac
-  for hash in "$from_hash" "$to_hash" "$payload_hash"; do
-    case "$hash" in *[!A-Fa-f0-9]*|'') die "result carries an invalid SHA-256 value" ;; esac
-    [ "${#hash}" -eq 64 ] || die "result carries an invalid SHA-256 length"
-  done
+  INGEST_SUPERSEDED=0
+  read_result_header "$result" || die "result header is invalid"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-reply-ingest.XXXXXX") || die "cannot create ingest staging directory"
   INGEST_TMP=$tmp
   payload="$tmp/payload"
@@ -686,6 +696,7 @@ cmd_ingest() {
     fm_lock_release "$lock"
     rm -rf -- "$tmp"
     INGEST_TMP=''
+    INGEST_SUPERSEDED=1
     printf 'superseded: %s appended=0 offset=%s\n' "$id" "$CURSOR_OFFSET"
     return 0
   fi
@@ -793,7 +804,7 @@ EOF
 }
 
 cmd_handle_locked() {
-  local id=${1:-} seq=${2:-} result=${3:-} sid class rc=0 to
+  local id=${1:-} seq=${2:-} result=${3:-} sid class rc=0 to INGEST_SUPERSEDED=0
   validate_id "$id"
   case "$seq" in ''|*[!0-9]*) die "sequence must be a nonnegative integer" ;; esac
   sid=$(source_id "$id")
@@ -801,6 +812,9 @@ cmd_handle_locked() {
   [ "$class" != malformed ] || die "remote reply result is malformed"
   if ingest_receipt_matches "$id" "$seq" "$result"; then
     to=$(result_field "$result" to_offset) || die "result end offset is ambiguous"
+    case "$to" in ''|*[!0-9]*) die "result end offset is invalid" ;; esac
+    read_cursor "$id"
+    [ "$CURSOR_OFFSET" -le "$to" ] || INGEST_SUPERSEDED=1
     printf 'ingested: %s appended=0 offset=%s\n' "$id" "$to"
   else
     cmd_ingest "$id" "$result" "$seq" || rc=$?
@@ -808,7 +822,7 @@ cmd_handle_locked() {
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
     return "$rc"
   fi
-  if [ "$class" = delta ]; then
+  if [ "$class" = delta ] && [ "$INGEST_SUPERSEDED" -eq 0 ]; then
     cmd_arm_locked "$id" || return 1
   fi
   "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || return 1

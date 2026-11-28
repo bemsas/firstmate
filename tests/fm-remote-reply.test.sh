@@ -318,6 +318,31 @@ assert_contains "$out" "superseded: ios appended=0 offset=$((SUPER_END + 5))" \
 assert_grep "offset=$((SUPER_END + 5))" "$SUPER_HOME/state/remote-replies/ios.cursor" \
   "a superseded delta moved the cursor"
 [ ! -s "$SUPER_HOME/state/ios.status" ] || fail "a superseded delta appended to the parent stream"
+# Silent and ingest must both reject incomplete headers and impossible ranges.
+for corruption in header range; do
+  leak_result delta "$SUPER_HOME/payload" "$SUPER_RESULT"
+  if [ "$corruption" = header ]; then
+    sed 's/^from_offset=.*/from_offset=CORRUPT/' "$SUPER_RESULT" > "$SUPER_HOME/corrupt"
+  else
+    sed 's/^from_offset=.*/from_offset=500/' "$SUPER_RESULT" > "$SUPER_HOME/corrupt"
+  fi
+  mv "$SUPER_HOME/corrupt" "$SUPER_RESULT"
+  ! super_silent || fail "$corruption capture was silently superseded"
+  ! super_env "$ADAPTER" ingest ios "$SUPER_RESULT" > "$SUPER_HOME/ingest.out" 2>&1 || fail "$corruption capture was ingested"
+done
+leak_result delta "$SUPER_HOME/payload" "$SUPER_RESULT"
+# A superseded capture must not recreate a source retired by a later event.
+printf "remote-reply\n" > "$SUPER_HOME/state/procevent-inbox/remote-reply-ios.1.adapter"
+out=$(super_env "$ADAPTER" handle ios 1 "$SUPER_RESULT") || fail "superseded handle failed"
+[ ! -e "$SUPER_HOME/state/procevent/remote-reply-ios.source" ] || fail "superseded handle rearmed a retired source"
+assert_present "$SUPER_HOME/state/procevent-inbox/remote-reply-ios.1.handled" "superseded capture not handled"
+cp "$SUPER_RESULT" "$SUPER_HOME/state/procevent-inbox/remote-reply-ios.2.result"
+printf "remote-reply\n" > "$SUPER_HOME/state/procevent-inbox/remote-reply-ios.2.adapter"
+printf 'result_sha256=%s\n' "$(sha256_file "$SUPER_RESULT")" > "$SUPER_HOME/state/remote-replies/ios.2.ingested"
+super_env "$ADAPTER" handle ios 2 "$SUPER_HOME/state/procevent-inbox/remote-reply-ios.2.result" >/dev/null || fail "receipted superseded handle failed"
+[ ! -e "$SUPER_HOME/state/procevent/remote-reply-ios.source" ] || fail "receipted superseded handle rearmed a retired source"
+assert_present "$SUPER_HOME/state/procevent-inbox/remote-reply-ios.2.handled" "receipted superseded capture not handled"
+
 super_cursor "$((SUPER_END - 1))"
 super_refused "a delta that overlaps the cursor"
 super_cursor "$SUPER_END"
