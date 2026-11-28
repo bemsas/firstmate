@@ -307,6 +307,7 @@ def home_view(ctx: Context, snapshot: dict, record: dict) -> dict:
     else:
         by_state: dict[str, int] = {}
         working = present = absent = unverified = 0
+        uncertain_working = False
         for row in endpoints:
             state = shaped(row.get("state"), WORD, "unknown")
             by_state[state] = by_state.get(state, 0) + 1
@@ -315,11 +316,16 @@ def home_view(ctx: Context, snapshot: dict, record: dict) -> dict:
             absent += exists is False
             unverified += exists is not True and exists is not False
             working += state == "working" and exists is True
+            uncertain_working |= state == "unknown" or (
+                state == "working" and exists is not True and exists is not False)
         view["lanes"] = {
-            "records": total, "listed": len(endpoints), "lower_bound": len(endpoints) < total,
+            "records": total, "listed": len(endpoints), "lower_bound": len(endpoints) < total or uncertain_working,
             "working_with_endpoint": working, "endpoint_present": present, "endpoint_absent": absent,
             "endpoint_unverified": unverified, "by_state": dict(sorted(by_state.items())),
         }
+
+        if view["lanes"]["lower_bound"] and view["state"] == OK:
+            view["state"] = PARTIAL
 
     queued = {row.get("id"): row for row in rows_of(record.get("queued"))}
     if isinstance(record.get("decisions_open"), list):
@@ -375,18 +381,21 @@ def lanes_section(snapshot: dict, views: list[dict], topology: list[str]) -> dic
     counted = [view for view in views if view["state"] in (OK, PARTIAL) and view.get("lanes")]
     excluded = [view["id"] for view in views if view not in counted]
     totals = None
+    current = as_dict(snapshot["doc"].get("secondmate_current"))
+    declared = None if any("secondmates.md" in error for error in topology) else (
+        len(views) + (whole(current.get("truncated")) or 0))
     if counted:
         totals = {
             "working_with_endpoint": sum(view["lanes"]["working_with_endpoint"] for view in counted),
-            "lower_bound": bool(excluded) or any(view["lanes"]["lower_bound"] for view in counted),
-            "homes_counted": len(counted), "homes_declared": len(views), "excluded": excluded,
+            "lower_bound": bool(topology) or bool(excluded) or any(view["lanes"]["lower_bound"] for view in counted),
+            "homes_counted": len(counted), "homes_declared": declared, "excluded": excluded,
         }
     if snapshot["stale"]:
         state = STALE
     elif not views and any("secondmates.md" in error for error in topology):
         state = UNAVAILABLE
-    elif topology or any(view["state"] != OK or not view.get("lanes") or view["lanes"]["lower_bound"]
-                         for view in views):
+    elif topology or unverified or "unknown" in local or any(
+            view["state"] != OK or not view.get("lanes") or view["lanes"]["lower_bound"] for view in views):
         state = PARTIAL
     else:
         state = OK
@@ -468,7 +477,7 @@ def declared_repositories(ctx: Context) -> tuple[list[str], list[str], list[str]
     registry = read_regular(ctx.data / "projects.md", REGISTRY_LIMIT, "data/projects.md").decode("utf-8", "replace")
     entries = [("firstmate code root", ctx.root, False)]
     for line in registry.splitlines():
-        found = re.match(r"- ([A-Za-z0-9][A-Za-z0-9._-]*)(?: +\[([^\]]*)\])?(?: |$)", line)
+        found = re.match(r"- (.+?)(?: \[([^\]]*)\])?(?: - |$)", line) if " - " in line or " [" in line else None
         if found:
             local_only = "local-only" in (found.group(2) or "").split()
             entries.append((found.group(1), ctx.projects / found.group(1), local_only))
@@ -573,7 +582,7 @@ def health_section(ctx: Context) -> dict:
         targets.append({
             "id": shaped(row.get("id"), NAME), "project": shaped(row.get("project"), LABEL, "-"),
             "reported": reported, "checked_at": iso(checked),
-            "stale": old or checked is None or ctx.now - checked > limit,
+            "stale": old or checked is None or checked > ctx.clock() + CLOCK_SKEW or ctx.now - checked > limit,
             "http": int(code.group(1)) if code else None,
         })
     targets.sort(key=lambda row: (row["project"], row["id"]))
@@ -589,6 +598,12 @@ def health_section(ctx: Context) -> dict:
     elif old:
         state = STALE
         errors.append(f"monitor snapshot is older than {limit}s")
+    elif set(counts) == {"stale"}:
+        state = STALE
+        errors.append(f"all target checks are stale or unusable (limit {limit}s)")
+    elif set(counts) <= {"unavailable", "unconfigured", "unknown"}:
+        state = UNAVAILABLE
+        errors.append("all targets are unavailable")
     elif declared != "available" or any(key in counts for key in ("stale", "unavailable", "unconfigured", "unknown")):
         state = PARTIAL
     else:
@@ -600,12 +615,16 @@ def health_section(ctx: Context) -> dict:
 # --- quota -------------------------------------------------------------------
 
 
-def quota_provider(row: dict) -> dict:
+def quota_provider(row: dict, now: float, max_age: int) -> dict:
     state = as_dict(row.get("state"))
     status = shaped(state.get("status"), WORD, "unknown")
-    if state.get("stale") is True:
+    refreshed = parse_time(state.get("refreshedAt"))
+    if (state.get("stale") is True or
+            (refreshed is not None and (now - refreshed > max_age or refreshed > now + CLOCK_SKEW)) or
+            (state.get("reused") is True and refreshed is None)):
         label = STALE
-    elif status == "fresh":
+    elif (status == "fresh" and refreshed is not None and not
+          (as_dict(row.get("quotaSemantics")).get("status") == "unknown" and not rows_of(row.get("windows")))):
         label = OK
     else:
         label = UNAVAILABLE
@@ -627,7 +646,7 @@ def quota_provider(row: dict) -> dict:
     account = row.get("accountKey")
     return {
         "provider": shaped(row.get("provider"), NAME),
-        "account": shaped(account, WORD) if account is not None else None,
+        "account": shaped(account, NAME) if account is not None else None,
         "state": label, "status": status, "refreshed_at": stamp(state.get("refreshedAt")),
         "reused": state.get("reused") is True, "scopes": scopes, "windows": windows,
     }
@@ -647,12 +666,12 @@ def quota_section(ctx: Context) -> dict:
     except SourceError as error:
         return section(UNAVAILABLE, source, errors=[str(error)])
     generated = parse_time(doc.get("generatedAt"))
-    if generated is None:
-        return section(UNAVAILABLE, source, errors=["quota-axi output has no generation time"])
+    if generated is None or generated > ctx.clock() + CLOCK_SKEW:
+        return section(UNAVAILABLE, source, errors=["quota-axi output has no usable generation time"])
     listed = rows_of(doc.get("providers"))
-    providers = sorted((quota_provider(row) for row in listed if row.get("notSetUp") is not True),
-                       key=lambda row: (row["provider"], row["account"] or ""))
     max_age = setting("FM_FLEET_STATUS_QUOTA_MAX_AGE", 900)
+    providers = sorted((quota_provider(row, ctx.clock(), max_age) for row in listed if row.get("notSetUp") is not True),
+                       key=lambda row: (row["provider"], row["account"] or ""))
     errors = []
     states = {row["state"] for row in providers}
     if ctx.clock() - generated > max_age:
@@ -703,7 +722,7 @@ def render_lanes(data: dict) -> list[str]:
     if totals:
         lines = [f"Working lanes with a present endpoint in second mate homes: "
                  f"{bounded_count(totals['working_with_endpoint'], totals['lower_bound'])} "
-                 f"({totals['homes_counted']} of {totals['homes_declared']} homes counted)."]
+                 f"({totals['homes_counted']} of {show(totals['homes_declared'])} homes counted)."]
         if totals["excluded"]:
             lines.append("Not counted: " + ", ".join(totals["excluded"]) + ".")
     else:
@@ -742,7 +761,8 @@ def render_merges(data: dict) -> list[str]:
     rows = []
     for repo in data["repos"]:
         latest = "<br>".join(f"{pull['url']} ({show(pull['merged_at'])})" for pull in repo["latest"])
-        rows.append([repo["repo"], repo["state"], show(repo["merged"]), latest or repo.get("error") or "-"])
+        merged = (">=" if repo["state"] == PARTIAL else "") + show(repo["merged"])
+        rows.append([repo["repo"], repo["state"], merged, latest or repo.get("error") or "-"])
     if rows:
         lines.append("")
         lines.extend(table(["Repository", "State", "Merged", f"Latest (up to {MERGE_ROWS}) or error"], rows))
@@ -817,7 +837,7 @@ def render(report: dict) -> str:
     lines = [
         "# Fleet status",
         "",
-        f"<!-- {SCHEMA} slot={report['slot']} generated={report['generated']} -->",
+        f"<!-- {SCHEMA} slot={report['slot']} generated={report['generated']} staging={report['delivery']['nerve_centre']['state']} -->",
         "",
         f"Generated {report['generated']} for the {report['slot']} slot; next slot {report['next_slot']}.",
         f"Treat the whole file as stale after {report['stale_after']}.",
@@ -939,7 +959,7 @@ def generated_slot(target: Path) -> str | None:
     except SourceError:
         return None
     found = MARKER.search(head)
-    return found.group(1) if found else None
+    return found.group(1) if found and "staging=FAILED" not in head else None
 
 
 def generate(ctx: Context, if_due: bool) -> int:

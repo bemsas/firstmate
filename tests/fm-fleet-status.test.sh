@@ -501,6 +501,69 @@ test_schedule_templates() {
   pass "schedule templates install idempotently without touching the service manager"
 }
 
+
+test_review_corrections() {
+  local dir out status md
+  dir=$(make_case review)
+  jq '.secondmate_current.truncated=2 | .secondmate_current.records |= .[:1] | .secondmate_current.records[0].endpoints[0].endpoint.exists=null | .tasks[0].current_state.state="unknown"' "$dir/home/state/fleet-snapshot.json" > "$dir/snap.tmp"
+  mv "$dir/snap.tmp" "$dir/home/state/fleet-snapshot.json"
+  make_repo "$dir/home/projects/my app" https://github.com/acme/app.git
+  printf '%s\n' '- my app [no-mistakes] - App' '- Keep things tidy' >> "$dir/home/data/projects.md"
+  sed -i 's/total=2 incomplete=false/total=0 incomplete=true/' "$dir/fakebin/gh-axi"
+  jq '.targets[].checked_at="2026-11-27T18:00:00Z"' "$dir/home/data/nerve-centre-input/monitor.json" > "$dir/monitor.tmp"
+  mv "$dir/monitor.tmp" "$dir/home/data/nerve-centre-input/monitor.json"
+  jq '.schemaVersion=6 | .providers |= .[:2] | .providers[0].accountKey="Work.1" | .providers[1].accountKey="default" | .providers[0].state.refreshedAt="2026-11-27T18:00:00Z" | .providers[0].state.reused=true | .providers[1].state={status:"fresh",stale:false,refreshedAt:"2026-11-27T20:30:30Z"} | .providers[1].windows=[] | .providers[1].quotaSemantics={status:"unknown",effectiveAvailability:[]}' "$dir/quota.json" > "$dir/quota.tmp"
+  mv "$dir/quota.tmp" "$dir/quota.json"
+  run_status "$dir" >/dev/null || fail "review fixture generation"
+  md=$(cat "$dir/home/data/fleet-status.md")
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = topology ]; then assert_equals "true 3 PARTIAL" "$(feed "$dir" '.sections.vm_lanes.data.totals | "\(.lower_bound) \(.homes_declared)"') $(section_state "$dir" vm_lanes)" "incomplete topology is a lower bound"; fi
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = endpoint ]; then assert_equals "PARTIAL true" "$(feed "$dir" '.sections.vm_lanes.data.homes[0] | "\(.state) \(.lanes.lower_bound)"')" "unverified working endpoint"; fi
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = health ]; then assert_equals "STALE" "$(section_state "$dir" production_health)" "all stale targets"; fi
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = quota ]; then assert_equals "STALE Work.1 UNAVAILABLE" "$(feed "$dir" '.sections.quota.data.providers | map(select(.provider=="claude"))[0] | "\(.state) \(.account)"') $(feed "$dir" '.sections.quota.data.providers | map(select(.provider=="agy"))[0].state')" "quota readings"; fi
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = registry ]; then assert_not_contains "$md" "no repository could be resolved for: my" "project name with spaces resolves"; fi
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = registry ]; then assert_not_contains "$md" "Keep" "prose is not a project"; fi
+  if [ "${REVIEW_PART:-all}" = all ] || [ "${REVIEW_PART:-}" = registry ]; then assert_contains "$md" "| acme/app | PARTIAL | >=0 |" "incomplete repo count"; fi
+  pass "review corrections"
+}
+
+test_review_retry() {
+  local dir out status
+  dir=$(make_case review-retry)
+  mkdir "$dir/home/data/nerve-centre-input/fleet-status.json"
+  out=$(run_status "$dir" generate --if-due); status=$?
+  assert_equals 1 "$status" "failed staging"
+  rmdir "$dir/home/data/nerve-centre-input/fleet-status.json"
+  out=$(run_status "$dir" generate --if-due) || fail "retry: $out"
+  [ -f "$dir/home/data/nerve-centre-input/fleet-status.json" ] || fail "same-slot retry stages feed"
+  pass "same-slot staging retry"
+}
+
+
+test_review_freshness_and_unknowns() {
+  local dir
+  dir=$(make_case review-extra)
+  jq '.secondmate_current.records |= .[:1] | .secondmate_current.registry.complete=false | .tasks[0].endpoint.exists=null' "$dir/home/state/fleet-snapshot.json" > "$dir/tmp"
+  mv "$dir/tmp" "$dir/home/state/fleet-snapshot.json"
+  jq '.targets[].checked_at="2026-11-28T20:30:00Z"' "$dir/home/data/nerve-centre-input/monitor.json" > "$dir/tmp"
+  mv "$dir/tmp" "$dir/home/data/nerve-centre-input/monitor.json"
+  jq '.generatedAt="2026-11-28T20:30:00Z"' "$dir/quota.json" > "$dir/tmp"
+  mv "$dir/tmp" "$dir/quota.json"
+  run_status "$dir" >/dev/null || fail "future inputs generation"
+  assert_equals "true null PARTIAL" "$(feed "$dir" '.sections.vm_lanes.data.totals | "\(.lower_bound) \(.homes_declared)"') $(section_state "$dir" vm_lanes)" "unknown topology"
+  assert_equals "STALE UNAVAILABLE" "$(section_state "$dir" production_health) $(section_state "$dir" quota)" "future source times"
+  jq '.source_at="2026-11-27T20:30:00Z" | .targets |= map(.checked_at="2026-11-27T20:30:00Z" | .status="unavailable")' "$dir/home/data/nerve-centre-input/monitor.json" > "$dir/tmp"
+  mv "$dir/tmp" "$dir/home/data/nerve-centre-input/monitor.json"
+  jq '.secondmate_current.registry.complete=true' "$dir/home/state/fleet-snapshot.json" > "$dir/tmp"
+  mv "$dir/tmp" "$dir/home/state/fleet-snapshot.json"
+  run_status "$dir" >/dev/null || fail "unavailable health generation"
+  assert_equals "PARTIAL UNAVAILABLE" "$(section_state "$dir" vm_lanes) $(section_state "$dir" production_health)" "local unverified and unavailable targets"
+  pass "future timestamps, local unknowns and unavailable health"
+}
+
+if [ -n "${REVIEW_PART:-}" ]; then
+  if [ "$REVIEW_PART" = retry ]; then test_review_retry; else test_review_corrections; fi
+else
+
 test_every_source_class
 test_stale_and_failed_sources_are_isolated
 test_nothing_readable_invents_nothing
@@ -511,3 +574,8 @@ test_source_reads_are_bounded
 test_delivery_and_write_failures_are_explicit
 test_native_snapshot_fields
 test_schedule_templates
+
+test_review_corrections
+test_review_retry
+test_review_freshness_and_unknowns
+fi
