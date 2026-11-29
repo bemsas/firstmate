@@ -1246,6 +1246,25 @@ Each native dispatch appends its identity to the lineage, including on a harness
 Missing, implicit, ambiguous or unavailable model history leaves the candidate on hold, as does a lineage that has used both supported providers.
 The reviewer receives the approved criteria and pinned commits and tries to refute completion.
 The first line of its report is the verdict with the exact base and head, and its done status must repeat that line.
+The brief also asks for an `Unverified required checks:` line directly below the verdict and a `## Criterion evidence` table with one row per approved criterion.
+Each row names the criterion, whether it is required, an exact-head test, inspection or receipt, and the observed result, or marks it `unverified` with the reason.
+For a bug, the brief carries the supervisor's base and head regression receipt.
+For example:
+
+```markdown
+Refute <base> <head> merge
+Unverified required checks: Export stays under the size limit (no run at this head)
+Merge holds because the limit and its caller are unchanged.
+
+## Criterion evidence
+| Criterion | Required | Check and source | Observed result |
+|---|---|---|---|
+| Export includes the header | yes | inspection of export.py:12 at <head> | header written before rows |
+| Export stays under the size limit | yes | none | unverified: no run at this head |
+```
+
+The table supports the Verification factor of the PR's merge-risk block without replacing or rating it.
+It is reviewer guidance: acceptance reads the verdict line and does not parse or enforce the table.
 After reading the scout's report, the supervisor records that verdict with `bin/fm-review-verdict.sh refute <task> <scout> <reviewed-head>` and verifies with `bin/fm-done-check.sh accept <task> <pr-url>`.
 The saved review counts only while the latest reviewer's report and status match the last row saved for that scout, and no other scout dispatched for that candidate reports a verdict that differs from its own last saved row.
 A newer report or verdict displaces it as soon as the scout writes it, and current-state reads, registration and merge refuse until the supervisor records the current review and accepts again.
