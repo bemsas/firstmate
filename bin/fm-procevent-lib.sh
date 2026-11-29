@@ -1234,6 +1234,36 @@ fm_procevent_pending() {
   done | sort -n -k1,1 -k2,2 | cut -f2-
 }
 
+# Check the canonical native capture and its ownership sidecars.
+fm_procevent_native_capture_matches() {  # <inbox> <source-id> <sequence> <adapter> <result>
+  local inbox=$1 id=$2 seq=$3 adapter=$4 result=$5 stem
+  fm_procevent_source_id_valid "$id" || return 1
+  case "$seq" in ''|*[!0-9]*) return 1 ;; esac
+  [ -d "$inbox" ] && [ ! -L "$inbox" ] || return 1
+  stem="$inbox/$id.$seq"
+  [ "$result" = "$stem.result" ] || return 1
+  [ ! -e "$stem.extension" ] && [ ! -L "$stem.extension" ] || return 1
+  [ ! -e "$stem.owner-task" ] && [ ! -L "$stem.owner-task" ] || return 1
+  [ "$(fm_procevent_result_adapter "$result")" = "$adapter" ]
+}
+
+# Take one ordered snapshot per runner dispatch. Only this source's captures
+# are candidates, and the runner rechecks each identity before applying it.
+fm_procevent_native_pending() {  # <inbox> <source-id> <adapter>
+  local inbox=$1 id=$2 adapter=$3 result stem seq
+  [ -d "$inbox" ] && [ ! -L "$inbox" ] || return 1
+  for result in "$inbox/$id".*.result; do
+    stem=${result%.result}
+    seq=${stem##*.}
+    if [ -f "$stem.handled" ] && [ ! -L "$stem.handled" ]; then
+      continue
+    fi
+    if fm_procevent_native_capture_matches "$inbox" "$id" "$seq" "$adapter" "$result"; then
+      printf '%s\n' "$seq"
+    fi
+  done | LC_ALL=C sort -n
+}
+
 # fm_procevent_event_line <adapter> <source-id> <sequence>
 # The complete normalized event. Bounded by construction: a fixed verb, a
 # validated adapter name, and a validated id. No source output, path, or

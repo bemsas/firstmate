@@ -180,6 +180,14 @@
 # go silent. An unhandled result stays eligible for bounded re-announcement on
 # every reconcile in both modes, exactly as before.
 #
+# A built-in, non-task adapter whose resume-capture command exits 0 also gets
+# its pending native captures back in sequence order before polling.
+# FM_PROCEVENT_RESUME_MAX_PER_DISPATCH limits the batch (default 4, range 1-64).
+# The dispatch ends at the first unacknowledged retry or when the budget leaves
+# pending captures behind. Both polling and retries use the source launch floor.
+# Exit 4 on resume means the adapter verified a durable commit behind a
+# symlinked acknowledgement path, which remains unacknowledged for inspection.
+#
 # Polling again is adapter-owned through the same kind of seam. An adapter that
 # answers exit 0 to `bin/fm-procevent-<adapter>.sh relisten` keeps this runner
 # and its claim across an empty result and across a capture, and the runner
@@ -410,6 +418,13 @@ adapter_self_announcing() {  # <adapter>
   "$script" self-announcing >/dev/null 2>&1
 }
 
+adapter_resumes_captures() {  # <adapter>
+  local script
+  script=$(adapter_script "$1")
+  [ -f "$script" ] && [ ! -L "$script" ] || return 1
+  "$script" resume-capture >/dev/null 2>&1
+}
+
 source_file()  { printf '%s/%s.source\n' "$REG" "$1"; }
 source_field() {  # <source-id> <field>
   sed -n "s/^$2=//p" "$(source_file "$1")" | head -1
@@ -449,7 +464,8 @@ adapter_autohandle() {  # <adapter> <source-id> <result-file>
   # such command is a quiet no-op rather than runner noise. This runner's own
   # one-line outcome is the interface; an adapter that failed keeps its result
   # announced, and the handler's own call reproduces the diagnostics in full.
-  "$script" autohandle "$id" "$seq" "$result" >/dev/null 2>&1
+  FM_PROCEVENT_AUTOHANDLE_REGISTRATION=${CLAIM_REG_IDENTITY:-} \
+    "$script" autohandle "$id" "$seq" "$result" >/dev/null 2>&1
 }
 
 # Pass a bound source's captured result to the one keyed-answer intake. The
@@ -998,9 +1014,56 @@ cmd_start_public() {
   return "$status"
 }
 
+# This runs only for opted-in, non-task native registrations, under the same
+# claim and launch floor as polling. A still-pending predecessor ends this
+# dispatch so the next reconciliation can retry it without capturing new bytes.
+resume_native_pending() {  # <id> <adapter> <launch-floor>
+  local id=$1 adapter=$2 floor=$3 budget=${FM_PROCEVENT_RESUME_MAX_PER_DISPATCH:-4}
+  local inbox pending seq result marker rc attempts=0
+  case "$budget" in [1-9]|[1-5][0-9]|6[0-4]) ;; *)
+    die "FM_PROCEVENT_RESUME_MAX_PER_DISPATCH must be an integer from 1 to 64" ;;
+  esac
+  inbox=$(fm_procevent_capture_inbox_prepare "$STATE") || die "cannot inspect pending captures: $id"
+  pending=$(fm_procevent_native_pending "$inbox" "$id" "$adapter") \
+    || die "cannot list pending captures: $id"
+  [ -n "$pending" ] || return 0
+  while IFS= read -r seq; do
+    result="$inbox/$id.$seq.result"
+    fm_procevent_is_handled "$STATE" "$id" "$seq" && continue
+    [ "$attempts" -lt "$budget" ] || return 1
+    fm_procevent_launch_floor_wait "$STATE" "$id" "$CLAIM_REG_IDENTITY" "$floor" || return 1
+    if ! fm_procevent_claim_load_locked "$id" \
+      || [ "$FM_PROCEVENT_CLAIM_TOKEN" != "$CLAIM_TOKEN" ] \
+      || [ "$FM_PROCEVENT_CLAIM_TERMINAL" != active ] \
+      || ! fm_procevent_native_capture_matches "$inbox" "$id" "$seq" "$adapter" "$result"; then
+      fm_procevent_source_lock_release "$id"
+      return 1
+    fi
+    fm_procevent_source_lock_release "$id" || return 1
+    fm_procevent_is_handled "$STATE" "$id" "$seq" && continue
+    attempts=$((attempts + 1))
+    rc=0
+    FM_PROCEVENT_RESUMING_CAPTURE=1 adapter_autohandle "$adapter" "$id" "$result" || rc=$?
+    if [ "$rc" -eq 4 ]; then
+      marker=$(fm_procevent_handled_marker "$STATE" "$id" "$seq")
+      [ ! -L "$marker" ] || continue
+    fi
+    if [ "$rc" -ne 0 ] || ! fm_procevent_is_handled "$STATE" "$id" "$seq"; then
+      publish_result "$result" >/dev/null || true
+      return 1
+    fi
+    printf 'resumed: %s\n' "$result"
+    if adapter_result_is_terminal "$adapter" "$result"; then
+      retire_owned_terminal_source "$id" || return 1
+      return 1
+    fi
+  done <<< "$pending"
+  return 0
+}
+
 cmd_start() {
   local id=${1-} adapter out rc claimed bound_rc published_capture=0 handled_capture=0 self_announcing=0 task_owner='' task_pending
-  local extension_owner=0 extension_load_state extension_sequence='' extension_request_id=''
+  local extension_owner=0 extension_load_state extension_sequence='' extension_request_id='' resume_captures=0
   fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
   require_runner_group
   fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
@@ -1193,6 +1256,10 @@ cmd_start() {
   fi
 
   case "$MAX_OUTPUT_BYTES" in ''|*[!0-9]*) die "FM_PROCEVENT_MAX_OUTPUT_BYTES must be a nonnegative integer" ;; esac
+  if [ "$extension_owner" -eq 0 ] && [ -z "$task_owner" ] && adapter_resumes_captures "$adapter"; then
+    resume_captures=1
+    resume_native_pending "$id" "$adapter" "$launch_floor" || return 0
+  fi
   if [ "$extension_owner" -eq 1 ]; then
     out=".$id.$CLAIM_TOKEN.output"
   else
@@ -1422,13 +1489,15 @@ EOF
   else
     printf 'not-autohandled: %s (left for the handler; still unacknowledged)\n' "$id" >&2
   fi
-  if adapter_result_is_terminal "$adapter" "$durable"; then
+  if { [ "$resume_captures" -eq 0 ] || [ "$handled_capture" -eq 1 ]; } \
+    && adapter_result_is_terminal "$adapter" "$durable"; then
     retire_owned_terminal_source "$id"
     case "$?" in
       0) printf 'retired: %s (adapter classified the captured result terminal)\n' "$id" ;;
       2) printf 'round-open: %s (its owner has not acknowledged the terminal round)\n' "$id" ;;
       *) printf 'cannot retire terminal source; it remains registered: %s\n' "$id" >&2 ;;
     esac
+    [ "$resume_captures" -eq 0 ] || handled_capture=0
   fi
   printf 'captured: %s\n' "$durable"
   if [ "$extension_owner" -eq 1 ]; then
