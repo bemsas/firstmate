@@ -1,0 +1,14 @@
+ok - terminal supersession reaches whole-file reads, incremental drains, old caches, and captured spans
+ok - folded decisions are rebuilt when task-kind evidence changes
+ok - a truncated/rewritten log falls back to a full re-fold instead of dropping or misreading the decision
+ok - a same-size file rotation (new inode) is detected and falls back to a full re-fold
+ok - a failed presentation read preserves status state for retry
+ok - a cursor-cache read failure refolds decisions without replaying handled unread status
+ok - a pre-fix cursor is rebuilt so a previously skipped corr-tagged decision surfaces
+ok - an old fold cache is rebuilt once before same-version incremental reads resume
+ok - a buried decision survives many growing drains with bounded read cost, and resolution durably clears it at bounded cost too
+ok - a partial append is reported like the whole-file fold but never persisted, so its completion folds whole
+ok - a replaced, restored or truncated log never lends its identity to another file's bytes
+ok - exact cursor reuse equals the whole-file fold and refuses every mismatch without writing
+ok - a cursor folded under a classification override is trusted only under that same override
+ok - an interrupted cold fold resumes from its byte-exact checkpoint and agrees with the whole-file fold
