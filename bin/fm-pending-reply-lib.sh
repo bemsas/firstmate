@@ -609,17 +609,24 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
   fm_pending_reply_text_has_corr "$line" "$corr"
 }
 
-# Scan a status file for a correlated resolve. Prints the matching line or empty.
+# Print the first correlated resolve line, or nothing on a clean miss.
+# Return nonzero on a failed read so the caller can retry the same signature.
 fm_pending_reply_find_resolve_line() {  # <status-file> <corr_id>
-  local status_file=$1 corr=$2 line
-  [ -f "$status_file" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    [ -n "$line" ] || continue
-    if fm_pending_reply_line_resolves "$line" "$corr"; then
-      printf '%s' "$line"
-      return 0
-    fi
-  done < "$status_file"
+  local status_file=$1 corr=$2 candidates line
+  [ -f "$status_file" ] && [ -n "$corr" ] || return 0
+  # Search the log in one process. The Bash matcher still owns token
+  # boundaries and exclusions, but only runs on lines containing the token.
+  if candidates=$(LC_ALL=C grep -aF -- "$(fm_pending_reply_corr_token "$corr")" "$status_file"); then
+    while IFS= read -r line; do
+      if fm_pending_reply_line_resolves "$line" "$corr"; then
+        printf '%s' "$line"
+        return 0
+      fi
+    done <<< "$candidates"
+  else
+    # grep distinguishes a clean miss (1) from an incomplete scan.
+    [ "$?" -eq 1 ] || return 1
+  fi
   return 0
 }
 
@@ -712,11 +719,11 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
   if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ]; then
     signature=$(fm_pending_reply_file_signature "$status_file")
     previous=$(fm_pending_reply_get "$rec" parent_status_scan_signature)
-    [ "$signature" != "$previous" ] || return 1
+    [ "$signature" = unreadable ] || [ "$signature" != "$previous" ] || return 1
   fi
-  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr")
+  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr") || return 1
   if [ -z "$line" ]; then
-    if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ]; then
+    if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ] && [ "$signature" != unreadable ]; then
       fm_pending_reply_set "$rec" parent_status_scan_signature "$signature" || return 1
     fi
     return 1
@@ -1446,7 +1453,7 @@ fm_pending_reply_restatement_copy_same_basename() {  # <state-dir> <corr_id> <se
   stranded="$sm_home/state/${task_id}.status"
   [ -f "$stranded" ] && [ ! -L "$stranded" ] || return 1
   [ "$stranded" != "$parent_status" ] || return 1
-  line=$(fm_pending_reply_find_resolve_line "$stranded" "$corr")
+  line=$(fm_pending_reply_find_resolve_line "$stranded" "$corr") || return 1
   [ -n "$line" ] || return 1
   # Deliberately undirected: bin/fm-parent-channel-lib.sh is expanded once at
   # the fm_pending_reply_detect_wrong_home site; each directed site would

@@ -38,6 +38,9 @@
 #      the decision; a retry while that decision is still open appends nothing
 #  19. A request summary keeps accented letters, drops control characters, and
 #      caps at 120 characters without splitting one under any caller locale
+#  20. A watcher tick can search a long status history for several unfinished
+#      delivery attempts without delaying its later phases
+#  21. An unreadable parent status is retried, even at the same cached signature
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1356,6 +1359,82 @@ test_kimi_capture_fallback_uses_recorded_harness() (
   pass "pending replies scope Kimi capture fallback by recorded harness"
 )
 
+test_tick_reconciles_attempts_against_large_status_history() {
+  local home state status rec corr missing other first partial started
+  home=$(setup_parent large-status-history)
+  state="$home/state"
+  status="$state/hibit.status"
+  missing=$(fm_pending_reply_create "$home" "$state" hibit "missing reply")
+  other=$(fm_pending_reply_create "$home" "$state" hibit "another missing reply")
+  first=$(fm_pending_reply_create "$home" "$state" hibit "two matching replies")
+  partial=$(fm_pending_reply_create "$home" "$state" hibit "last line without newline")
+  for corr in "$missing" "$other" "$first" "$partial"; do
+    fm_pending_reply_prepare_delivery "$state" "$corr" || fail "could not record attempted delivery"
+    rec=$(fm_pending_reply_path "$state" "$corr")
+    fm_pending_reply_set "$rec" phase escalated || fail "could not prepare escalated attempt"
+  done
+  {
+    awk 'BEGIN { for (i = 1; i <= 16000; i++) printf "working: %480s\n", "fixture history" }'
+    printf 'done [xcorr=%s]: embedded token\n' "$missing"
+    printf 'done [corr=%sff]: longer token\n' "$other"
+    printf 'blocked [corr=%s]: pending-reply-missed\n' "$other"
+    printf 'done [corr=%s]: via-helper\n' "$first"
+    printf 'done [corr=%s]: later report.md\n' "$first"
+    printf 'done [corr=%s]: final report.md' "$partial"
+  } > "$status"
+
+  started=$SECONDS
+  fm_pending_reply_tick "$state" || fail "large status tick failed"
+  [ "$((SECONDS - started))" -lt 10 ] || fail "large status tick took 10 seconds or more"
+  for corr in "$missing" "$other"; do
+    [ "$(phase_of "$state" "$corr")" = escalated ] || fail "non-reply must stay unsettled"
+    [ -f "$(fm_pending_reply_delivery_confirmation_path "$state" "$corr")" ] \
+      || fail "unsettled delivery attempt must stay retryable"
+  done
+  for corr in "$first" "$partial"; do
+    [ "$(phase_of "$state" "$corr")" = resolved ] || fail "late correlated reply must resolve"
+    [ ! -e "$(fm_pending_reply_delivery_confirmation_path "$state" "$corr")" ] \
+      || fail "late correlated reply must settle the delivery marker"
+  done
+  rec=$(fm_pending_reply_path "$state" "$first")
+  [ "$(fm_pending_reply_get "$rec" resolved_via)" = helper ] || fail "first valid line must win"
+  rec=$(fm_pending_reply_path "$state" "$partial")
+  [ "$(fm_pending_reply_get "$rec" resolved_via)" = document ] || fail "final partial line must be read"
+  pass "watcher tick reconciles large status history within its timing budget"
+}
+
+test_failed_status_read_leaves_same_file_retryable() {
+  local home state rec corr status signature
+  home=$(setup_parent failed-status-read)
+  state="$home/state"
+  corr=$(fm_pending_reply_create "$home" "$state" hibit "retry failed read")
+  fm_pending_reply_mark_delivered "$state" "$corr" || fail "could not mark delivered"
+  rec=$(fm_pending_reply_path "$state" "$corr")
+  status="$state/hibit.status"
+  printf 'done [corr=%s]: fixture reply\n' "$corr" > "$status"
+  signature=$(fm_pending_reply_file_signature "$status")
+  (
+    # Inject an I/O failure after a candidate reached stdout. The fixture's
+    # real status file and signature stay identical across the retry.
+    # shellcheck disable=SC2329
+    grep() {
+      if [ "${*: -1}" = "$status" ]; then
+        command grep "$@"
+        return 2
+      fi
+      command grep "$@"
+    }
+    if fm_pending_reply_try_resolve "$state" "$corr"; then
+      fail "a failed status read must not resolve from partial output"
+    fi
+  ) || fail "status read failure fixture failed"
+  [ "$(phase_of "$state" "$corr")" = awaiting_report ] || fail "failed read changed phase"
+  [ -z "$(fm_pending_reply_get "$rec" parent_status_scan_signature)" ] || fail "failed read cached a miss"
+  [ "$(fm_pending_reply_file_signature "$status")" = "$signature" ] || fail "fixture changed before retry"
+  fm_pending_reply_try_resolve "$state" "$corr" || fail "retry must resolve the unchanged file"
+  pass "a failed status read leaves the same file eligible for retry"
+}
+
 test_tick_skips_terminal_and_reuses_target_observation() {
   (
     local home state open1 open2 resolved escalated rec probe_log probes scan_log scans snapshot
@@ -2158,6 +2237,8 @@ test_helper_report_resolves
 test_busy_idle_observation_via_backend_abstraction
 test_unknown_backend_state_uses_capture_fallback
 test_kimi_capture_fallback_uses_recorded_harness
+test_tick_reconciles_attempts_against_large_status_history
+test_failed_status_read_leaves_same_file_retryable
 test_tick_skips_terminal_and_reuses_target_observation
 test_tick_leaves_settled_records_alone
 test_correlations_reuse_only_for_matching_open_task
