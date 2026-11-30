@@ -467,6 +467,63 @@ test_partial_append_is_reported_but_never_persisted() {
   pass "a partial append is reported like the whole-file fold but never persisted, so its completion folds whole"
 }
 
+# A cold fold of a long log can be stopped before its final cursor write (a
+# watcher cycle is evicted once it stalls). It must still persist the folded
+# prefix at each checkpoint, at a byte offset that counts multibyte text in
+# bytes, so the next call folds only the remainder and agrees with the
+# whole-file fold.
+test_interrupted_cold_fold_resumes_from_its_checkpoint() {
+  local dir state status cursor probe checkpoint_bytes total rc
+  dir=$(make_case cursor-interrupted-fold)
+  state="$dir/state"; status="$state/task10.status"; cursor="$state/.task10.open-decisions-cursor"
+  probe="$dir/probe.tsv"
+  : > "$probe"
+  printf 'kind=secondmate\n' > "$state/task10.meta"
+  {
+    printf 'needs-decision [key=alpha]: choose the café layout\n'
+    printf 'working: routine note with a multibyte dash \342\200\224 and more\n'
+    printf 'blocked [key=beta]: waiting on the naïve owner\n'
+    printf 'resolved [key=alpha]: layout chosen\n'
+    printf 'working: another routine note\n'
+    printf 'needs-decision [key=gamma]: approve the résumé copy\n'
+    printf 'working: third routine note\n'
+    printf 'resolved [key=beta]: owner answered\n'
+    printf 'needs-decision [key=delta]: final call\n'
+  } > "$status"
+  checkpoint_bytes=$(head -n 6 "$status" | LC_ALL=C wc -c | tr -d '[:space:]')
+  total=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+
+  # Stop the fold when it reaches the seventh line, after the six-line
+  # checkpoint and before the final write.
+  # shellcheck disable=SC2016 # Expanded by the fresh shell.
+  FM_OPEN_DECISIONS_CHECKPOINT_LINES=3 bash -c '
+    . "$1"
+    eval "$(declare -f _fm_decision_line_effect | sed "1s/_fm_decision_line_effect/_fm_test_real_effect/")"
+    _fm_decision_line_effect() {
+      [ "$1" != "working: third routine note" ] || exit 9
+      _fm_test_real_effect "$@"
+    }
+    status_open_decisions_incremental "$2" "" timed
+  ' _ "$ROOT/bin/fm-classify-lib.sh" "$status" >/dev/null
+  rc=$?
+  assert_equals 9 "$rc" "the fold must have been stopped mid-log"
+  assert_equals "$checkpoint_bytes" "$(sed -n '1,3s/^offset=//p' "$cursor.timed")" \
+    "an interrupted fold must leave its last checkpoint, counted in bytes"
+  assert_contains "$(cat "$cursor.timed")" gamma "the checkpoint must hold the prefix's open set"
+  assert_not_contains "$(cat "$cursor.timed")" alpha "the checkpoint must hold the prefix's closes"
+
+  classify FM_OPEN_DECISIONS_READ_PROBE="$probe" status_open_decisions_incremental "$status" '' timed >/dev/null
+  assert_equals "$((total - checkpoint_bytes))" "$(last_probe_bytes "$probe" "$status")" \
+    "the next call must fold only what follows the checkpoint"
+  assert_equals "$total" "$(sed -n '1,3s/^offset=//p' "$cursor.timed")" "the resumed fold must reach the end"
+  assert_equals "$(classify status_open_decisions "$status" | cut -f1,2)" \
+    "$(classify status_open_decisions_incremental "$status" '' timed | cut -f1,2)" \
+    "a resumed fold must agree with the whole-file fold"
+  assert_folds_agree "a checkpointed untimed fold must agree with the whole-file fold" "$status" \
+    FM_OPEN_DECISIONS_CHECKPOINT_LINES=2
+  pass "an interrupted cold fold resumes from its byte-exact checkpoint and agrees with the whole-file fold"
+}
+
 # Put a stat on PATH that sources $FM_TEST_RACE/before-<n> ahead of its nth real
 # call and $FM_TEST_RACE/after-<n> behind it. GNU stat only: the Darwin reader
 # names /usr/bin/stat absolutely.
@@ -597,3 +654,4 @@ test_partial_append_is_reported_but_never_persisted
 test_cursor_never_certifies_bytes_from_another_file
 test_exact_cursor_reuse_refuses_every_mismatch
 test_classification_override_owns_its_own_cursor
+test_interrupted_cold_fold_resumes_from_its_checkpoint
