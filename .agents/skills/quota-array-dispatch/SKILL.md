@@ -101,7 +101,10 @@ A Pi-hosted family may authenticate through the vendor's own store with no `pi:`
 Uncertainty and ineligibility are different findings:
 
 - No model-level window, no matching auth source, an unmeasurable or `unknown` scope, or a surface quota-axi does not model at all is disclosed uncertainty.
-  Keep the candidate eligible, state the unknown, and prefer known viable evidence when otherwise comparable.
+  Keep the candidate eligible, state the unknown, and treat it as a last resort: choose it only when no candidate with known viable quota remains eligible.
+- A `stale` provider or `headroom_unknown` scope still carries the vendor's own last reading in `quota-axi --json` `windows`.
+  Read the windows that bound the candidate's scope and quote the lowest `percentRemaining` with the candidate.
+  That reading at 0%, or below an explicit captain floor for the candidate, is concrete contradictory evidence and blocks it; `bin/fm-dispatch-resolve.sh` applies the same gate.
 - An expired credential is a short-lived session token the owning vendor renews on next use, not a sign-out.
 - Only concrete contradictory evidence blocks: an authoritative catalog proving the model unsupported, or proof that the credential the candidate actually selects is unusable.
 - Reserve login wording for that proven-unusable case, and name the harness, model, surface, and evidence.
@@ -147,7 +150,7 @@ A higher known scalar is better: positive means paid allowance is on track to re
 Rank only from comparable known scalars.
 Never treat absent, `unknown`, or unmeasurable `spendPriority` as zero or as healthy; `0` means exact utilization, a different claim from unknown.
 An unknown `spendPriority` keeps the candidate eligible with disclosed uncertainty.
-Prefer known viable evidence when otherwise comparable.
+A candidate with unknown quota is a last resort: choose it only when no candidate with known viable quota remains eligible.
 After the permitted TOON-to-JSON fallback, escalate to Firstmate instead of routing if no candidate can be ranked or runway uncertainty prevents proving the feasibility floor for any candidate that could be selected.
 Never resolve that terminal uncertainty by treating unknown as healthy or by choosing arbitrarily.
 Show the scalar or the literal `unknown` in the rationale; do not hide it in a score.

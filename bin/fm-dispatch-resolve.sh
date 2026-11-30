@@ -61,7 +61,9 @@
 #   candidate binds to one row through quota_row in
 #   bin/fm-quota-axi-lib.sh, so a Pi lane such as openai-codex-work/...
 #   reads its own account's row and an expanded provider with no row for the
-#   candidate is unmeasured, never blocked), then the optional preferred_provider
+#   candidate is unmeasured, never blocked; an unmeasured provider's own raw
+#   windows are disclosed and block at 0% or below a declared profile floor),
+#   then the optional preferred_provider
 #   family restriction before spendPriority ranks the remaining candidates.
 #   An eligible but wholly unrankable preferred family escalates rather than
 #   authorizing another family.
@@ -687,6 +689,18 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         else "ok"
         end
     end;
+  # The vendor'"'"'s own last reading for an unmeasured provider: quota-axi keeps a
+  # stale provider'"'"'s raw windows beside its unknown effective availability. Of
+  # the windows bounding <rows>, the one with the least percentRemaining, or
+  # null when the snapshot carries none.
+  def stale_reading($p; $lane; $rows):
+    (prov($p; $lane)) as $pv |
+    ([$rows[] | (.boundedBy // [])[]] | unique) as $ids |
+    ([($pv.windows // [])[] | select((.id as $i | $ids | index($i)) != null and (.percentRemaining | type) == "number")]) as $ws |
+    if ($ws | length) == 0 then null
+    else ($ws | min_by(.percentRemaining)) | {window: .id, pct: .percentRemaining}
+    end;
+  def stale_note($s): if $s == null then "" else "; vendor'"'"'s own unverified reading \($s.window) \($s.pct)%" end;
   def evidence($rows):
     $rows | map({scope, status, pct: (.effectivePercentRemaining // null), runway: (.runway.status // null), spendPriority: (.selection.spendPriority // null)});
   def evaluate($c):
@@ -715,9 +729,16 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
           .effectivePercentRemaining < $c.floor.min_percent
         )] | first) as $floor_row |
         {profile: $c, provider: $p, bounds: $bounds, scope: ($floor_row.scope // $c.floor.scope), pct: ($floor_row.effectivePercentRemaining // null), runway: ($floor_row.runway.status // null), eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)%"}
+      elif (measured($p; $lane) | not) and ((stale_reading($p; $lane; $rows) // {pct: 1}).pct <= 0) then
+        (stale_reading($p; $lane; $rows)) as $s |
+        {profile: $c, provider: $p, bounds: $bounds, scope: (($rows | first).scope // null), eligible: false, reason: "provider \($p) unmeasured, but its own unverified reading shows \($s.window) at \($s.pct)% remaining"}
+      elif (measured($p; $lane) | not) and $c.floor != null
+           and ((stale_reading($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)]) // {pct: 100}).pct < $c.floor.min_percent) then
+        (stale_reading($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)])) as $s |
+        {profile: $c, provider: $p, bounds: $bounds, scope: $c.floor.scope, eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)% per the provider'"'"'s own unverified reading \($s.window) \($s.pct)%"}
       elif (measured($p; $lane) | not) then
         ($rows | first) as $row |
-        {profile: $c, provider: $p, bounds: $bounds, scope: ($row.scope // null), pct: ($row.effectivePercentRemaining // null), runway: ($row.runway.status // null), eligible: true, unranked: true, unknown: true, reason: "provider \($p) unmeasured (\(prov($p; $lane).quotaSemantics.status))"}
+        {profile: $c, provider: $p, bounds: $bounds, scope: ($row.scope // null), pct: ($row.effectivePercentRemaining // null), runway: ($row.runway.status // null), eligible: true, unranked: true, unknown: true, reason: "provider \($p) unmeasured (\(prov($p; $lane).quotaSemantics.status))\(stale_note(stale_reading($p; $lane; $rows)))"}
       elif ($c.quota_scope != null and (any($rows[]; .scope == $c.quota_scope) | not)) then
         {profile: $c, provider: $p, bounds: $bounds, scope: $c.quota_scope, eligible: true, unranked: true, unknown: true, reason: "declared quota_scope \($c.quota_scope) has no quota row for provider \($p): not rankable"}
       elif ($rows | length) == 0 then
