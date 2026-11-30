@@ -1,0 +1,5 @@
+Live relay CLI adversarial check against disposable Ops home.
+Existing request head: 1111111111111111111111111111111111111111
+Attempted result head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Observed refusal: Boston relay: Boston result row is absent from the correlated request
+Outbox result receipt created: no

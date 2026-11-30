@@ -1,9 +1,31 @@
-1..3
-ok - default owning-VM work stays local with no Boston route configured
-received: data/boston-batch-relay/inbox/request-a0123456789bcdef.md
-received: data/boston-batch-relay/inbox/request-a0123456789bcdef.md
-received: data/boston-batch-relay/inbox/result-a0123456789bcdef-830dcadf53e3255275267d6f110c4784fb0fb7c98cc4e5c808b617792a8695c6.md
-received: data/boston-batch-relay/inbox/result-a0123456789bcdef-215278192ac465fbc849731ffff3356202a20af3a02119f4e1d81edcfef12e4c.md
-ok - out-of-order case results arrive independently and replay after a lost acknowledgement
-ok - a sibling route cannot carry other commands, and malformed or mismatched batches leave no receipt
-FM_TEST_COMPLETE
+Live Boston relay over loopback SSH; candidate checkout=~/.no-mistakes/worktrees/e6b827affbab/01M8P9GEP3BZK581PM4K2J6P67/.tmp-live-boston-relay.ifqHlX/candidate; commit=3dee0ccf62b0cb6a1dec0771fbf4e3a0fc40816a; separate VM Build and Ops homes
+Warning: Permanently added '[127.0.0.1]:39587' (ED25519) to the list of known hosts.
+Stop transport; send stages a durable VM Build outbox record and reports unconfirmed delivery
+ssh: connect to host 127.0.0.1 port 39587: Connection refused
+Boston delivery unconfirmed (exit 255). Kept ~/.no-mistakes/worktrees/e6b827affbab/01M8P9GEP3BZK581PM4K2J6P67/.tmp-live-boston-relay.ifqHlX/vm/data/boston-batch-relay/outbox/request-a0123456789abcde.md for retry.
+send exit=1
+Reconnect and run relay retry; Ops stores and wakes the exact request
+Warning: Permanently added '[127.0.0.1]:39587' (ED25519) to the list of known hosts.
+received: data/boston-batch-relay/inbox/request-a0123456789abcde.md
+# Boston test requests from vm-build-mate (report PASS/FAIL with head)
+
+- https://github.com/example/widget/pull/7 head 1111111111111111111111111111111111111111 base 2222222222222222222222222222222222222222 | make test | from widget-7
+- https://github.com/example/gadget/pull/3 head 3333333333333333333333333333333333333333 | make all | from gadget-3
+1796044894	1	check	boston-batch:request-a0123456789abcde.md	check: Boston batch request a0123456789abcde at data/boston-batch-relay/inbox/request-a0123456789abcde.md
+Ops sends results in reverse request order; VM Build receives each exact request row
+Warning: Permanently added '[127.0.0.1]:39587' (ED25519) to the list of known hosts.
+received: data/boston-batch-relay/inbox/result-a0123456789abcde-e7ba9ec57715ff16d6be18b74ce0ae9537974ba98f786b2fbdce922369f1b067.md
+Warning: Permanently added '[127.0.0.1]:39587' (ED25519) to the list of known hosts.
+received: data/boston-batch-relay/inbox/result-a0123456789abcde-7a0aa506da177232b8ea9c6611992a9fcbe24addf2b77d41be2a530d94a1a5ff.md
+# Boston test results for vm-build-mate
+
+- https://github.com/example/widget/pull/7 head 1111111111111111111111111111111111111111 base 2222222222222222222222222222222222222222 | make test | from widget-7 | PASS
+Evidence: suite completed against requested head
+Counts: 24 passed, 1 skipped
+# Boston test results for vm-build-mate
+
+- https://github.com/example/gadget/pull/3 head 3333333333333333333333333333333333333333 | make all | from gadget-3 | INFRA
+Evidence: disposable build dependency unavailable
+1796044896	1	check	boston-batch:result-a0123456789abcde-e7ba9ec57715ff16d6be18b74ce0ae9537974ba98f786b2fbdce922369f1b067.md	check: Boston batch result a0123456789abcde at data/boston-batch-relay/inbox/result-a0123456789abcde-e7ba9ec57715ff16d6be18b74ce0ae9537974ba98f786b2fbdce922369f1b067.md
+1796044897	2	check	boston-batch:result-a0123456789abcde-7a0aa506da177232b8ea9c6611992a9fcbe24addf2b77d41be2a530d94a1a5ff.md	check: Boston batch result a0123456789abcde at data/boston-batch-relay/inbox/result-a0123456789abcde-7a0aa506da177232b8ea9c6611992a9fcbe24addf2b77d41be2a530d94a1a5ff.md
+Verified two VM Build result receipts with the exact requested heads and rows.
