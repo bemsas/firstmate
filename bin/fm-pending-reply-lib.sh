@@ -617,12 +617,14 @@ fm_pending_reply_find_resolve_line() {  # <status-file> <corr_id>
   # Search the log in one process. The Bash matcher still owns token
   # boundaries and exclusions, but only runs on lines containing the token.
   if candidates=$(LC_ALL=C grep -aF -- "$(fm_pending_reply_corr_token "$corr")" "$status_file"); then
+    # A here-string can need a temporary file. Use a pipe, and keep an
+    # expected early close quiet even when the caller ignores SIGPIPE.
     while IFS= read -r line; do
       if fm_pending_reply_line_resolves "$line" "$corr"; then
         printf '%s' "$line"
         return 0
       fi
-    done <<< "$candidates"
+    done < <(printf '%s\n' "$candidates" 2>/dev/null)
   else
     # grep distinguishes a clean miss (1) from an incomplete scan.
     [ "$?" -eq 1 ] || return 1

@@ -41,6 +41,7 @@
 #  20. A watcher tick can search a long status history for several unfinished
 #      delivery attempts without delaying its later phases
 #  21. An unreadable parent status is retried, even at the same cached signature
+#  22. A large set of candidate lines can resolve without temporary-file writes
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1435,6 +1436,27 @@ test_failed_status_read_leaves_same_file_retryable() {
   pass "a failed status read leaves the same file eligible for retry"
 }
 
+test_large_candidate_set_resolves_with_file_size_limit() {
+  local home status corr=0123456789abcdef expected found
+  home=$(setup_parent candidate-file-size-limit)
+  status="$home/state/hibit.status"
+  expected="done corr=$corr first valid reply"
+  {
+    printf '%s\n' "$expected"
+    awk -v c="$corr" 'BEGIN { for (i = 0; i < 600; i++) printf "done corr=%s %0200d\n", c, i }'
+  } > "$status"
+
+  found=$(
+    # Capture stdout and stderr together. Returning the first match closes the
+    # pipe early, which must stay quiet when the caller ignores SIGPIPE.
+    trap '' PIPE XFSZ
+    ulimit -f 0 || exit 1
+    fm_pending_reply_find_resolve_line "$status" "$corr" 2>&1
+  ) || fail "status scan failed with a zero file-size limit"
+  [ "$found" = "$expected" ] || fail "expected the first match without diagnostics under the file-size limit"
+  pass "large candidate set resolves quietly with a zero file-size limit"
+}
+
 test_tick_skips_terminal_and_reuses_target_observation() {
   (
     local home state open1 open2 resolved escalated rec probe_log probes scan_log scans snapshot
@@ -2276,6 +2298,7 @@ test_unknown_backend_state_uses_capture_fallback
 test_kimi_capture_fallback_uses_recorded_harness
 test_tick_reconciles_attempts_against_large_status_history
 test_failed_status_read_leaves_same_file_retryable
+test_large_candidate_set_resolves_with_file_size_limit
 test_tick_skips_terminal_and_reuses_target_observation
 test_tick_checkpoints_once_per_selected_record
 test_tick_leaves_settled_records_alone
