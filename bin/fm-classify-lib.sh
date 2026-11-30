@@ -1351,6 +1351,11 @@ EOF
 # kind, as `<n>:<kind>`, with an `:override-<sum>` suffix when a classification
 # override is in effect), `offset`, `ident`, then the folded open set. `offset`
 # only ever ends a complete newline-terminated record.
+# During a cold or resumed fold, complete records are checkpointed atomically
+# every `FM_OPEN_DECISIONS_CHECKPOINT_LINES` records (default 2000). If a caller
+# is interrupted, the next call resumes from that byte-exact offset rather than
+# refolding the already-checkpointed prefix; the environment setting is useful
+# for bounded tests and does not change the folded result.
 # The optional timed view uses a separate `.timed` cursor and adds `:timed3`
 # to the version; status_open_decisions_incremental owns its row format.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
