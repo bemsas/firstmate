@@ -700,6 +700,13 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
     if ($ws | length) == 0 then null
     else ($ws | min_by(.percentRemaining)) | {window: .id, pct: .percentRemaining}
     end;
+  # True when the bounding rows carry no trusted figure: the provider is
+  # unmeasured, or quota-axi marked it stale while keeping partial semantics
+  # (stale conversion leaves the affected rows unknown).
+  def unverified($p; $lane; $rows):
+    (measured($p; $lane) | not) or
+    ((prov($p; $lane).state.stale == true or prov($p; $lane).state.status == "stale")
+     and any($rows[]; .status != "known"));
   def stale_note($s): if $s == null then "" else "; vendor'"'"'s own unverified reading \($s.window) \($s.pct)%" end;
   def evidence($rows):
     $rows | map({scope, status, pct: (.effectivePercentRemaining // null), runway: (.runway.status // null), spendPriority: (.selection.spendPriority // null)});
@@ -729,10 +736,10 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
           .effectivePercentRemaining < $c.floor.min_percent
         )] | first) as $floor_row |
         {profile: $c, provider: $p, bounds: $bounds, scope: ($floor_row.scope // $c.floor.scope), pct: ($floor_row.effectivePercentRemaining // null), runway: ($floor_row.runway.status // null), eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)%"}
-      elif (measured($p; $lane) | not) and ((stale_reading($p; $lane; $rows) // {pct: 1}).pct <= 0) then
+      elif unverified($p; $lane; $rows) and ((stale_reading($p; $lane; $rows) // {pct: 1}).pct <= 0) then
         (stale_reading($p; $lane; $rows)) as $s |
         {profile: $c, provider: $p, bounds: $bounds, scope: (($rows | first).scope // null), eligible: false, reason: "provider \($p) unmeasured, but its own unverified reading shows \($s.window) at \($s.pct)% remaining"}
-      elif (measured($p; $lane) | not) and $c.floor != null
+      elif unverified($p; $lane; $rows) and $c.floor != null
            and ((stale_reading($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)]) // {pct: 100}).pct < $c.floor.min_percent) then
         (stale_reading($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)])) as $s |
         {profile: $c, provider: $p, bounds: $bounds, scope: $c.floor.scope, eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)% per the provider'"'"'s own unverified reading \($s.window) \($s.pct)%"}
@@ -748,7 +755,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         {profile: $c, provider: $p, bounds: $bounds, scope: $c.floor.scope, pct: ($floor_row.effectivePercentRemaining // null), runway: ($floor_row.runway.status // null), eligible: true, unranked: true, unknown: true, reason: "profile floor \($c.floor.scope) is unverifiable: not rankable"}
       elif any($rows[]; .status != "known") then
         ($rows | map(select(.status != "known")) | first) as $bad |
-        {profile: $c, provider: $p, bounds: $bounds, scope: $bad.scope, eligible: true, unranked: true, unknown: true, reason: "quota row \($bad.scope) unknown: not rankable"}
+        {profile: $c, provider: $p, bounds: $bounds, scope: $bad.scope, eligible: true, unranked: true, unknown: true, reason: "quota row \($bad.scope) unknown: not rankable\(stale_note(stale_reading($p; $lane; $rows)))"}
       elif any($rows[]; (.selection.spendPriority | type) != "number") then
         ($rows | map(select((.selection.spendPriority | type) != "number")) | first) as $bad |
         {profile: $c, provider: $p, bounds: $bounds, scope: $bad.scope, pct: $bad.effectivePercentRemaining, runway: $bad.runway.status, eligible: true, unranked: true, reason: "spendPriority missing or non-numeric at \($bad.scope): not rankable"}
