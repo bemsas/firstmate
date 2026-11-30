@@ -1351,11 +1351,14 @@ EOF
 # kind, as `<n>:<kind>`, with an `:override-<sum>` suffix when a classification
 # override is in effect), `offset`, `ident`, then the folded open set. `offset`
 # only ever ends a complete newline-terminated record.
-# During a cold or resumed fold, complete records are checkpointed atomically
-# every `FM_OPEN_DECISIONS_CHECKPOINT_LINES` records (default 2000). If a caller
-# is interrupted, the next call resumes from that byte-exact offset rather than
-# refolding the already-checkpointed prefix; the environment setting is useful
-# for bounded tests and does not change the folded result.
+# During a cold or resumed timed fold, complete records are checkpointed
+# atomically every `FM_OPEN_DECISIONS_CHECKPOINT_LINES` records (default 2000).
+# If a caller is interrupted, the next call resumes from that byte-exact offset
+# rather than refolding the already-checkpointed prefix; the environment setting
+# is useful for bounded tests and does not change the folded result. The plain
+# cursor is never checkpointed mid-fold: before a presentation baseline exists,
+# its offset is where status presentation starts, so a partial checkpoint there
+# could skip notes an interrupted first drain never presented.
 # The optional timed view uses a separate `.timed` cursor and adds `:timed3`
 # to the version; status_open_decisions_incremental owns its row format.
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
@@ -1702,12 +1705,14 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
     case "$fragment_size" in
       ''|*[!0-9]*) rm -f "$chunk_file"; printf '%s' "$trusted_open"; return 0 ;;
     esac
-    # A cold fold of a long log can outlast the caller (a watcher cycle is
+    # A cold timed fold of a long log can outlast the caller (a watcher cycle is
     # evicted once it stalls), and a fold that never reaches its final write
     # starts again from byte zero next time. Persist the folded prefix every
     # checkpoint_lines complete records so an interrupted fold still advances.
+    # Only the timed cursor checkpoints; see the note above this function.
     checkpoint_lines=${FM_OPEN_DECISIONS_CHECKPOINT_LINES:-2000}
     case "$checkpoint_lines" in ''|*[!0-9]*|0) checkpoint_lines=2000 ;; esac
+    [ "$timed" = timed ] || checkpoint_lines=0
     span_start=$offset
     line=
     # shellcheck disable=SC2094 # The loop reads the chunk; only a failed checkpoint removes it.
@@ -1722,7 +1727,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       fi
       line=
       since_checkpoint=$((since_checkpoint + 1))
-      if [ "$since_checkpoint" -ge "$checkpoint_lines" ]; then
+      if [ "$checkpoint_lines" -gt 0 ] && [ "$since_checkpoint" -ge "$checkpoint_lines" ]; then
         since_checkpoint=0
         _fm_open_decisions_cursor_write "$cf" "$fold_version" "$((span_start + consumed))" "$cur_ident" "$open" \
           || { rm -f "$chunk_file"; return 1; }
