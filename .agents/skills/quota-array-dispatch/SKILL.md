@@ -102,7 +102,7 @@ Uncertainty and ineligibility are different findings:
 
 - No model-level window, no matching auth source, an unmeasurable or `unknown` scope, or a surface quota-axi does not model at all is disclosed uncertainty.
   Keep the candidate eligible, state the unknown, and treat it as a last resort: choose it only when no candidate with known viable quota remains eligible.
-- A `stale` provider or `headroom_unknown` scope still carries the vendor's own last reading in `quota-axi --json` `windows`.
+- An unmeasured provider, or a `stale` provider with any unknown bounding row, may still carry the vendor's own last reading in `quota-axi --json` `windows`.
   Read the windows that bound the candidate's scope and quote the lowest `percentRemaining` with the candidate.
   That reading at 0%, or below an explicit captain floor for the candidate, is concrete contradictory evidence and blocks it; `bin/fm-dispatch-resolve.sh` applies the same gate.
 - An expired credential is a short-lived session token the owning vendor renews on next use, not a sign-out.
