@@ -2373,6 +2373,7 @@ This single-provider table is separate from the frozen legacy mapping used by `f
 
 - A profile `floor` contains only `scope` and `min_percent`, always uses that profile's provider and matched account, and makes that one candidate ineligible below `min_percent` on the named scope.
 - An absent or unknown named row also makes the candidate unrankable and is reported as an unverifiable floor, not as a known shortfall.
+- For an unmeasured provider, or a stale provider with an unknown bounding row, the resolver can apply the floor to the provider's own raw quota window; the blocking and disclosure rules are owned by [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md#1-eligibility).
 
 **Model, effort, and fallback behavior**
 
