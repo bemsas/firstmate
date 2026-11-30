@@ -433,6 +433,11 @@ test_interrupted_commit_and_replay_boundaries() {
   r2=$(make_delta_capture "$world" affected 2 "$o1" "$h1" "$o2" "$h2" "$p2")
   # Advance cursor manually to o2/h2, then try to handle gen 1 with NO receipt!
   rm -f "$state/remote-replies/affected.1.ingested" "${r1%.result}.handled"
+  # A later cursor may accept a delta without its generation receipt only when
+  # every payload line is already represented by the mirrored-source record.
+  # Remove that independent deduplication evidence so this case exercises the
+  # fail-closed path the assertion describes.
+  : > "$state/.remote-reply-mirrored-affected"
   printf 'schema=fm-remote-reply-cursor.v1\noffset=%s\nprefix_sha256=%s\n' "$o2" "$h2" \
     > "$state/remote-replies/affected.cursor"
   rc=0
