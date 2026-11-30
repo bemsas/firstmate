@@ -1,0 +1,7 @@
+1..5
+ok - SSH 255 preserves registration, bounds retries, heals exact generation, and leaves healthy control unaffected
+ok - pre-existing pending captures retry strictly oldest-first under per-dispatch budget before polling fresh bytes
+ok - interrupted commit finishes cursor commit without refetch, and replay/mismatch boundaries hold
+ok - cross-route captures, symlinks, retired autohandle, and unrelated adapter isolation hold
+ok - reader refusal, local-staging auto-recovery, and terminal continuity-break semantics hold
+FM_TEST_COMPLETE
