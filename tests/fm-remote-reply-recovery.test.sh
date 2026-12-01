@@ -211,6 +211,44 @@ SH
     || fail "invalid payload was not classified as malformed"
   pass "ingest distinguishes failed staging allocation from malformed payload"
 )
+
+test_unconfigured_route_requires_local_supersession_proof() (
+  home="$TMP_ROOT/unconfigured-route"
+  inbox="$home/state/procevent-inbox"
+  cursor="$home/state/remote-replies/ios.cursor"
+  record="$home/state/.remote-reply-mirrored-ios"
+  sid=remote-reply-ios
+  result="$inbox/$sid.1.result"
+  mkdir -p "$home/data" "$home/state/remote-replies" "$inbox"
+  printf 'working: already mirrored fixture\n' > "$home/payload"
+  write_result delta "$home/payload" "$result"
+  printf 'remote-reply\n' > "${result%.result}.adapter"
+  printf 'result_sha256=%s\n' "$(sha256_file "$result")" > "$home/state/remote-replies/ios.1.ingested"
+  end=$(LC_ALL=C wc -c < "$home/payload" | tr -d ' ')
+  printf 'schema=fm-remote-reply-cursor.v1\noffset=%s\nprefix_sha256=%064d\n' "$((end + 1))" 0 > "$cursor"
+  cp "$cursor" "$home/before-cursor"
+
+  reply() { FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ADAPTER" "$@"; }
+
+  if reply handle ios 1 "$result" > "$home/refusal" 2>&1; then
+    fail "manual handling accepted an unconfigured capture without mirrored lines"
+  fi
+  assert_grep 'ios is not a configured remote route' "$home/refusal" "unproven capture did not hit the route check"
+  assert_absent "${result%.result}.handled" "refused capture was acknowledged"
+  cp "$home/payload" "$record"
+  if reply autohandle "$sid" 1 "$result" > "$home/refusal" 2>&1; then
+    fail "automatic handling accepted an unconfigured route"
+  fi
+  assert_grep 'ios is not a configured remote route' "$home/refusal" "automatic handling did not hit the route check"
+  assert_absent "${result%.result}.handled" "automatic handling acknowledged the capture"
+  reply handle ios 1 "$result" > "$home/manual" || fail "manual handling refused a proven superseded capture"
+  assert_present "${result%.result}.handled" "proven superseded capture was not acknowledged"
+  assert_absent "$home/state/procevent/$sid.source" "acknowledgement re-armed the unconfigured route"
+  assert_absent "$home/state/ios.status" "acknowledgement wrote to the status stream"
+  cmp -s "$cursor" "$home/before-cursor" || fail "acknowledgement changed the cursor"
+  cmp -s "$record" "$home/payload" || fail "acknowledgement changed the mirrored-source record"
+  pass "manual acknowledgement requires local supersession proof when the route is unconfigured"
+)
 resume_fixture() {
   local root="$TMP_ROOT/$1"
   PARENT="$root/parent"
@@ -359,6 +397,7 @@ test_terminal_retirement_replacement() {
 fm_test_run \
   test_superseded_capture_on_configured_route \
   test_ingest_staging_failure \
+  test_unconfigured_route_requires_local_supersession_proof \
   test_clipped_capture_repoll \
   test_reconcile_resume_wake_order \
   test_reconcile_wakes_without_a_dispatch \

@@ -328,10 +328,14 @@ classify_result() {
   esac
 }
 
-remote_route_exists() {
+remote_route_configured() {
   local id=$1 remote
   remote=$(secondmate_registry_field "$DATA/secondmates.md" "$id" remote 2>/dev/null || true)
-  [ "$remote" = 1 ] || die "secondmate $id is not a configured remote route"
+  [ "$remote" = 1 ]
+}
+
+remote_route_exists() {
+  remote_route_configured "$1" || die "secondmate $1 is not a configured remote route"
 }
 
 cmd_arm_locked() {
@@ -890,13 +894,30 @@ finish_receipted_delta() {  # <id> <result>
   printf 'ingested: %s appended=0 offset=%s\n' "$id" "$to"
 }
 
+# The caller has checked the canonical capture and registration identity.
+# Reuse the local cursor and mirrored-line proof, then acknowledge only.
+acknowledge_unconfigured_superseded() {  # <id> <source-id> <sequence> <result>
+  local id=$1 sid=$2 seq=$3 result=$4 lock="$STATE/.remote-reply-ingest-$1.lock"
+  fm_lock_acquire_wait "$lock" || die "cannot lock remote reply ingest for $id"
+  INGEST_LOCK=$lock
+  if fm_procevent_native_capture_incomplete "$result" || ! cmd_silent "$result"; then
+    die "secondmate $id is not a configured remote route"
+  fi
+  printf 'superseded: %s appended=0 offset=%s\n' "$id" "$CURSOR_OFFSET"
+  "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || die "cannot acknowledge remote reply capture"
+  clear_capture_failure "$id" "$seq"
+}
+
 cmd_handle_locked() {
   local id=$1 seq=$2 result=$3 mode=$4 sid class rc=0 to state inbox expected registration marker
-  local past_receipt=0 registered=0 INGEST_SUPERSEDED=0
+  local past_receipt=0 registered=0 route_configured=1 INGEST_SUPERSEDED=0
   validate_id "$id"
   case "$seq" in ''|*[!0-9]*) die "sequence must be a nonnegative integer" ;; esac
   sid=$(source_id "$id")
-  remote_route_exists "$id"
+  if ! remote_route_configured "$id"; then
+    [ "$mode" = manual ] || die "secondmate $id is not a configured remote route"
+    route_configured=0
+  fi
   state=$(fm_procevent_state_root_resolve "$STATE") || die "unsafe remote reply state directory"
   inbox=$(fm_procevent_inbox_dir "$state")
   expected="$inbox/$sid.$seq.result"
@@ -905,6 +926,7 @@ cmd_handle_locked() {
     result=$expected
   fi
   if ! fm_procevent_native_capture_matches "$inbox" "$sid" "$seq" remote-reply "$result"; then
+    [ "$route_configured" -eq 1 ] || die "secondmate $id is not a configured remote route"
     # Preserve detached manual ingest for older callers. A detached payload
     # cannot acknowledge or create a receipt for a runner-owned generation.
     case "$result" in */procevent-inbox/*|*/remote-reply-*.result|remote-reply-*.result)
@@ -934,6 +956,10 @@ cmd_handle_locked() {
     die "automatic handling requires the original registration for $sid"
   fi
   fm_procevent_source_lock_release "$sid" || die "cannot release registration lock for $sid"
+  if [ "$route_configured" -eq 0 ]; then
+    acknowledge_unconfigured_superseded "$id" "$sid" "$seq" "$result"
+    return "$?"
+  fi
   FAILURE_ID=$id
   FAILURE_SEQUENCE=$seq
   if fm_procevent_native_capture_incomplete "$result"; then
