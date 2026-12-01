@@ -1,3 +1,9 @@
+FM_TEST_BEGIN 2026-12-01T14:05:32Z tests/fm-remote-reply-resume-terminal.test.sh family=unclassified expected_gate_skip=none
+1..1
+ok - a recoverable delta keeps its registration
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-01T14:05:32Z tests/fm-remote-reply-resume-terminal.test.sh exit=0 duration_ms=209 gate_skip=false
+FM_TEST_BEGIN 2026-12-01T14:05:32Z tests/fm-remote-reply-resume.test.sh family=unclassified expected_gate_skip=none
 1..5
 ok - SSH 255 preserves registration, bounds retries, heals exact generation, and leaves healthy control unaffected
 ok - pre-existing pending captures retry strictly oldest-first under per-dispatch budget before polling fresh bytes
@@ -5,3 +11,22 @@ ok - interrupted commit finishes cursor commit without refetch, and replay/misma
 ok - cross-route captures, symlinks, retired autohandle, and unrelated adapter isolation hold
 ok - reader refusal, local-staging auto-recovery, and terminal continuity-break semantics hold
 FM_TEST_COMPLETE
+FM_TEST_END 2026-12-01T14:06:19Z tests/fm-remote-reply-resume.test.sh exit=0 duration_ms=46598 gate_skip=false
+FM_TEST_BEGIN 2026-12-01T14:06:19Z tests/fm-remote-reply-recovery.test.sh family=unclassified expected_gate_skip=none
+1..9
+ok - only a fully mirrored delta behind the cursor is superseded
+ok - ingest distinguishes failed staging allocation from malformed payload
+ok - manual acknowledgement requires local supersession proof when the route is unconfigured
+ok - clipped captures remain available for diagnosis while polling resumes
+ok - reconcile tries native recovery before publishing its fallback wake
+ok - reconcile publishes a fallback wake when a claim prevents dispatch
+ok - terminal retirement after manual acknowledgement protects the original registration
+ok - terminal retirement after manual acknowledgement protects the replacement registration
+ok - unsafe acknowledgement preserves fallback and allows the next poll
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-01T14:07:05Z tests/fm-remote-reply-recovery.test.sh exit=0 duration_ms=46389 gate_skip=false
+FM_TEST_SUMMARY total=3 failed=0 skipped_gate=0 duration_ms=93600
+FM_TEST_SUMMARY_FAMILY family=unclassified count=3 duration_ms=93196 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-remote-reply-resume.test.sh duration_ms=46598
+FM_TEST_SLOWEST rank=2 script=tests/fm-remote-reply-recovery.test.sh duration_ms=46389
+FM_TEST_SLOWEST rank=3 script=tests/fm-remote-reply-resume-terminal.test.sh duration_ms=209
