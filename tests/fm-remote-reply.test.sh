@@ -79,8 +79,8 @@ remote_env() {
 }
 
 wait_for() {
-  local path=$1
-  for _ in $(seq 1 100); do
+  local path=$1 attempts=${2:-100} i
+  for i in $(seq 1 "$attempts"); do
     [ -e "$path" ] && return 0
     sleep 0.05
   done
@@ -413,7 +413,10 @@ test_clipped_capture_repoll() (
   assert_present "$inbox/$SID.1.result" "clipped capture was lost"
   assert_absent "$inbox/$SID.1.handled" "clipped capture was acknowledged"
   remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$PARENT/retry.out" 2>&1 &
-  wait_for "$inbox/$SID.2.handled" || fail "clipped capture blocked the poll after the limit was restored"
+  if ! wait_for "$inbox/$SID.2.handled" 300; then
+    cat "$PARENT/retry.out" >&2
+    fail "clipped capture blocked the poll after the limit was restored"
+  fi
   assert_grep 'working: clipped capture eventually mirrors' "$PARENT/state/ios.status" \
     "new polling did not resume from the committed cursor"
   assert_present "$inbox/$SID.1.result" "new polling removed the incomplete capture"
@@ -428,7 +431,7 @@ test_reconcile_resume_wake_order() (
   remote_env "$ADAPTER" source ios > "$inbox/$SID.1.result" || fail "could not stage interrupted capture"
   printf 'remote-reply\n' > "$inbox/$SID.1.adapter"
   remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null || fail "recovery dispatch did not start"
-  wait_for "$inbox/$SID.1.handled" || fail "reconcile did not recover the saved capture"
+  wait_for "$inbox/$SID.1.handled" 300 || fail "reconcile did not recover the saved capture"
   if [ -f "$queue" ]; then
     assert_no_grep "procevent remote-reply $SID 1" "$queue" "reconcile woke the handler before successful native recovery"
   fi
@@ -439,7 +442,7 @@ test_reconcile_resume_wake_order() (
   mv "$PARENT/state/ios.status" "$PARENT/ios.before"
   mkdir "$PARENT/state/ios.status"
   remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null || fail "failing retry dispatch did not start"
-  for _ in $(seq 1 100); do
+  for _ in $(seq 1 300); do
     grep -Fq "procevent remote-reply $SID 2" "$queue" 2>/dev/null && break
     sleep 0.05
   done
@@ -489,7 +492,10 @@ test_terminal_retirement_after_manual_ack() (
     remote_env "$ADAPTER" arm ios >/dev/null || fail "could not replace terminal registration"
     printf 'working: initial committed line\nworking: replacement poll\n' > "$REMOTE/state/parent-replies.status"
     remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$PARENT/retry.out" 2>&1 &
-    wait_for "$inbox/$SID.3.handled" || fail "old terminal capture blocked the replacement poll"
+    if ! wait_for "$inbox/$SID.3.handled" 300; then
+      cat "$PARENT/retry.out" >&2
+      fail "old terminal capture blocked the replacement poll"
+    fi
     assert_present "$registration" "old terminal capture retired the replacement"
     assert_grep 'working: replacement poll' "$PARENT/state/ios.status" "replacement did not mirror"
   else

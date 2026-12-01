@@ -98,7 +98,7 @@ Exercised by `tests/fm-procevent.test.sh` against a fake blocking source whose c
 | terminal retirement preserves the result | the retired source's captured output, its announced event, its handled acknowledgement, and later explicit `retire` all still behave normally |
 | registration-generation retirement | an old terminal runner preserves a concurrently replaced registration and releases ownership so the replacement runs independently; injected registration-removal failure retains a terminal claim, performs no second poll, and completes idempotently once removal recovers; a live owner retiring its own terminal source mid-capture tolerates only its transient reservation-removal failure and still removes the registration under exact ownership |
 | one `Send & End`, one result | an armed Lavish source driven against a stand-in for the published poll, which delivers the final `session_ended` feedback once and empty ended sessions afterward, polls exactly once, captures exactly one result, publishes one distinct event, and retires itself |
-| bounded re-announcement until handled | a durably captured result with no handled acknowledgement is re-announced by `reconcile` with the same source and sequence on every call - not only the first restart after a crash - and a presented-but-unacknowledged wake resurfaces identically after a simulated replacement session |
+| bounded re-announcement until handled | an ordinary durably captured result with no handled acknowledgement is re-announced by `reconcile` with the same source and sequence on every call, and a presented-but-unacknowledged wake resurfaces identically after a simulated replacement session |
 | handled acknowledgement | `fm-procevent.sh handled <source-id> <sequence>` atomically and idempotently records handling at mode `0600`, fails without leaving a marker when private-mode enforcement fails, reports the first call distinctly from every repeat, stops further re-announcement once recorded, and never authorizes a paired effect twice across repeat calls |
 | publication-and-acknowledgement serialization | a concurrent `reconcile` cannot append a wake after `handled` wins the shared per-source boundary, so an acknowledged result is not re-announced by a publication race |
 | acknowledgement precondition | `handled` is refused, with no marker created, unless matching captured result and adapter records already exist, so a premature or mistyped acknowledgement cannot suppress a future result |
@@ -157,6 +157,34 @@ Exercised by `tests/fm-procevent.test.sh` against a fake blocking source whose c
 | owner-matched replacement safety | two registrations for the same external source receive distinct owner tokens; unconditional external retirement and the first token cannot retire the replacement, the replacement token can, bounded home sweep derives and uses that exact token, and legacy built-in registrations retain unconditional behavior plus exact `--if-matches` retirement |
 | registration and reconcile lock order | `register-extension` takes the source lock before the extension lifecycle lock, the order reconcile uses when it republishes an unhandled extension result through the lifecycle-locked host; the suite's `lifecycle-order` section holds a re-registration inside binding resolution while reconcile republishes that source's unhandled result, and both must finish within a bound instead of waiting on each other |
 | independent homes | two homes bind the same package id/version to different content-addressed absolute paths and independently capture results and extension state, with no cross-home fallback or result path |
+
+### Remote reply resume evidence
+
+The 2026-12-01 run exercised revision `bd582715ac72cc6639afd79cc8e0ef198152498f` on Linux x86_64 with GNU Bash 5.3.20(1)-release.
+It used isolated homes and fixture SSH transport.
+
+```sh
+bin/fm-test-run.sh --jobs 1 tests/fm-remote-reply-resume-terminal.test.sh tests/fm-remote-reply-resume.test.sh tests/fm-remote-reply.test.sh tests/fm-procevent.test.sh
+```
+
+The focused resume suites reported:
+
+```text
+ok - a recoverable delta keeps its registration
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-01T11:13:11Z tests/fm-remote-reply-resume-terminal.test.sh exit=0 duration_ms=322 gate_skip=false
+FM_TEST_BEGIN 2026-12-01T11:13:11Z tests/fm-remote-reply-resume.test.sh family=unclassified expected_gate_skip=none
+1..5
+ok - SSH 255 preserves registration, bounds retries, heals exact generation, and leaves healthy control unaffected
+ok - pre-existing pending captures retry strictly oldest-first under per-dispatch budget before polling fresh bytes
+ok - interrupted commit finishes cursor commit without refetch, and replay/mismatch boundaries hold
+ok - cross-route captures, symlinks, retired autohandle, and unrelated adapter isolation hold
+ok - reader refusal, local-staging auto-recovery, and terminal continuity-break semantics hold
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-01T11:13:47Z tests/fm-remote-reply-resume.test.sh exit=0 duration_ms=35945 gate_skip=false
+```
+
+### External binding and Bearings evidence commands
 
 Run the focused external-binding evidence and the live Bearings session guard with:
 
