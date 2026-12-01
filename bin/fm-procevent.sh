@@ -1079,7 +1079,10 @@ resume_native_pending() {  # <id> <adapter> <launch-floor>
     FM_PROCEVENT_RESUMING_CAPTURE=1 adapter_autohandle "$adapter" "$id" "$result" || rc=$?
     if [ "$rc" -eq 4 ]; then
       marker=$(fm_procevent_handled_marker "$STATE" "$id" "$seq")
-      [ ! -L "$marker" ] || continue
+      if [ -L "$marker" ]; then
+        publish_result "$result" >/dev/null || true
+        continue
+      fi
     fi
     if [ "$rc" -ne 0 ] || ! fm_procevent_is_handled "$STATE" "$id" "$seq"; then
       publish_result "$result" >/dev/null || true

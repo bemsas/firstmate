@@ -642,6 +642,8 @@ printf 'done [corr=2222222222222222]: third generation\n' \
 await_reply_result "$PARENT/state/procevent-inbox/$SID.3.result" \
   || fail "third reply generation was not captured"
 RESULT_THREE="$PARENT/state/procevent-inbox/$SID.3.result"
+assert_grep "procevent remote-reply $SID 2" "$PARENT/state/.wake-queue" \
+  "unsafe acknowledgement lost the fallback wake while fresh polling continued"
 remote_env "$ADAPTER" handle ios 3 "$RESULT_THREE" >/dev/null \
   || fail "third reply generation was not handled"
 rm -f "$PARENT/state/procevent-inbox/$SID.2.handled"
