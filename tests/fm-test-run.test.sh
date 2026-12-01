@@ -66,6 +66,32 @@ test_single_script_selection() {
   pass "single-script selection lists exactly that path"
 }
 
+test_remote_reply_resume_requires_nul_mapfile() {
+  local dir real_bash out
+  dir=$(fm_test_tmproot resume-bash)
+  mkdir -p "$dir/bin"
+  real_bash=$(command -v bash)
+  cat > "$dir/bin/bash" <<SH
+#!$real_bash
+if [ "\${1-}" = -c ]; then
+  mapfile() { return 2; }
+  export -f mapfile
+fi
+if [ "\${1##*/}" = fm-remote-reply-resume.test.sh ]; then
+  printf 'fixture started without NUL mapfile\n' >&2
+  exit 1
+fi
+exec "$real_bash" "\$@"
+SH
+  chmod +x "$dir/bin/bash"
+  if out=$(PATH="$dir/bin:$PATH" "$RUNNER" tests/fm-remote-reply-resume.test.sh 2>&1); then
+    fail "runner accepted a Bash without mapfile -d"
+  fi
+  assert_contains "$out" "fm-remote-reply-resume.test.sh requires Bash 4.4 or newer on PATH" \
+    "runner did not explain the resume fixture's Bash requirement"
+  pass "runner refuses an interpreter without NUL mapfile before launching the resume fixture"
+}
+
 test_changed_file_selection_is_conservative() {
   local listed all_count fam_count listed_count
   # A path-mapped pure unit should not expand to --all.
@@ -1925,6 +1951,7 @@ assert len(doc["scripts"])==3
 test_list_all_exact_suite_coverage
 test_family_selection
 test_single_script_selection
+test_remote_reply_resume_requires_nul_mapfile
 test_changed_file_selection_is_conservative
 test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family

@@ -763,6 +763,8 @@ bin/fm-test-run.sh tests/fm-remote-secondmate-omp.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-trace-context.test.sh
 ```
 
+Put Bash 4.4 or newer on `PATH` for `fm-remote-reply-resume.test.sh`, whose SSH fixture decodes NUL-delimited arguments with `mapfile -d`.
+
 ### What the portable tests cannot prove
 
 The doctor performs these account-level checks, and they are only ever exercised against fixtures here:

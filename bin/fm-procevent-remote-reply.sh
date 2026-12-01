@@ -704,8 +704,10 @@ cmd_ingest() {
   [ "$class" != malformed ] || die "remote reply result is malformed"
   INGEST_SUPERSEDED=0
   read_result_header "$result" || die "result header is invalid"
+  FAILURE_KIND=local-staging
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-reply-ingest.XXXXXX") || die "cannot create ingest staging directory"
   INGEST_TMP=$tmp
+  FAILURE_KIND=malformed
   payload="$tmp/payload"
   extract_payload "$result" "$payload" "$payload_bytes" "$payload_hash"
   normalized_payload="$tmp/normalized-payload"
@@ -934,6 +936,10 @@ cmd_handle_locked() {
   fm_procevent_source_lock_release "$sid" || die "cannot release registration lock for $sid"
   FAILURE_ID=$id
   FAILURE_SEQUENCE=$seq
+  if fm_procevent_native_capture_incomplete "$result"; then
+    FAILURE_KIND=malformed
+    die "runner clipped the remote reply capture before it was complete"
+  fi
   FAILURE_KIND=malformed
   class=$(classify_result "$result")
   [ "$class" != malformed ] || die "remote reply result is malformed"
@@ -1000,7 +1006,8 @@ retirement_capture_scan() {
   inbox="$STATE/procevent-inbox"
   [ -e "$inbox" ] || return 1
   [ -d "$inbox" ] && [ ! -L "$inbox" ] || die "remote reply inbox is unsafe"
-  for path in "$inbox/$sid".*.result "$inbox/$sid".*.adapter "$inbox/$sid".*.handled; do
+  for path in "$inbox/$sid".*.result "$inbox/$sid".*.adapter "$inbox/$sid".*.handled \
+    "$inbox/$sid".*.incomplete "$inbox/$sid".*.terminal-source; do
     [ -e "$path" ] || [ -L "$path" ] || continue
     [ -f "$path" ] && [ ! -L "$path" ] || die "remote reply capture is unsafe: $path"
   done
@@ -1011,7 +1018,9 @@ retirement_capture_scan() {
     case "$seq" in ''|*[!0-9]*) die "remote reply capture has an invalid generation: $path" ;; esac
     [ -f "$base.adapter" ] && [ ! -L "$base.adapter" ] \
       || die "remote reply capture has no safe adapter record: $path"
-    [ -e "$base.handled" ] || pending=$((pending + 1))
+    if [ ! -e "$base.handled" ] && ! fm_procevent_native_capture_incomplete "$path"; then
+      pending=$((pending + 1))
+    fi
   done
   RETIREMENT_PENDING=$pending
   RETIREMENT_INBOX=$inbox
@@ -1042,7 +1051,9 @@ cmd_retire_finalize_locked() {
       die "remote reply retirement refused with $RETIREMENT_PENDING unhandled captured result(s)"
     fi
     if [ "$force" = --force ]; then
-      for path in "$RETIREMENT_INBOX/$sid".*.result "$RETIREMENT_INBOX/$sid".*.adapter "$RETIREMENT_INBOX/$sid".*.handled; do
+      for path in "$RETIREMENT_INBOX/$sid".*.result "$RETIREMENT_INBOX/$sid".*.adapter \
+        "$RETIREMENT_INBOX/$sid".*.handled "$RETIREMENT_INBOX/$sid".*.incomplete \
+        "$RETIREMENT_INBOX/$sid".*.terminal-source; do
         [ -e "$path" ] || continue
         rm -f -- "$path" || die "cannot discard remote reply capture: $path"
       done

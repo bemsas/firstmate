@@ -2535,6 +2535,10 @@ fi
 for s in "${SCRIPTS[@]}"; do
   [ -f "$s" ] || die "test script not found: $s"
   [ -x "$s" ] || [ -r "$s" ] || die "test script not readable: $s"
+  if [ "${s##*/}" = fm-remote-reply-resume.test.sh ] \
+    && ! bash -c 'mapfile -d "" -t argv </dev/null' 2>/dev/null; then
+    die "$s requires Bash 4.4 or newer on PATH"
+  fi
 done
 
 # Plain --changed and a plain list of script paths both use the bounded

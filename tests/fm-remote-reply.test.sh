@@ -286,6 +286,7 @@ pass "remote reply adapter leaves no temporary path or lifecycle lock behind on 
 # it carries already reached the parent stream. Anything else stays refused.
 SUPER_HOME="$TMP_ROOT/superseded-home"
 mkdir -p "$SUPER_HOME/data" "$SUPER_HOME/state/remote-replies" "$SUPER_HOME/state/procevent-inbox"
+cp "$PARENT/data/secondmates.md" "$SUPER_HOME/data/secondmates.md"
 printf 'done: mirrored reply\n' > "$SUPER_HOME/payload"
 SUPER_RESULT="$SUPER_HOME/state/procevent-inbox/remote-reply-ios.1.result"
 leak_result delta "$SUPER_HOME/payload" "$SUPER_RESULT"
@@ -354,6 +355,161 @@ leak_result delta "$SUPER_HOME/payload" "$SUPER_RESULT"
 mv "$SUPER_HOME/state/remote-replies/ios.cursor" "$SUPER_HOME/retired.cursor"
 ! super_silent || fail "a delta with no cursor was silenced"
 pass "only a fully mirrored delta behind the cursor is superseded"
+
+test_ingest_staging_failure() (
+  local_home="$TMP_ROOT/ingest-staging-home"
+  inbox="$local_home/state/procevent-inbox"
+  mkdir -p "$local_home/data" "$local_home/state/remote-replies" "$inbox"
+  cp "$PARENT/data/secondmates.md" "$local_home/data/secondmates.md"
+  result="$inbox/remote-reply-ios.1.result"
+  leak_result delta "$SUPER_HOME/payload" "$result"
+  printf 'remote-reply\n' > "${result%.result}.adapter"
+  real_mktemp=$(command -v mktemp)
+  cat > "$FAKEBIN/mktemp" <<SH
+#!/usr/bin/env bash
+case "\${*: -1}" in */fm-remote-reply-ingest.*) exit 1 ;; esac
+exec "$real_mktemp" "\$@"
+SH
+  chmod +x "$FAKEBIN/mktemp"
+  if PATH="$FAKEBIN:$PATH" FM_HOME="$local_home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ADAPTER" handle ios 1 "$result" >/dev/null 2>&1; then
+    fail "ingest succeeded without a staging directory"
+  fi
+  grep -Fxq 'kind=local-staging' "$local_home/state/remote-replies/ios.last-failure" \
+    || fail "mktemp ingest failure was not classified as local-staging"
+  assert_absent "${result%.result}.handled" "failed staging acknowledged the capture"
+  printf 'invalid payload\n' >> "$result"
+  if FM_HOME="$local_home" FM_ROOT_OVERRIDE="$ROOT" "$ADAPTER" handle ios 1 "$result" >/dev/null 2>&1; then
+    fail "corrupt payload was accepted"
+  fi
+  grep -Fxq 'kind=malformed' "$local_home/state/remote-replies/ios.last-failure" \
+    || fail "invalid payload was not classified as malformed"
+  pass "ingest distinguishes failed staging allocation from malformed payload"
+)
+test_ingest_staging_failure || exit 1
+
+resume_fixture() {
+  local root="$TMP_ROOT/$1"
+  PARENT="$root/parent"
+  REMOTE="$root/remote"
+  CLAIMS="$root/claims"
+  SID=remote-reply-ios
+  mkdir -p "$PARENT/data" "$PARENT/state/procevent-inbox" "$REMOTE/state" "$CLAIMS"
+  chmod 700 "$PARENT/state/procevent-inbox" "$CLAIMS"
+  printf -- '- ios - iOS delivery (host: remote-mac; root: %s; home: %s; scope: iOS work; projects: alpha; added 2026-08-02)\n' \
+    "$ROOT" "$REMOTE" > "$PARENT/data/secondmates.md"
+  export FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1 FM_REMOTE_REPLY_WAIT_SECONDS=1
+  trap 'remote_env "$ROOT/bin/fm-procevent.sh" sweep-home >/dev/null 2>&1 || true' EXIT
+  remote_env "$ADAPTER" arm ios >/dev/null || fail "could not arm resume fixture"
+}
+
+test_clipped_capture_repoll() (
+  resume_fixture clipped
+  inbox="$PARENT/state/procevent-inbox"
+  printf 'working: clipped capture eventually mirrors\n' > "$REMOTE/state/parent-replies.status"
+  FM_PROCEVENT_MAX_OUTPUT_BYTES=256 remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" \
+    > "$PARENT/first.out" 2>&1 || fail "clipped dispatch failed"
+  assert_grep "truncated: $SID" "$PARENT/first.out" "fixture did not clip the capture"
+  assert_present "$inbox/$SID.1.result" "clipped capture was lost"
+  assert_absent "$inbox/$SID.1.handled" "clipped capture was acknowledged"
+  remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$PARENT/retry.out" 2>&1 &
+  wait_for "$inbox/$SID.2.handled" || fail "clipped capture blocked the poll after the limit was restored"
+  assert_grep 'working: clipped capture eventually mirrors' "$PARENT/state/ios.status" \
+    "new polling did not resume from the committed cursor"
+  assert_present "$inbox/$SID.1.result" "new polling removed the incomplete capture"
+  pass "clipped captures remain available for diagnosis while polling resumes"
+)
+
+test_reconcile_resume_wake_order() (
+  resume_fixture resume-wake
+  inbox="$PARENT/state/procevent-inbox"
+  queue="$PARENT/state/.wake-queue"
+  printf 'working: captured before automatic handling\n' > "$REMOTE/state/parent-replies.status"
+  remote_env "$ADAPTER" source ios > "$inbox/$SID.1.result" || fail "could not stage interrupted capture"
+  printf 'remote-reply\n' > "$inbox/$SID.1.adapter"
+  remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null || fail "recovery dispatch did not start"
+  wait_for "$inbox/$SID.1.handled" || fail "reconcile did not recover the saved capture"
+  if [ -f "$queue" ]; then
+    assert_no_grep "procevent remote-reply $SID 1" "$queue" "reconcile woke the handler before successful native recovery"
+  fi
+  stop_reply_listener || fail "could not close the recovered listener"
+  printf 'working: resume still fails\n' >> "$REMOTE/state/parent-replies.status"
+  remote_env "$ADAPTER" source ios > "$inbox/$SID.2.result" || fail "could not stage failing capture"
+  printf 'remote-reply\n' > "$inbox/$SID.2.adapter"
+  mv "$PARENT/state/ios.status" "$PARENT/ios.before"
+  mkdir "$PARENT/state/ios.status"
+  remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null || fail "failing retry dispatch did not start"
+  for _ in $(seq 1 100); do
+    grep -Fq "procevent remote-reply $SID 2" "$queue" 2>/dev/null && break
+    sleep 0.05
+  done
+  assert_grep "procevent remote-reply $SID 2" "$queue" "failed native recovery lost the fallback wake"
+  assert_absent "$inbox/$SID.2.handled" "failed native recovery acknowledged the capture"
+  pass "reconcile tries native recovery before publishing its fallback wake"
+)
+
+test_reconcile_wakes_without_a_dispatch() (
+  resume_fixture resume-no-dispatch
+  inbox="$PARENT/state/procevent-inbox"
+  printf 'working: runner claim cannot be recovered\n' > "$REMOTE/state/parent-replies.status"
+  remote_env "$ADAPTER" source ios > "$inbox/$SID.1.result" || fail "could not stage deferred capture"
+  printf 'remote-reply\n' > "$inbox/$SID.1.adapter"
+  mkdir "$CLAIMS/$SID.claim" || fail "could not create the unreadable claim fixture"
+  out=$(remote_env "$ROOT/bin/fm-procevent.sh" reconcile) || fail "reconcile failed on the unreadable claim"
+  assert_contains "$out" "published=1 started=0 stopped=0 uncertain=1" "blocked dispatch did not publish its fallback"
+  assert_grep "procevent remote-reply $SID 1" "$PARENT/state/.wake-queue" "blocked dispatch lost the fallback wake"
+  assert_absent "$inbox/$SID.1.handled" "blocked dispatch handled the capture"
+  pass "reconcile publishes a fallback wake when a claim prevents dispatch"
+)
+
+test_terminal_retirement_after_manual_ack() (
+  resume_fixture "manual-terminal-$1"
+  inbox="$PARENT/state/procevent-inbox"
+  registration="$PARENT/state/procevent/$SID.source"
+  printf 'working: initial committed line\n' > "$REMOTE/state/parent-replies.status"
+  remote_env "$ADAPTER" source ios > "$inbox/$SID.1.result" || fail "could not stage initial delta"
+  printf 'remote-reply\n' > "$inbox/$SID.1.adapter"
+  remote_env "$ADAPTER" handle ios 1 "$inbox/$SID.1.result" >/dev/null || fail "could not commit initial delta"
+  mv "$PARENT/state/ios.status" "$PARENT/ios.before"
+  mkdir "$PARENT/state/ios.status"
+  printf 'short log\n' > "$REMOTE/state/parent-replies.status"
+  remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 || fail "failed escalation dispatch failed"
+  result="$inbox/$SID.2.result"
+  assert_present "$result" "failed escalation lost the terminal capture"
+  assert_absent "${result%.result}.handled" "failed escalation acknowledged the terminal capture"
+  assert_present "$registration" "failed escalation retired the registration"
+  rmdir "$PARENT/state/ios.status"
+  mv "$PARENT/ios.before" "$PARENT/state/ios.status"
+  rc=0
+  remote_env "$ADAPTER" handle ios 2 "$result" >/dev/null || rc=$?
+  [ "$rc" -eq 3 ] || fail "manual terminal escalation returned $rc"
+  assert_present "${result%.result}.handled" "manual escalation did not acknowledge the terminal capture"
+  if [ "$1" = replacement ]; then
+    mv "$registration" "$PARENT/old-source"
+    remote_env "$ADAPTER" arm ios >/dev/null || fail "could not replace terminal registration"
+    printf 'working: initial committed line\nworking: replacement poll\n' > "$REMOTE/state/parent-replies.status"
+    remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$PARENT/retry.out" 2>&1 &
+    wait_for "$inbox/$SID.3.handled" || fail "old terminal capture blocked the replacement poll"
+    assert_present "$registration" "old terminal capture retired the replacement"
+    assert_grep 'working: replacement poll' "$PARENT/state/ios.status" "replacement did not mirror"
+  else
+    FM_REMOTE_REPLY_POLL_LOG="$PARENT/polls" \
+      remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$PARENT/retry.out" 2>&1 || fail "retirement dispatch failed"
+    assert_absent "$PARENT/polls" "acknowledged terminal capture polled again before retirement"
+    assert_absent "$registration" "acknowledged terminal capture left the original source registered"
+  fi
+  [ "$(grep -cF 'blocked [key=remote-reply-continuity-ios]' "$PARENT/state/ios.status")" -eq 1 ] \
+    || fail "terminal recovery duplicated the escalation"
+  pass "terminal retirement after manual acknowledgement protects the $1 registration"
+)
+
+resume_regressions=0
+test_clipped_capture_repoll || resume_regressions=1
+test_reconcile_resume_wake_order || resume_regressions=1
+test_reconcile_wakes_without_a_dispatch || resume_regressions=1
+test_terminal_retirement_after_manual_ack original || resume_regressions=1
+test_terminal_retirement_after_manual_ack replacement || resume_regressions=1
+[ "$resume_regressions" -eq 0 ] || exit 1
 
 SID=$(remote_env "$ADAPTER" source-id ios)
 out=$(remote_env "$ADAPTER" arm ios)

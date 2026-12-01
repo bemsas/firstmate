@@ -1088,6 +1088,7 @@ fm_procevent_capture_reservation_remove_claim() {  # <state> <claim-token>
 
 # fm_procevent_capture <state> <source-id> <adapter> <output-file> [<task-id>]
 #   [<extension-id> <extension-version> <capability-version> <package-digest> <binding-digest>]
+#   [incomplete '' | terminal <locked-source-file>]
 # Atomically store the completed output at 0600 and print its durable path. The
 # rename is the commit point; nothing referencing this result may be published
 # before it returns successfully. Extension captures retain immutable package
@@ -1097,11 +1098,15 @@ fm_procevent_capture() {
   local state=$1 id=$2 adapter=$3 src=$4 extension_id=${5-} extension_version=${6-}
   local capability_version=${7-} package_digest=${8-} binding_digest=${9-} task_owner=${5-}
   local inbox seq dest tmp adapter_dest adapter_tmp owner_dest='' owner_tmp='' extension_dest='' extension_tmp=''
-  [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || [ "$#" -eq 9 ] || return 1
+  local native_dest=''
+  [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || [ "$#" -eq 9 ] || return 1
   fm_procevent_source_id_valid "$id" || return 1
   fm_procevent_adapter_valid "$adapter" || return 1
   if [ "$#" -eq 5 ]; then
     fm_pr_task_id_valid "$task_owner" || return 1
+  fi
+  if [ "$#" -eq 6 ]; then
+    case "$5" in incomplete|terminal) ;; *) return 1 ;; esac
   fi
   if [ "$#" -eq 9 ]; then
     fm_procevent_extension_id_valid "$extension_id" || return 1
@@ -1190,9 +1195,32 @@ fm_procevent_capture() {
     rm -f -- "$tmp" "$adapter_dest" "$owner_dest" "$extension_tmp"
     return 1
   fi
+  if [ "$#" -ne 9 ] && ! rm -f -- "${dest%.result}.incomplete" "${dest%.result}.terminal-source"; then
+    rm -f -- "$tmp" "$adapter_dest" "$owner_dest"
+    return 1
+  fi
+  if [ "$#" -eq 6 ]; then
+    if ! {
+      case "$5" in
+        incomplete)
+          native_dest="${dest%.result}.incomplete"
+          (umask 077; set -C; : > "$native_dest")
+          ;;
+        terminal)
+          # A hard link pins the exact file object across remounts and removal.
+          native_dest="${dest%.result}.terminal-source"
+          [ ! -L "$6" ] && ln -- "$6" "$native_dest"
+          ;;
+      esac
+    }; then
+      rm -f -- "$tmp" "$adapter_dest"
+      return 1
+    fi
+  fi
   if ! mv -f -- "$tmp" "$dest"; then
     rm -f -- "$tmp" "$adapter_dest" "$owner_dest"
     [ -z "$extension_dest" ] || rm -f -- "$extension_dest"
+    [ -z "$native_dest" ] || rm -f -- "$native_dest"
     return 1
   fi
   if [ "$#" -eq 9 ]; then
@@ -1247,18 +1275,36 @@ fm_procevent_native_capture_matches() {  # <inbox> <source-id> <sequence> <adapt
   [ "$(fm_procevent_result_adapter "$result")" = "$adapter" ]
 }
 
-# Take one ordered snapshot per runner dispatch. Only this source's captures
-# are candidates, and the runner rechecks each identity before applying it.
-fm_procevent_native_pending() {  # <inbox> <source-id> <adapter>
-  local inbox=$1 id=$2 adapter=$3 result stem seq
+fm_procevent_native_capture_incomplete() {  # <result>
+  [ -e "${1%.result}.incomplete" ] || [ -L "${1%.result}.incomplete" ]
+}
+
+fm_procevent_terminal_source_matches() {  # <result> <registration>
+  local record="${1%.result}.terminal-source"
+  [ -f "$record" ] && [ ! -L "$record" ] && [ -f "$2" ] && [ ! -L "$2" ] && [ "$record" -ef "$2" ]
+}
+
+fm_procevent_native_retry_candidate() {  # <inbox> <source-id> <sequence> <adapter> <result> <registration>
+  fm_procevent_native_capture_incomplete "$5" && return 1
+  if [ -e "${5%.result}.terminal-source" ] || [ -L "${5%.result}.terminal-source" ]; then
+    fm_procevent_terminal_source_matches "$5" "$6" || return 1
+  fi
+  fm_procevent_native_capture_matches "$1" "$2" "$3" "$4" "$5"
+}
+
+# Include handled terminal captures bound to this registration, since a stop
+# between acknowledgement and retirement leaves work for the next dispatch.
+fm_procevent_native_pending() {  # <inbox> <source-id> <adapter> <registration>
+  local inbox=$1 id=$2 adapter=$3 registration=$4 result stem seq
   [ -d "$inbox" ] && [ ! -L "$inbox" ] || return 1
   for result in "$inbox/$id".*.result; do
     stem=${result%.result}
     seq=${stem##*.}
-    if [ -f "$stem.handled" ] && [ ! -L "$stem.handled" ]; then
+    if [ -f "$stem.handled" ] && [ ! -L "$stem.handled" ] \
+      && ! fm_procevent_terminal_source_matches "$result" "$registration"; then
       continue
     fi
-    if fm_procevent_native_capture_matches "$inbox" "$id" "$seq" "$adapter" "$result"; then
+    if fm_procevent_native_retry_candidate "$inbox" "$id" "$seq" "$adapter" "$result" "$registration"; then
       printf '%s\n' "$seq"
     fi
   done | LC_ALL=C sort -n

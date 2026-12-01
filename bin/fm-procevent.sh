@@ -177,14 +177,18 @@
 # announcement and a byte-identical replay produces none at all. Every other
 # adapter keeps the strict publish-before-apply order, because without a
 # declared downstream channel an applied-and-acknowledged result would otherwise
-# go silent. An unhandled result stays eligible for bounded re-announcement on
-# every reconcile in both modes, exactly as before.
+# go silent. Unhandled results stay eligible for fallback publication.
 #
 # A built-in, non-task adapter whose resume-capture command exits 0 also gets
 # its pending native captures back in sequence order before polling.
 # FM_PROCEVENT_RESUME_MAX_PER_DISPATCH limits the batch (default 4, range 1-64).
 # The dispatch ends at the first unacknowledged retry or when the budget leaves
 # pending captures behind. Both polling and retries use the source launch floor.
+# Reconcile gives these runners the first chance to apply complete captures.
+# A failed application or dispatch leaves the result eligible for a fallback wake.
+# Runner-clipped captures remain available for diagnosis and allow fresh polls.
+# A terminal capture pins the original registration until retirement, including
+# when a prior dispatch or manual application already acknowledged the capture.
 # Exit 4 on resume means the adapter verified a durable commit behind a
 # symlinked acknowledgement path, which remains unacknowledged for inspection.
 #
@@ -825,8 +829,8 @@ cmd_register_extension() {
 # events - and it republishes on every call regardless of any earlier
 # publication, so a result stays eligible for re-announcement across restarts
 # and drains until `fm_procevent_mark_handled` records it.
-publish_result() {  # <result-file>
-  local result=$1 id seq adapter line status=1 owner_task='' message='' record=''
+publish_result() {  # <result-file> [defer-native]
+  local result=$1 mode=${2-} id seq adapter line status=1 owner_task='' message='' record='' registration
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
   id=$(fm_procevent_result_source_id "$result")
   seq=$(fm_procevent_result_sequence "$result")
@@ -836,6 +840,16 @@ publish_result() {  # <result-file>
   line=$(fm_procevent_event_line "$adapter" "$id" "$seq") || return 1
   owner_task=$(fm_procevent_result_owner_task "$result" 2>/dev/null || true)
   fm_procevent_source_lock_acquire "$id" || return 1
+  registration=$(source_file "$id")
+  if [ "$mode" = defer-native ] && [ -f "$registration" ] && [ ! -L "$registration" ] \
+    && [ "$(read_adapter "$id")" = "$adapter" ] \
+    && [ "$(source_kind "$id" 2>/dev/null || true)" != task-owned ] \
+    && [ -z "$(source_field "$id" extension_schema)" ] \
+    && fm_procevent_native_retry_candidate "${result%/*}" "$id" "$seq" "$adapter" "$result" "$registration" \
+    && adapter_resumes_captures "$adapter"; then
+    fm_procevent_source_lock_release "$id"
+    return 1
+  fi
   if ! fm_procevent_is_handled "$STATE" "$id" "$seq"; then
     if [ -n "$owner_task" ]; then
       if adapter_result_is_terminal "$adapter" "$result"; then
@@ -897,7 +911,7 @@ EOF
     # falls through and announces, because a silence nothing remembers would
     # otherwise be re-evaluated on every reconcile forever.
     export FM_PROCEVENT_CAPTURE_SOURCE_LOCK_HELD=1
-    if adapter_result_is_silent "$adapter" "$result"; then
+    if ! fm_procevent_native_capture_incomplete "$result" && adapter_result_is_silent "$adapter" "$result"; then
       unset FM_PROCEVENT_CAPTURE_SOURCE_LOCK_HELD
       fm_procevent_mark_handled "$STATE" "$id" "$seq"
       case "$?" in
@@ -916,12 +930,17 @@ EOF
   return "$status"
 }
 
-publish_pending() {  # [result-file-to-skip]
-  local skip=${1-} result published=0
+publish_pending() {  # [result-file-to-skip] [fallback-source-id]
+  local skip=${1-} fallback=${2-} result mode published=0
   while IFS= read -r result; do
     [ -n "$result" ] || continue
     [ "$result" = "$skip" ] && continue
-    if publish_result "$result"; then
+    mode=defer-native
+    if [ -n "$fallback" ]; then
+      [ "$(fm_procevent_result_source_id "$result")" = "$fallback" ] || continue
+      mode=
+    fi
+    if publish_result "$result" "$mode"; then
       published=$((published + 1))
     fi
   done < <(fm_procevent_pending "$STATE")
@@ -1019,28 +1038,42 @@ cmd_start_public() {
 # dispatch so the next reconciliation can retry it without capturing new bytes.
 resume_native_pending() {  # <id> <adapter> <launch-floor>
   local id=$1 adapter=$2 floor=$3 budget=${FM_PROCEVENT_RESUME_MAX_PER_DISPATCH:-4}
-  local inbox pending seq result marker rc attempts=0
+  local inbox pending seq result marker rc attempts=0 registration terminal
   case "$budget" in [1-9]|[1-5][0-9]|6[0-4]) ;; *)
     die "FM_PROCEVENT_RESUME_MAX_PER_DISPATCH must be an integer from 1 to 64" ;;
   esac
   inbox=$(fm_procevent_capture_inbox_prepare "$STATE") || die "cannot inspect pending captures: $id"
-  pending=$(fm_procevent_native_pending "$inbox" "$id" "$adapter") \
+  registration=$(source_file "$id")
+  pending=$(fm_procevent_native_pending "$inbox" "$id" "$adapter" "$registration") \
     || die "cannot list pending captures: $id"
   [ -n "$pending" ] || return 0
   while IFS= read -r seq; do
     result="$inbox/$id.$seq.result"
-    fm_procevent_is_handled "$STATE" "$id" "$seq" && continue
+    terminal=0
+    if fm_procevent_terminal_source_matches "$result" "$registration" \
+      && adapter_result_is_terminal "$adapter" "$result"; then
+      terminal=1
+    fi
+    if [ "$terminal" -eq 0 ] && fm_procevent_is_handled "$STATE" "$id" "$seq"; then
+      continue
+    fi
     [ "$attempts" -lt "$budget" ] || return 1
     fm_procevent_launch_floor_wait "$STATE" "$id" "$CLAIM_REG_IDENTITY" "$floor" || return 1
     if ! fm_procevent_claim_load_locked "$id" \
       || [ "$FM_PROCEVENT_CLAIM_TOKEN" != "$CLAIM_TOKEN" ] \
       || [ "$FM_PROCEVENT_CLAIM_TERMINAL" != active ] \
-      || ! fm_procevent_native_capture_matches "$inbox" "$id" "$seq" "$adapter" "$result"; then
+      || ! fm_procevent_native_retry_candidate "$inbox" "$id" "$seq" "$adapter" "$result" "$registration"; then
       fm_procevent_source_lock_release "$id"
       return 1
     fi
     fm_procevent_source_lock_release "$id" || return 1
-    fm_procevent_is_handled "$STATE" "$id" "$seq" && continue
+    if fm_procevent_is_handled "$STATE" "$id" "$seq"; then
+      if [ "$terminal" -eq 1 ]; then
+        retire_owned_terminal_source "$id" || return 1
+        return 1
+      fi
+      continue
+    fi
     attempts=$((attempts + 1))
     rc=0
     FM_PROCEVENT_RESUMING_CAPTURE=1 adapter_autohandle "$adapter" "$id" "$result" || rc=$?
@@ -1053,12 +1086,34 @@ resume_native_pending() {  # <id> <adapter> <launch-floor>
       return 1
     fi
     printf 'resumed: %s\n' "$result"
-    if adapter_result_is_terminal "$adapter" "$result"; then
+    if [ "$terminal" -eq 1 ]; then
       retire_owned_terminal_source "$id" || return 1
       return 1
     fi
   done <<< "$pending"
   return 0
+}
+
+capture_native_result() {  # <id> <adapter> <output> <resume> <truncated>
+  local id=$1 adapter=$2 out=$3 resume=$4 truncated=$5 registration status
+  if [ "$resume" -eq 1 ]; then
+    if [ "$truncated" -eq 1 ]; then
+      fm_procevent_capture "$STATE" "$id" "$adapter" "$out" incomplete ''
+      return $?
+    fi
+    if adapter_result_is_terminal "$adapter" "$out"; then
+      registration=$(source_file "$id")
+      fm_procevent_source_lock_acquire "$id" || return 1
+      if [ "$(fm_pr_file_identity "$registration" 2>/dev/null)" = "$CLAIM_REG_IDENTITY" ]; then
+        fm_procevent_capture "$STATE" "$id" "$adapter" "$out" terminal "$registration"
+        status=$?
+        fm_procevent_source_lock_release "$id" || return 1
+        return "$status"
+      fi
+      fm_procevent_source_lock_release "$id" || return 1
+    fi
+  fi
+  fm_procevent_capture "$STATE" "$id" "$adapter" "$out"
 }
 
 cmd_start() {
@@ -1431,7 +1486,7 @@ EOF
       durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out" "$task_owner") \
         || { rm -f -- "$out"; die "cannot durably capture the result"; }
     else
-      durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out") \
+      durable=$(capture_native_result "$id" "$adapter" "$out" "$resume_captures" "$truncated") \
         || { rm -f -- "$out"; die "cannot durably capture the result"; }
     fi
   fi
@@ -1466,7 +1521,7 @@ EOF
   fi
   [ "$extension_owner" -eq 1 ] || rm -f -- "$runner"
   if [ "$self_announcing" -eq 1 ]; then
-    if adapter_autohandle "$adapter" "$id" "$durable"; then
+    if ! fm_procevent_native_capture_incomplete "$durable" && adapter_autohandle "$adapter" "$id" "$durable"; then
       handled_capture=1
       printf 'autohandled: %s\n' "$id"
     else
@@ -1781,7 +1836,7 @@ stranded_leaderless_detail() {  # <source-id>
 
 cmd_reconcile() {
   local rec id published started=0 stopped=0 uncertain=0 failed=0 claim owner pid token identity claim_state stop_state task_pending
-  local launch_identity launch_stamp launch_mark unconfirmed entry
+  local launch_identity launch_stamp launch_mark unconfirmed entry fallback
   local -a launched=()
   # Rejected before anything is launched, and by name. A window this command
   # cannot use makes every launch unconfirmable, so validating it later would
@@ -1839,6 +1894,7 @@ cmd_reconcile() {
       id=${rec##*/}; id=${id%.source}
       fm_procevent_source_id_valid "$id" || continue
       fm_procevent_source_lock_acquire "$id" || continue
+      claim_state=
       if [ -f "$(source_file "$id")" ] && [ ! -L "$(source_file "$id")" ]; then
         fm_procevent_claim_state_locked "$id"
         claim_state=$?
@@ -1866,6 +1922,8 @@ cmd_reconcile() {
             uncertain=$((uncertain + 1))
             report_extension_cleanup_failure "$id" || true
             fm_procevent_source_lock_release "$id"
+            fallback=$(publish_pending '' "$id")
+            published=$((published + fallback))
             continue
           fi
           rm -f -- "$REG/.$id.cleanup-failed"
@@ -1914,9 +1972,18 @@ cmd_reconcile() {
           # runner was started, so it ends any launch-failure episode here.
           rm -f -- "$(launch_failed_file "$id")"
           rm -f -- "$REG/.$id.cleanup-failed"
+          if ! fm_procevent_claim_owned_by_state "$STATE" "$FM_HOME"; then
+            claim_state=foreign
+          fi
         fi
       fi
       fm_procevent_source_lock_release "$id"
+      case "${claim_state:-}" in
+        1|2|3|4|foreign)
+          fallback=$(publish_pending '' "$id")
+          published=$((published + fallback))
+          ;;
+      esac
     done
   fi
   if [ "${#launched[@]}" -gt 0 ]; then
@@ -1929,6 +1996,8 @@ cmd_reconcile() {
       if launch_entry_listed "$entry" "$unconfirmed"; then
         failed=$((failed + 1))
         report_launch_failure "$id" "$launch_identity" || true
+        fallback=$(publish_pending '' "$id")
+        published=$((published + fallback))
       else
         started=$((started + 1))
         rm -f -- "$(launch_failed_file "$id")"
