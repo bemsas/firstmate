@@ -2916,6 +2916,7 @@ test_custom_snapshot_cleanup_on_signal() {
   chmod 0700 "$state/custom.check.sh"
   cat > "$dir/fakebin/timeout" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" != -k ] || shift 2
 shift
 "$@" &
 child=$!
@@ -3001,6 +3002,7 @@ SH
     if [ "$backend" = installed-timeout ]; then
       cat > "$fakebin/timeout" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" != -k ] || shift 2
 shift
 exec "$@"
 SH
@@ -3061,6 +3063,40 @@ SH
     ! grep -qF 'finding after the cut' "$dir/watch.out" || fail "$backend watcher let the check run past its timeout"
   done
   pass "a timed-out custom check surfaces its timeout and earlier output on installed and fallback timeout paths"
+}
+
+# A check whose processes ignore TERM must still be cut near its bound: a plain
+# TERM leaves the installed timeout waiting for the whole check, which held a
+# watcher sweep for the check's own lifetime.
+test_term_ignoring_custom_check_is_still_cut() {
+  local backend dir state rc force_fallback started elapsed
+  for backend in installed-timeout fallback-timeout; do
+    dir=$(make_case "term-ignoring-custom-check-$backend")
+    state="$dir/home/state"
+    cat > "$state/custom.check.sh" <<'SH'
+#!/usr/bin/env bash
+trap '' TERM
+printf 'finding before the cut\n'
+sleep 30
+printf 'finding after the cut\n'
+SH
+    chmod 0700 "$state/custom.check.sh"
+    FM_HOME="$dir/home" "$REGISTER" custom >/dev/null || fail "could not register $backend TERM-ignoring check"
+    force_fallback=0
+    [ "$backend" = installed-timeout ] || force_fallback=1
+
+    rc=0
+    started=$SECONDS
+    FM_TEST_CHECK_TIMEOUT=1 FM_CHECK_FORCE_FALLBACK="$force_fallback" FM_TEST_WATCH_BOUND=25 \
+      run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" || rc=$?
+    elapsed=$((SECONDS - started))
+    [ "$rc" -eq 0 ] || fail "$backend watcher did not stop on the TERM-ignoring check (rc=$rc, ${elapsed}s): $(cat "$dir/watch.err")"
+    [ "$elapsed" -lt 15 ] || fail "$backend watcher waited ${elapsed}s on a check bounded at 1s"
+    grep -qxF "check: $state/custom.check.sh: finding before the cut timed out after 1s" "$dir/watch.out" \
+      || fail "$backend watcher did not report the TERM-ignoring check as cut: $(cat "$dir/watch.out")"
+    ! grep -qF 'finding after the cut' "$dir/watch.out" || fail "$backend watcher let the check run past its timeout"
+  done
+  pass "a check that ignores TERM is still cut near its bound on installed and fallback timeout paths"
 }
 
 test_teardown_removes_poll_artifacts() {
@@ -5748,4 +5784,5 @@ test_bootstrap_leaves_unauthenticated_checks
 test_custom_snapshot_cleanup_on_signal
 test_returned_custom_check_descendants_are_drained
 test_timed_out_custom_check_surfaces_with_partial_output
+test_term_ignoring_custom_check_is_still_cut
 test_teardown_removes_poll_artifacts

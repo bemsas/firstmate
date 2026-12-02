@@ -399,6 +399,11 @@ HEARTBEAT=${FM_HEARTBEAT:-600}        # base seconds between heartbeat scans
 HEARTBEAT_MAX=${FM_HEARTBEAT_MAX:-7200}  # heartbeat backoff cap
 CHECK_INTERVAL=${FM_CHECK_INTERVAL:-300}  # seconds between *.check.sh sweeps
 CHECK_TIMEOUT=${FM_CHECK_TIMEOUT:-30}     # seconds allowed per *.check.sh
+# Seconds a cut check gets after TERM before KILL. Without it, a check that
+# ignores TERM holds the installed timeout, and so the whole sweep, for its
+# full life.
+CHECK_KILL_AFTER=${FM_CHECK_KILL_AFTER:-5}
+case "$CHECK_KILL_AFTER" in ''|*[!0-9]*|0) CHECK_KILL_AFTER=5 ;; esac
 HOME_SUMMARY_INTERVAL=${FM_HOME_SUMMARY_INTERVAL:-300}
 case "$HOME_SUMMARY_INTERVAL" in
   ''|*[!0-9]*|0) HOME_SUMMARY_INTERVAL=300 ;;
@@ -3587,9 +3592,9 @@ run_check_process() {
   local c=$1
   shift
   if [ "${FM_CHECK_FORCE_FALLBACK:-0}" != 1 ] && command -v timeout >/dev/null 2>&1; then
-    exec timeout "$CHECK_TIMEOUT" bash "$c" "$@"
+    exec timeout -k "$CHECK_KILL_AFTER" "$CHECK_TIMEOUT" bash "$c" "$@"
   elif [ "${FM_CHECK_FORCE_FALLBACK:-0}" != 1 ] && command -v gtimeout >/dev/null 2>&1; then
-    exec gtimeout "$CHECK_TIMEOUT" bash "$c" "$@"
+    exec gtimeout -k "$CHECK_KILL_AFTER" "$CHECK_TIMEOUT" bash "$c" "$@"
   else
     # shellcheck disable=SC2016  # single quotes are deliberate: Perl expands its own variables.
     exec perl -e 'my $t = shift; my $owned = shift; my $pid = fork; die "fork failed" unless defined $pid; if (!$pid) { setpgrp(0, 0) unless $owned; exec @ARGV } my $group = $owned ? getpgrp(0) : $pid; my $stop = sub { $SIG{HUP} = $SIG{INT} = $SIG{TERM} = "IGNORE"; kill "TERM", -$group; select undef, undef, undef, 0.2; kill "KILL", $owned ? $pid : -$group; waitpid $pid, 0; exit 124 }; local $SIG{ALRM} = $stop; local $SIG{HUP} = $stop; local $SIG{INT} = $stop; local $SIG{TERM} = $stop; alarm $t; waitpid $pid, 0; exit($? >> 8)' "$CHECK_TIMEOUT" "${FM_CHECK_OWNED_GROUP:-0}" bash "$c" "$@"
@@ -3653,7 +3658,7 @@ watcher_stop_signals() {
 }
 
 run_check_capture() {
-  local pgid rc=0
+  local pgid rc=0 started
   fm_check_output_cleanup
   FM_CHECK_RESULT=
   FM_CHECK_CUT=
@@ -3677,11 +3682,15 @@ run_check_capture() {
     fm_check_output_cleanup
     return 1
   fi
+  started=$SECONDS
   wait "$FM_ACTIVE_CHECK_PID" 2>/dev/null || rc=$?
   FM_ACTIVE_CHECK_PID=
   fm_active_check_stop || return 1
   FM_CHECK_RESULT=$(cat "$FM_CHECK_OUTPUT" 2>/dev/null || true)
   fm_check_output_cleanup
+  # A check that ignored TERM ends in the kill-after's KILL (137); only one
+  # that reached its bound counts as cut.
+  [ "$rc" -ne 137 ] || [ $((SECONDS - started)) -lt "$CHECK_TIMEOUT" ] || rc=124
   # Keep what the check printed before the cut, then report the cut itself.
   [ "$rc" -ne 124 ] || {
     FM_CHECK_CUT="timed out after ${CHECK_TIMEOUT}s"
