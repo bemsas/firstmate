@@ -1373,6 +1373,7 @@ broken_session_tick() {
     id=${meta##*/}
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    watcher_checkpoint
     fm_broken_session_lock "$STATE" "$id" || continue
     fm_broken_session_probe "$STATE" "$meta" "$id"
     since_file="$STATE/.broken-session-since-$id"
@@ -4465,6 +4466,7 @@ while :; do
     echo "watcher: broken model session check failed" >&2
     exit 1
   }
+  watcher_checkpoint
 
   # A live secondmate endpoint does not prove that its own wake loop is alive.
   # Observe the foreign queue before the rest of this cycle so an aged row wakes
