@@ -1,0 +1,27 @@
+Command: tests/fm-worker-guardrails.test.sh
+ok - policy blocks worktree mutations; permits edits, shell writes and heredoc data
+ok - Kimi registered workers block; ordinary sessions remain inert; removal restores foreign bytes
+ok - claude generated hook executes the shared policy idempotently
+ok - gemini generated hook executes the shared policy idempotently
+ok - grok generated hook executes the shared policy idempotently
+ok - cursor generated hook executes the shared policy idempotently
+ok - devin generated hook executes the shared policy idempotently
+ok - Codex private setup preserves safety, references auth without reading, refuses inline secrets, cleans up links
+ok - Polytoken no-argv handler blocks worktree mutations, preserves lifecycle hooks
+ok - pi generated native callback executes the shared policy
+ok - pi-signed generated native callback executes the shared policy
+ok - omp generated native callback executes the shared policy
+ok - opencode generated native callback executes the shared policy
+ok - Command Code mutating hook blocks through its existing per-process mod
+ok - worker guardrail executable policy and generated adapter callbacks
+
+Command: tests/fm-codex-hook-layer-live-e2e.test.sh
+ok - codex-cli 0.172.0: generated guard trusted; ordinary commands run before and after denied calls
+ok - codex-cli 0.172.0: worktree administration blocked by real PreToolUse
+ok - codex-cli 0.172.0: unrelated hook untrusted; auth symlink never opened by setup; safety settings preserved
+ok - codex-cli 0.172.0: private home removed without touching auth or rule targets
+ok - codex codex-cli 0.172.0: Stop parser checked 12 isolated cases with clean wrapper JSON and bounded continuation
+# all fm-codex-hook-layer-live-e2e tests passed
+
+Command: rg -n -i 'basisone|basis one' bin .agents skills docs tests --glob '!**/.git/**'
+Result: no matches
