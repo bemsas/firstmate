@@ -946,6 +946,18 @@ _fm_decision_fold_emit() {  # <value> [<out-var>]
 # An optional <out-var> receives the folded set without forking, so a whole-file
 # fold costs no process per status line; it must not be named like a local here.
 # A caller that wants the out-var without the timed view passes '' as [timed].
+# A fold over a long status log forks per line and, with a cold cursor, can
+# outlast the watcher's grace. Every 64th line it gives a watcher caller's
+# rate-limited checkpoint (bin/fm-watch.sh) the chance to refresh the liveness
+# beacon; other callers define no checkpoint and pay one builtin lookup. Call it
+# from the loop itself, never from a per-line $(...), so the checkpoint's clock
+# survives between calls.
+_fm_fold_beat() {  # <line-count>
+  [ $(($1 % 64)) -eq 0 ] || return 0
+  command -v watcher_checkpoint >/dev/null 2>&1 || return 0
+  watcher_checkpoint || true
+}
+
 _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed] [<out-var>]
   local open=$1 line=$2 resolve=$3 held=$4 kind=$5 timed=${6:-} out=${7-}
   local verb key note unstamped epoch stated until old_key old_verb old_epoch old_note
@@ -1039,12 +1051,14 @@ EOF
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
 status_open_decisions() {  # <status-file> [<kind>] [raw]
-  local f=$1 kind=${2:-} view=${3:-} line resolve held open='' folded verb
+  local f=$1 kind=${2:-} view=${3:-} line resolve held open='' folded verb number=0
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f" "$kind")
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
+    number=$((number + 1))
+    _fm_fold_beat "$number"
     status_line_verb "$line" verb
     case "$verb" in
       needs-decision|blocked|done|failed|"$resolve"|"$held")
@@ -1545,7 +1559,7 @@ _fm_status_read_span_certified() {  # <status-file> <start-offset> <byte-length>
 status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
-  local target_cursor kind fold_version timed=${3:-} fragment_size reported
+  local target_cursor kind fold_version timed=${3:-} fragment_size reported folded_lines=0
   case "$timed" in ''|timed) ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1656,7 +1670,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       ''|*[!0-9]*) rm -f "$chunk_file"; printf '%s' "$trusted_open"; return 0 ;;
     esac
     line=
+    folded_lines=0
     while IFS= read -r line; do
+      folded_lines=$((folded_lines + 1))
+      _fm_fold_beat "$folded_lines"
       open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed")
       line=
     done < "$chunk_file"
@@ -2751,6 +2768,7 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
+    _fm_fold_beat "$number"
     after=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
     [ -n "$after" ] || origins=''
     key=$(_fm_decision_key "$line") || { open=$after; continue; }

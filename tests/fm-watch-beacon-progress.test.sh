@@ -146,6 +146,37 @@ test_wedged_step_still_reads_down() {
   pass "a watcher stuck inside one step still goes stale and reads down (max age ${OBSERVED_MAX_AGE}s)"
 }
 
+# A cold open-decision fold over a long status log forks per line and can
+# outlast the grace on its own. Each fold loop must reach the watcher's
+# checkpoint as it goes, and reaching it must not change what the fold returns.
+test_long_open_decision_folds_reach_the_checkpoint() {
+  local dir state status out fold calls plain beaten
+  dir=$(make_case long-fold)
+  state="$dir/state"
+  status="$state/w1.status"
+  printf 'window=sb:fm-w1\nkind=ship\n' > "$state/w1.meta"
+  {
+    awk 'BEGIN { for (i = 1; i <= 320; i++) {
+      printf "needs-decision [key=k%d]: question %d\n", i, i
+      if (i % 2) printf "resolved [key=k%d]: answered %d\n", i, i
+    } }'
+  } > "$status"
+  for fold in status_open_decisions _fm_status_open_decision_origins status_open_decisions_incremental; do
+    rm -f "$state/.w1.open-decisions-cursor"*
+    plain=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1/bin/fm-classify-lib.sh"; "$2" "$3"' _ "$ROOT" "$fold" "$status")
+    rm -f "$state/.w1.open-decisions-cursor"*
+    : > "$dir/calls"
+    beaten=$(FM_STATE_OVERRIDE="$state" FM_TEST_CALLS="$dir/calls" bash -c '. "$1/bin/fm-classify-lib.sh"
+      watcher_checkpoint() { printf x >> "$FM_TEST_CALLS"; }
+      "$2" "$3"' _ "$ROOT" "$fold" "$status")
+    calls=$(wc -c < "$dir/calls" | tr -d ' ')
+    [ -n "$plain" ] || fail "$fold returned nothing for a log with open decisions"
+    [ "$calls" -ge 5 ] || fail "$fold reached the watcher checkpoint $calls times across 480 lines"
+    [ "$beaten" = "$plain" ] || fail "$fold returned a different result once it reached the checkpoint"
+  done
+  pass "long open-decision folds reach the watcher checkpoint without changing their result"
+}
+
 # Zero uses the default interval, so this short cycle keeps the cycle-top
 # beacon semantics other suites wait on.
 test_zero_checkpoint_uses_default() {
@@ -177,5 +208,6 @@ test_zero_checkpoint_uses_default() {
 
 test_slow_cycle_keeps_beacon_fresh
 test_wedged_step_still_reads_down
+test_long_open_decision_folds_reach_the_checkpoint
 test_zero_checkpoint_uses_default
 printf 'ok - all watcher beacon progress tests passed\n'
