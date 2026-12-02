@@ -20,9 +20,9 @@ root, tmp = map(Path, sys.argv[1:])
 check = root / "bin/fm-worker-pretool-check.py"
 install = root / "bin/fm-worker-guardrails.py"
 wt, state = tmp / "work tree", tmp / "state"
-# The retired engine vendor path is ordinary worktree content now.
-legacy = "vendor/basis" + "one"
-(wt / legacy).mkdir(parents=True)
+# Vendored paths are ordinary worktree content.
+vendor = "vendor/engine"
+(wt / vendor).mkdir(parents=True)
 (wt / "src").mkdir()
 state.mkdir()
 
@@ -36,7 +36,7 @@ def run(payload, expected, *options):
 
 for tool in ("Edit", "Write", "write_file", "StrReplaceFile", "Delete", "edit"):
     for key in ("file_path", "path", "filePath", "target_file"):
-        run({"tool_name": tool, "tool_input": {key: legacy + "/a.py"}}, 0)
+        run({"tool_name": tool, "tool_input": {key: vendor + "/a.py"}}, 0)
 for field in ("tool_input", "toolInput"):
     for command in ("git worktree add /tmp/nope", "git -C /tmp worktree remove /tmp/nope",
                     "git -c a=b --no-pager worktree prune", "git worktree move a b",
@@ -44,21 +44,21 @@ for field in ("tool_input", "toolInput"):
                     "bash -lc 'git worktree remove x'", "sh -c \"bash -c 'git worktree prune'\""):
         run({"tool_name": "Bash", field: {"command": command}}, 2)
 for command in ("git worktree list", "git worktree list --porcelain", "git status --short",
-                "echo x > " + legacy + "/a", "sed -i s/x/y/ " + legacy + "/a", "rm -rf vendor",
-                "python3 -c 'open(\"" + legacy + "/a\", \"w\")'"):
+                "echo x > " + vendor + "/a", "sed -i s/x/y/ " + vendor + "/a", "rm -rf vendor",
+                "python3 -c 'open(\"" + vendor + "/a\", \"w\")'"):
     run({"tool_name": "Shell", "tool_input": {"command": command}}, 0)
 for command in ("cat > pr-body.md <<'EOF'\nFix the parser so it doesn't break on apostrophes.\nEOF\n",
                 "cat <<'EOF' | wc -l > count\nfirst line's words\nEOF\n",
                 "cat <<-EOF >> notes.md\n\tkeep the vendor's naming\n\tEOF\n",
-                "cat > " + legacy + "/x <<'EOF'\ndon't\nEOF\n",
+                "cat > " + vendor + "/x <<'EOF'\ndon't\nEOF\n",
                 "echo 'unclosed quote"):
     run({"tool_name": "Bash", "tool_input": {"command": command}}, 0)
 for command in ("bash <<'EOF'\ngit worktree add /tmp/nope\nEOF\n",
                 "echo 'unclosed && git worktree add /tmp/nope"):
     run({"tool_name": "Bash", "tool_input": {"command": command}}, 2)
-run({"tool_name": "Bash", "cwd": str(wt / legacy), "tool_input": {"command": "touch a"}}, 0)
+run({"tool_name": "Bash", "cwd": str(wt / vendor), "tool_input": {"command": "touch a"}}, 0)
 run({"tool_name": "Bash", "tool_input": {"cmd": ["git", "worktree", "prune"]}}, 2)
-run({"tool_name": "apply_patch", "tool_input": {"patch": "*** Begin Patch\n*** Update File: " + legacy + "/a\n*** End Patch"}}, 0)
+run({"tool_name": "apply_patch", "tool_input": {"patch": "*** Begin Patch\n*** Update File: " + vendor + "/a\n*** End Patch"}}, 0)
 allowed = run({"tool_name": "Write", "tool_input": {"path": "src/a.py"}}, 0, "--cursor")
 assert json.loads(allowed.stdout) == {"permission": "allow"}
 invalid = subprocess.run([sys.executable, str(check)], input="{", text=True, capture_output=True)
