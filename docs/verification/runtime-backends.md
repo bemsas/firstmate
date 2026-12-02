@@ -865,7 +865,7 @@ Secondmate and primary launches retain their existing hook-review policy.
 The worker's turn-end notification remains on the launch command.
 
 The live guard uses the installed Codex CLI and a loopback Responses fixture to drive actual tool calls without provider tokens or credentials.
-It verifies execution before and after denied calls, rejects protected writes and worktree administration, and checks private-home cleanup leaves symlink targets intact.
+It verifies execution before and after denied calls, rejects worktree administration, and checks private-home cleanup leaves symlink targets intact.
 An inert fake Git executable prevents a regression from reaching real worktree administration.
 
 ```sh
