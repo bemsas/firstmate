@@ -2828,6 +2828,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
   # shellcheck disable=SC2094 # The loop and the origin fold below only read the span scratch.
   while IFS= read -r line || [ -n "$line" ]; do
     line_number=$((line_number + 1))
+    _fm_fold_beat "$line_number"
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     if status_is_captain_held "$line"; then
       # A transfer closes the status-log decision and remains non-actionable to

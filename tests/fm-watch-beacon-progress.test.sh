@@ -146,11 +146,12 @@ test_wedged_step_still_reads_down() {
   pass "a watcher stuck inside one step still goes stale and reads down (max age ${OBSERVED_MAX_AGE}s)"
 }
 
-# A cold open-decision fold over a long status log forks per line and can
-# outlast the grace on its own. Each fold loop must reach the watcher's
-# checkpoint as it goes, and reaching it must not change what the fold returns.
+# A cold open-decision fold, or a cold span classification, over a long status
+# log forks per line and can outlast the grace on its own. Each such loop must
+# reach the watcher's checkpoint as it goes, and reaching it must not change
+# what the loop returns.
 test_long_open_decision_folds_reach_the_checkpoint() {
-  local dir state status out fold calls plain beaten
+  local dir state status fold calls plain beaten min
   dir=$(make_case long-fold)
   state="$dir/state"
   status="$state/w1.status"
@@ -161,7 +162,8 @@ test_long_open_decision_folds_reach_the_checkpoint() {
       if (i % 2) printf "resolved [key=k%d]: answered %d\n", i, i
     } }'
   } > "$status"
-  for fold in status_open_decisions _fm_status_open_decision_origins status_open_decisions_incremental; do
+  for fold in status_open_decisions _fm_status_open_decision_origins status_open_decisions_incremental \
+    status_span_first_actionable_record; do
     rm -f "$state/.w1.open-decisions-cursor"*
     plain=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1/bin/fm-classify-lib.sh"; "$2" "$3"' _ "$ROOT" "$fold" "$status")
     rm -f "$state/.w1.open-decisions-cursor"*
@@ -171,7 +173,11 @@ test_long_open_decision_folds_reach_the_checkpoint() {
       "$2" "$3"' _ "$ROOT" "$fold" "$status")
     calls=$(wc -c < "$dir/calls" | tr -d ' ')
     [ -n "$plain" ] || fail "$fold returned nothing for a log with open decisions"
-    [ "$calls" -ge 5 ] || fail "$fold reached the watcher checkpoint $calls times across 480 lines"
+    # The span classification also runs the origin fold over the same lines,
+    # so its own loop must add its own checkpoints on top of the fold's.
+    min=5
+    [ "$fold" != status_span_first_actionable_record ] || min=12
+    [ "$calls" -ge "$min" ] || fail "$fold reached the watcher checkpoint $calls times across 480 lines"
     [ "$beaten" = "$plain" ] || fail "$fold returned a different result once it reached the checkpoint"
   done
   pass "long open-decision folds reach the watcher checkpoint without changing their result"
