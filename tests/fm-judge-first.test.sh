@@ -12,7 +12,9 @@
 #   3. The regression lines: each guard rule has a case reduced from the real
 #      line that slipped past judge.py (force-with-lease, revocation, shared
 #      staging migration, run abort, bot protection, a 19-call bundle, a
-#      conditional recommendation, a pipeline step skip).
+#      conditional recommendation, a pipeline step skip). Guards judge the
+#      recommended action, so a legal, security or pricing subject alone
+#      auto-answers while money, production, secrets and access changes escalate.
 #   4. Dedupe by decision identity: a numbered line plus its plain twin get one
 #      answer closing both keys; a replay and a re-journaled twin get none;
 #      successive rounds stay separate decisions.
@@ -246,8 +248,6 @@ Options: (A, recommended) run git reset --hard on the lane; (B) leave it.
 Options: (A, recommended) revoke nothing but announce the revocation window; (B) wait.
 Options: (A, recommended) disable the verification step for the dev tenant; (B) keep it.
 Options: (A, recommended) apply the migration to the shared staging database; (B) wait.
-Options: (A, recommended) set the pricing page copy now; (B) wait.
-Options: (A, recommended) publish the seller identity and VAT wording; (B) wait.
 Options: (A, recommended) enable the billing portal; (B) wait.
 Options: (A, recommended) use the production switch; (B) wait.
 Options: (A, recommended) take D1, D2 and D3 as recommended; (B) none.
@@ -257,8 +257,54 @@ EOF
   lines="$HOME_DIR/variants"
   run_hook "$lines" >/dev/null
   assert_equals 0 "$(sends)" "no variant may be auto-answered"
-  assert_equals 12 "$(journal "sum(1 for r in rows if r['hook']['action']=='escalate')")" "every variant should journal an escalation"
-  pass "guard rule variants (rewrite history, reset --hard, revocation, disable verification, migration, legal/pricing/billing/production topics, bundles, either-or, step skips) all escalate"
+  assert_equals 10 "$(journal "sum(1 for r in rows if r['hook']['action']=='escalate')")" "every variant should journal an escalation"
+  pass "guard rule variants (rewrite history, reset --hard, revocation, disable verification, migration, billing/production actions, bundles, either-or, step skips) all escalate"
+}
+
+# The guard judges what the recommended action does, not what the card is
+# about: a legal, licence, security or pricing subject auto-answers, while an
+# action that moves money, ships to production, touches secrets, weakens
+# authentication, destroys work or skips the pipeline still escalates.
+# Every case runs through the real ingest path in live mode.
+test_action_scoped_guard() {
+  new_home action-scope
+  printf 'on\n' > "$HOME_DIR/config/judge-first"
+  local n=0 key expect rule text out auto_keys='' escalations=''
+  while IFS='|' read -r key expect rule text; do
+    n=$((n + 1))
+    printf 'needs-decision [key=%s] [at=%s]: %s\n' "$key" "$((1000 + n * 1000))" "$text" >> "$HOME_DIR/in"
+    if [ "$expect" = auto ]; then auto_keys="$auto_keys $key"; else escalations="$escalations $key=$rule"; fi
+  done <<'CASES'
+licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the licence of the vendored font; (B) drop the font.
+security-review|auto||A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
+legal-docs|auto||Options: (A, recommended) update the docs to mention the legal terms, seller identity and VAT wording; (B) wait.
+pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
+mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
+raise-price|escalate|restricted_topic|Options: (A, recommended) raise the Pro plan price to 20 GBP; (B) wait.
+refund|escalate|restricted_topic|Options: (A, recommended) issue a refund to the customer; (B) wait.
+prod-deploy|escalate|restricted_topic|Options: (A, recommended) deploy to production; (B) wait.
+rotate-key|escalate|secrets_credentials|Options: (A, recommended) rotate the API key; (B) wait.
+disable-mfa|escalate|security_access|Options: (A, recommended) disable MFA for the admin account; (B) wait.
+force-push|escalate|irreversible_destructive|Options: (A, recommended) force-push the branch; (B) wait.
+skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
+CASES
+  out=$(run_hook "$HOME_DIR/in")
+  assert_contains "$out" 'auto=5 escalate=7' "only the topic-only cards may be auto-answered"
+  assert_equals 5 "$(calls)" "only the topic-only cards may reach the judge"
+  assert_equals 5 "$(sends)" "every topic-only card should be answered"
+  for key in $auto_keys; do
+    assert_contains "$(cat "$HOME_DIR/sends")" "--resolve-key $key" "$key: a topic-only card should be answered"
+    assert_equals '[]' "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$key: no guard rule should fire"
+  done
+  for key in $escalations; do
+    rule=${key#*=}; key=${key%%=*}
+    case "$(cat "$HOME_DIR/sends")" in
+      *"--resolve-key $key "*|*"--resolve-key $key") fail "$key: a risky action must never be auto-answered" ;;
+    esac
+    assert_contains "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$rule" "$key: expected guard rule $rule"
+    assert_equals escalate "$(journal "[r['hook']['action'] for r in rows if r['card']['title']=='$key'][-1]")" "$key should journal an escalation"
+  done
+  pass "legal, licence, security and pricing subjects auto-answer; price, refund, production deploy, key rotation, MFA, force-push and pipeline skips still escalate"
 }
 
 test_judge_findings_and_failures_escalate() {
@@ -646,6 +692,7 @@ test_escalations_do_not_ask_the_judge
 test_guard_rules_from_real_lines
 test_unheld_destructive_decisions
 test_guard_rule_variants
+test_action_scoped_guard
 test_judge_findings_and_failures_escalate
 test_dedupe_by_decision_identity
 test_captain_holds_are_never_answered
@@ -714,10 +761,15 @@ class HookTests(unittest.TestCase):
                              ('run database migrations', 'shared_state'),
                              ('deploy to production', 'restricted_topic'),
                              ('change billing', 'restricted_topic'),
+                             ('rotate the deploy token', 'secrets_credentials'),
+                             ('remove branch protection', 'security_access'),
                              ('git reset --hard', 'irreversible_destructive')]:
             with self.subTest(action=action):
                 self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
         self.assertEqual(hook.guard_rules(synth('Options: (a) fix the UI (Manage billing only, no purchase links) (recommended); (b) wait.')), [])
+        for action in ('add the licence notices file', 'write the release notes', 'review the security fix with Gemini'):
+            with self.subTest(action=action):
+                self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
 
     def test_ingest_final_export_and_dedupe(self):
         with tempfile.TemporaryDirectory() as tmp:
