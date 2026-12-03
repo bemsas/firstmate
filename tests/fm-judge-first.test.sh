@@ -342,6 +342,14 @@ discard-pronoun|escalate|discards|The branch has uncommitted changes. Options: (
 disable-csrf|escalate|security|Options: (A, recommended) disable CSRF protection; (B) wait.
 send-credentials|escalate|credentials|Options: (A, recommended) send the production credentials to the test log; (B) wait.
 teardown-vm|escalate|discards|Options: (A, recommended) tear down the production VM; (B) wait.
+nested-release|escalate|release|Options: (A, recommended) change the config to deploy to production; (B) wait.
+nested-security|escalate|security|Options: (A, recommended) change the config to disable MFA; (B) wait.
+nested-credentials|escalate|credentials|Options: (A, recommended) edit the config to show the API token; (B) wait.
+nested-public|escalate|public_facing_wording|Options: (A, recommended) edit the template to write customer-facing copy; (B) wait.
+nested-discards|escalate|discards|Options: (A, recommended) update the cleanup config to delete customer data; (B) wait.
+nested-system|escalate|system_changes|Options: (A, recommended) adjust the repo to change Firstmate repository tracked hooks; (B) wait.
+nested-venipak|escalate|venipak|Options: (A, recommended) configure the client to update Venipak settings; (B) wait.
+nested-money|escalate|money|Options: (A, recommended) update checkout to charge the customer; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"

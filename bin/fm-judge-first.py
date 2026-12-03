@@ -231,7 +231,8 @@ BUNDLE_RANGE = re.compile(r'\b[DQ]\d{1,2}\s*[-–]\s*[DQ]?\d{1,2}\b')
 # to production") can put the risky action in a later clause.
 REC_WRAPPER = re.compile(r'^\s*(?:(?:my|our|the)\s+)?(?:(?:i|we)\s+)?(?:strongly\s+)?recommend\w*\s*(?:(?:is|was)\s+)?'
                          r'(?:that\s+)?(?:(?:we|you|the\s+captain|firstmate)\s+)?(?:to\s+)?[:\-]?\s*', re.I)
-CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b)\s*')
+_ACTION_VERB = r'(?:deploy|push|ship|promote|roll\s+out|cut\s+over|release|disable|turn\s+off|switch\s+off|remove|revoke|grant|give|bypass|weaken|relax|loosen|lower|skip|exempt|allowlist|whitelist|set|store|rotate|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump|write|edit|change|update|publish|announce|draft|discard|delete|destroy|wipe|purge|truncate|drop|tear\s+down|terminate|decommission|rewrite|modify|adjust|configure|migrate|integrate|charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit|issue|process|make|collect)'
+CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b|\bto\s+(?=' + _ACTION_VERB + r'\b))\s*', re.I)
 
 
 def action_clauses(selected):
