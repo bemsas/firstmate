@@ -1452,6 +1452,8 @@ test_failed_status_read_neither_reposts_nor_escalates() (
     printf '%s\t%s\n' "$1" "$2" >> "$hook_log"
   }
   export -f recovery_hook
+  # This fixture clock is intentionally scoped to the isolated subshell.
+  # shellcheck disable=SC2030,SC2031
   export FM_PENDING_REPLY_SEND_HOOK=recovery_hook
   failing_status_grep() {
     # Inject an I/O failure after the matching line reached stdout.
@@ -1466,6 +1468,7 @@ test_failed_status_read_neither_reposts_nor_escalates() (
   }
 
   # Recovery: the turn completed and grace elapsed, and the reply is in the log.
+  # shellcheck disable=SC2030,SC2031
   export FM_PENDING_REPLY_NOW=2000
   corr=$(fm_pending_reply_create "$home" "$state" hibit "reply hidden by a failed read")
   rec=$(fm_pending_reply_path "$state" "$corr")
