@@ -209,7 +209,16 @@ SH
   fi
   grep -Fxq 'kind=malformed' "$local_home/state/remote-replies/ios.last-failure" \
     || fail "invalid payload was not classified as malformed"
-  pass "ingest distinguishes failed staging allocation from malformed payload"
+  write_result delta "$local_home/payload" "$result"
+  mkdir "$local_home/state/ios.status"
+  if FM_HOME="$local_home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$ADAPTER" handle ios 1 "$result" >/dev/null 2>&1; then
+    fail "ingest succeeded with a directory in place of the status log"
+  fi
+  grep -Fxq 'kind=local-staging' "$local_home/state/remote-replies/ios.last-failure" \
+    || fail "unsafe local status log was not classified as local-staging"
+  assert_absent "${result%.result}.handled" "unsafe local status log acknowledged the capture"
+  pass "ingest distinguishes local storage failures from malformed payload"
 )
 
 test_unconfigured_route_requires_local_supersession_proof() (

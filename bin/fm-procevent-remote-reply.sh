@@ -716,6 +716,7 @@ cmd_ingest() {
   extract_payload "$result" "$payload" "$payload_bytes" "$payload_hash"
   normalized_payload="$tmp/normalized-payload"
   normalize_payload "$payload" "$normalized_payload" || die "cannot normalize remote reply payload"
+  FAILURE_KIND=local-staging
   status_file="$STATE/$id.status"
   mkdir -p "$STATE" || die "cannot create parent state directory"
   [ ! -L "$status_file" ] || die "parent status log is a symlink"
