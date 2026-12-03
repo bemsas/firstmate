@@ -44,9 +44,10 @@ for field in ("tool_input", "toolInput"):
                     "bash -lc 'git worktree remove x'", "sh -c \"bash -c 'git worktree prune'\""):
         run({"tool_name": "Bash", field: {"command": command}}, 2)
 for command in ("git worktree list", "git worktree list --porcelain", "git status --short",
-                "echo x > " + vendor + "/a", "sed -i s/x/y/ " + vendor + "/a", "rm -rf vendor",
+                "echo x > " + vendor + "/a", "sed -i s/x/y/ " + vendor + "/a",
                 "python3 -c 'open(\"" + vendor + "/a\", \"w\")'"):
     run({"tool_name": "Shell", "tool_input": {"command": command}}, 0)
+run({"tool_name": "Shell", "tool_input": {"command": "rm -rf vendor"}}, 2)
 for command in ("cat > pr-body.md <<'EOF'\nFix the parser so it doesn't break on apostrophes.\nEOF\n",
                 "cat <<'EOF' | wc -l > count\nfirst line's words\nEOF\n",
                 "cat <<-EOF >> notes.md\n\tkeep the vendor's naming\n\tEOF\n",
