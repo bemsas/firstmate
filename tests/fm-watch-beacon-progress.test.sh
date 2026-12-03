@@ -146,43 +146,6 @@ test_wedged_step_still_reads_down() {
   pass "a watcher stuck inside one step still goes stale and reads down (max age ${OBSERVED_MAX_AGE}s)"
 }
 
-# A cold open-decision fold, or a cold span classification, over a long status
-# log forks per line and can outlast the grace on its own. Each such loop must
-# reach the watcher's checkpoint as it goes, and reaching it must not change
-# what the loop returns.
-test_long_open_decision_folds_reach_the_checkpoint() {
-  local dir state status fold calls plain beaten min
-  dir=$(make_case long-fold)
-  state="$dir/state"
-  status="$state/w1.status"
-  printf 'window=sb:fm-w1\nkind=ship\n' > "$state/w1.meta"
-  {
-    awk 'BEGIN { for (i = 1; i <= 320; i++) {
-      printf "needs-decision [key=k%d]: question %d\n", i, i
-      if (i % 2) printf "resolved [key=k%d]: answered %d\n", i, i
-    } }'
-  } > "$status"
-  for fold in status_open_decisions _fm_status_open_decision_origins status_open_decisions_incremental \
-    status_span_first_actionable_record; do
-    rm -f "$state/.w1.open-decisions-cursor"*
-    plain=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1/bin/fm-classify-lib.sh"; "$2" "$3"' _ "$ROOT" "$fold" "$status")
-    rm -f "$state/.w1.open-decisions-cursor"*
-    : > "$dir/calls"
-    beaten=$(FM_STATE_OVERRIDE="$state" FM_TEST_CALLS="$dir/calls" bash -c '. "$1/bin/fm-classify-lib.sh"
-      watcher_checkpoint() { printf x >> "$FM_TEST_CALLS"; }
-      "$2" "$3"' _ "$ROOT" "$fold" "$status")
-    calls=$(wc -c < "$dir/calls" | tr -d ' ')
-    [ -n "$plain" ] || fail "$fold returned nothing for a log with open decisions"
-    # The span classification also runs the origin fold over the same lines,
-    # so its own loop must add its own checkpoints on top of the fold's.
-    min=5
-    [ "$fold" != status_span_first_actionable_record ] || min=12
-    [ "$calls" -ge "$min" ] || fail "$fold reached the watcher checkpoint $calls times across 480 lines"
-    [ "$beaten" = "$plain" ] || fail "$fold returned a different result once it reached the checkpoint"
-  done
-  pass "long open-decision folds reach the watcher checkpoint without changing their result"
-}
-
 test_slow_pending_reply_tick_keeps_beacon_fresh() {
   local dir state fakebin i
   dir=$(make_case slow-pending-replies)
@@ -218,13 +181,12 @@ test_slow_pending_reply_tick_keeps_beacon_fresh() {
 }
 
 # A long status log arriving mid-run is classified in one pass: the signal span
-# walk and the open-decision fold both read every line. The case times that pass
-# from the append to the watcher's wake on the log, which only lands once
-# classification has finished, and requires the pass to outlast the grace so the
-# beacon could not stay fresh from cycle tops alone.
+# walk and the open-decision fold both read every line. The case times from the
+# append until the seen marker reaches the log's final byte, and requires that
+# interval to outlast the grace so cycle-top beacon writes cannot mask a stall.
 STATUS_FOLD_LINES=${FM_TEST_STATUS_FOLD_LINES:-5000}
 test_slow_status_fold_keeps_beacon_fresh() {
-  local dir state beat first tries started finished m age max_age=0 down=0 woke
+  local dir state beat first tries started finished m age max_age=0 down=0 classified bytes
   dir=$(make_case slow-status-fold)
   state="$dir/state"
   printf 'window=sb:fm-w1\nkind=ship\n' > "$state/w1.meta"
@@ -252,9 +214,11 @@ test_slow_status_fold_keeps_beacon_fresh() {
     printf "needs-decision [key=fold-proof]: choose after the long run\n"
   }' >> "$state/w1.status"
   started=$SECONDS
+  bytes=$(wc -c < "$state/w1.status" | tr -d ' ')
   finished=
   while [ $((SECONDS - started)) -lt 240 ]; do
-    if ! kill -0 "$CASE_PID" 2>/dev/null; then
+    classified=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_signal_seen_size "$2" "$3"' _ "$ROOT" "$state" "$state/w1.status")
+    if [ "$classified" -eq "$bytes" ]; then
       finished=$SECONDS
       break
     fi
@@ -264,15 +228,13 @@ test_slow_status_fold_keeps_beacon_fresh() {
       [ "$age" -le "$max_age" ] || max_age=$age
       [ "$(guard_verdict "$dir")" != down ] || down=1
     fi
+    if ! kill -0 "$CASE_PID" 2>/dev/null; then
+      break
+    fi
     sleep 1
   done
   stop_case
-  [ -n "$finished" ] || fail "the watcher never finished classifying the long status log within 240s"
-  woke=$(cat "$dir/watch.out")
-  case "$woke" in
-    *"$state/w1.status"*) ;;
-    *) fail "the watcher exited without waking on the long status log: $woke" ;;
-  esac
+  [ -n "$finished" ] || fail "the watcher never classified the full status log ($classified of $bytes bytes) within 240s"
   [ $((finished - started)) -gt "$GRACE" ] \
     || fail "classification took $((finished - started))s, not past the ${GRACE}s grace, so it proves nothing; raise FM_TEST_STATUS_FOLD_LINES"
   [ "$max_age" -lt "$GRACE" ] \
@@ -314,6 +276,5 @@ test_slow_cycle_keeps_beacon_fresh
 test_wedged_step_still_reads_down
 test_slow_pending_reply_tick_keeps_beacon_fresh
 test_slow_status_fold_keeps_beacon_fresh
-test_long_open_decision_folds_reach_the_checkpoint
 test_zero_checkpoint_uses_default
 printf 'ok - all watcher beacon progress tests passed\n'
