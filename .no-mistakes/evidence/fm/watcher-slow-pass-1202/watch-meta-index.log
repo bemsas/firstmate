@@ -1,0 +1,2 @@
+ok - indexed lookups match the full scan, including last-value and first-meta order
+not ok - a new earlier meta did not win over the cached hit
