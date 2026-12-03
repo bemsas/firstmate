@@ -954,6 +954,158 @@ test_vm_review_live_guard() {
   done
   pass 'live mode requires a review and a VM applied marker never overrides fix'
 }
+
+# --- sensitive changes and own ship ready reports ---------------------------
+
+test_sensitive_changes_refuse() {
+  refuses sens-label-billing "a label marks it security, money, billing, secrets, or a release" \
+    '.labels = [{"name":"Billing"}]'
+  refuses sens-label-release "a label marks it security, money, billing, secrets, or a release" \
+    '.labels = [{"name":"release-candidate"}]'
+  refuses sens-release-branch "head branch is a release or hotfix branch" '.headRefName = "release/2026-12"'
+  local dir name path reason
+  for name in billing-path env-file workflow secrets-rename; do
+    dir=$(make_case "sens-$name")
+    case "$name" in
+      billing-path) path='[[{"filename":"src/billing/charge.js"}]]' ;;
+      env-file) path='[[{"filename":"config/.env.production"}]]' ;;
+      workflow) path='[[{"filename":".github/workflows/deploy.yml"}]]' ;;
+      secrets-rename) path='[[{"filename":"config/app.yml","previous_filename":"config/secrets.yml"}]]' ;;
+    esac
+    printf '%s\n' "$path" > "$dir/files.json"
+    prime "$dir"
+    append_status "$dir" "$(validated_line)"
+    scan "$dir"
+    assert_contains "$(log_of "$dir")" "changes money, billing, secrets, security, or workflow paths" \
+      "sens-$name: sensitive path not refused"
+    assert_not_contains "$(log_of "$dir")" "would merge " "sens-$name: sensitive path reported as mergeable"
+    assert_equals "" "$(cat "$dir/home/state/.merge-on-validated.pending" 2>/dev/null)" \
+      "sens-$name: a permanent refusal was kept for retry"
+  done
+  for name in unreadable truncated; do
+    dir=$(make_case "sens-list-$name")
+    case "$name" in
+      unreadable) : > "$dir/files.fail" ;;
+      truncated) edit_view "$dir" '.changedFiles = 2' ;;
+    esac
+    prime "$dir"
+    append_status "$dir" "$(validated_line)"
+    scan "$dir"
+    reason="could not read the complete changed-file list"
+    assert_contains "$(log_of "$dir")" "$reason" "sens-list-$name: an incomplete list was treated as clean"
+    assert_not_contains "$(log_of "$dir")" "would merge " "sens-list-$name: merged without a complete list"
+    assert_present "$dir/home/state/.merge-on-validated.pending" "sens-list-$name: not retried"
+  done
+  dir=$(make_case sens-plain-path)
+  printf '%s\n' '[[{"filename":"src/authority-map.md"}]]' > "$dir/files.json"
+  prime "$dir"
+  append_status "$dir" "$(validated_line)"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "a path word that only contains auth was refused"
+  pass "money, billing, secrets, security, workflow, and release changes never merge; an incomplete file list retries"
+}
+
+# ship_case <name>: make_case plus an own ship status log for task-a and a
+# passing done-check row for the exact head.
+ship_case() {
+  local dir
+  dir=$(make_case "$1")
+  printf 'working [at=1]: started\n' > "$dir/home/state/task-a.status"
+  jq -nc --arg pr "$URL" --arg head "$HEAD_A" \
+    '{at:1,task:"task-a",pr:$pr,head:$head,mode:"shadow",verdict:"pass",action:"proceed",
+      checks:[{name:"tests",result:"pass",detail:"ran"}]}' > "$dir/home/state/done-check.log"
+  printf '%s\n' "$dir"
+}
+
+ship_done() {  # <case> [text-after-head] [task]
+  printf 'done [at=3]: PR %s checks green head %s%s\n' "$URL" "$HEAD_A" "${2:-}" >> "$1/home/state/${3:-task-a}.status"
+}
+
+test_own_ship_done_line() {
+  local dir
+  dir=$(ship_case ship-done-merges)
+  prime "$dir"
+  assert_contains "$(log_of "$dir")" "watching the status log of task-a from now" "ship: first sight not recorded"
+  ship_done "$dir"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "ship: a passing ready report was not mergeable"
+
+  dir=$(ship_case ship-done-no-test-verdict)
+  rm "$dir/home/state/done-check.log"
+  prime "$dir"
+  ship_done "$dir"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "no passing test verdict for this head" "ship: missing test verdict not named"
+  assert_not_contains "$(log_of "$dir")" "would merge " "ship: merged without a test verdict"
+  jq -nc --arg pr "$URL" --arg head "$HEAD_A" \
+    '{task:"task-a",pr:$pr,head:$head,verdict:"pass",checks:[{name:"tests",result:"pass"}]}' \
+    > "$dir/home/state/done-check.log"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "ship: a later test verdict did not release the pending line"
+
+  dir=$(ship_case ship-done-tests-skipped)
+  jq -nc --arg pr "$URL" --arg head "$HEAD_A" \
+    '{task:"task-a",pr:$pr,head:$head,verdict:"pass",checks:[{name:"tests",result:"unknown"}]}' \
+    > "$dir/home/state/done-check.log"
+  prime "$dir"
+  ship_done "$dir"
+  scan "$dir"
+  assert_not_contains "$(log_of "$dir")" "would merge " "ship: an unknown tests check counted as a pass"
+
+  dir=$(ship_case ship-done-other-head)
+  jq -nc --arg pr "$URL" --arg head "$HEAD_B" \
+    '{task:"task-a",pr:$pr,head:$head,verdict:"pass",checks:[{name:"tests",result:"pass"}]}' \
+    > "$dir/home/state/done-check.log"
+  prime "$dir"
+  ship_done "$dir"
+  scan "$dir"
+  assert_not_contains "$(log_of "$dir")" "would merge " "ship: another head's test verdict was used"
+
+  dir=$(ship_case ship-done-no-review)
+  rm "$dir/home/state/review-verdicts.jsonl"
+  printf '%s\n' '[[{"filename":"tests/check.sh"}]]' > "$dir/files.json"
+  prime "$dir"
+  ship_done "$dir" ", review verdict applied"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "missing second-model merge verdict for this head" \
+    "ship: a worker's own attestation or test-only diff replaced the review"
+  assert_not_contains "$(log_of "$dir")" "would merge " "ship: merged without a recorded review"
+
+  dir=$(ship_case ship-done-wrong-task)
+  fm_write_meta "$dir/home/state/task-b.meta" \
+    "window=fm-task-b" "kind=ship" "mode=direct-PR" "yolo=on" "base_branch=dev" "branch=fm/task-b"
+  printf 'working [at=1]: started\n' > "$dir/home/state/task-b.status"
+  prime "$dir"
+  ship_done "$dir" "" task-b
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "the done line is from task-b, but task task-a records this pull request" \
+    "ship: another task's ready report was accepted"
+
+  dir=$(ship_case ship-done-validated-word)
+  prime "$dir"
+  printf 'validated [at=3]: %s head %s\n' "$URL" "$HEAD_A" >> "$dir/home/state/task-a.status"
+  scan "$dir"
+  assert_not_contains "$(log_of "$dir")" "would" "ship: a validated line in a ship log was acted on"
+  pass "an own ship's done line merges only with its own exact-head test and review verdicts"
+}
+
+test_own_ship_live_merge() {
+  local dir
+  dir=$(live_case ship-live 0)
+  printf 'working [at=1]: started\n' > "$dir/home/state/task-a.status"
+  jq -nc --arg pr "$URL" --arg head "$HEAD_A" \
+    '{task:"task-a",pr:$pr,head:$head,verdict:"pass",checks:[{name:"tests",result:"pass"}]}' \
+    > "$dir/home/state/done-check.log"
+  SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
+  prime "$dir"
+  ship_done "$dir"
+  scan "$dir"
+  assert_equals "task-a $URL" "$(cat "$dir/merge.args" 2>/dev/null)" "ship live: fm-pr-merge did not get the task and URL"
+  assert_equals "$HEAD_A" "$(cat "$dir/expected-head" 2>/dev/null)" "ship live: the exact head was not bound"
+  assert_contains "$(log_of "$dir")" "merged $URL $HEAD_A" "ship live: no audit line"
+  SCAN_BIN=
+  pass "live mode merges an own ship's passing ready report by exact head and logs it"
+}
 test_vm_review_live_guard
 test_default_budget_covers_slow_prior_pr
 test_merged_without_task_and_vm_review
@@ -992,3 +1144,6 @@ test_live_reports_a_refused_merge
 test_live_final_acceptance_read_retries
 test_live_failing_test_never_calls_the_merge
 test_arm_and_disarm
+test_sensitive_changes_refuse
+test_own_ship_done_line
+test_own_ship_live_merge

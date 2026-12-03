@@ -2894,6 +2894,7 @@ Arm the check once per home with `bin/fm-tool-update-check.sh arm`.
 ## Merge on validated (config/merge-on-validated)
 
 `config/merge-on-validated` is an optional local, gitignored switch that lets this home merge a validated dev pull request in code instead of waiting for a supervisor wake.
+It is the deterministic auto-merge on pass: no manager or model turn decides a merge it makes.
 The hook is off unless the file exists.
 It holds one word: `dry-run` (also what an empty file means) or `live`; any other content leaves the hook inert and `scan` reports it on stderr.
 It is not inherited by secondmate homes.
@@ -2907,9 +2908,18 @@ A new line whose state word is exactly `validated` and that names one GitHub pul
 - a second-model review recorded for this exact PR and head says `merge`, unless the complete diff contains only test/spec files; a `fix` verdict always refuses;
 - at least one check exists and every check is green by `fm_pr_github_checks_not_green`;
 - no reviewer's latest approving-or-blocking review requests changes, and no review thread is unresolved;
-- the pull request is `MERGEABLE`, and `VISION.md` at the head is the same blob as at the base tip.
+- the pull request is `MERGEABLE`, and `VISION.md` at the head is the same blob as at the base tip;
+- the change is not money, billing, secrets, security, or a release: no label, release or hotfix head branch, or changed path (rename sources included) matches the script's fixed lists, and an unreadable or incomplete file list is retried rather than treated as clean.
+
+Only a `dev` base is ever merged, so a production deploy or release and every `main` or `master` base, CommercialEye's `main` included, stay with the captain.
+
+The same test covers this home's own ship tasks.
+A new `done` line in a ship's own status log that names one pull request URL, optionally `checks green`, then `head <40-hex sha>` is evaluated for that ship, which must be the one task recording the pull request.
+A worker's line is never review or test authority, so this source needs a recorded `merge` review verdict for the exact head with no attestation or test-only exemption, and a test verdict: the latest `state/done-check.log` row for that task, pull request, and head must pass with a passing `tests` check ([Done checklist](#done-checklist-configdone-check)).
+Where supervisor acceptance applies, that acceptance stands in for both verdicts.
 
 In `dry-run` the hook only appends `would merge <url> <sha>` or `would not merge: <reason>` to `state/merge-on-validated.log` and prints nothing.
+That log is the audit trail: a live merge adds `merging <url> <sha> task=<id>` before it starts and `merged <url> <sha>` after it lands.
 Compare that log with the supervisor's real merges for a day before switching to `live`.
 In `live` a passing pull request is merged by `bin/fm-pr-merge.sh <task> <url>` and nothing lower-level, with none of its waiver or override flags, so every refusal that script owns still applies.
 Live mode prints one line when a merge landed or `fm-pr-merge.sh` refused a passing pull request; teardown, the backlog record, and any Linear record stay with the supervisor.
