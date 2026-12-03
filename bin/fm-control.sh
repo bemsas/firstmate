@@ -116,6 +116,11 @@
 #              answer. Reclaim is HERDR- and REX-ONLY for the reason `exit` gives above:
 #              a tmux `missing` cannot be proven absent from a task record, so
 #              it refuses.
+#              Its stop is `exit`'s, with one difference: a Claude agent showing
+#              the background-task exit picker is answered with "Move to
+#              background and exit" (move_exit_picker_to_background), so its
+#              background tasks keep running, and the outcome line ends with
+#              `background-tasks=kept`.
 #              An explicit `default` model or effort clears that
 #              axis for the replacement. With no explicit axis, a secondmate
 #              re-resolves its durable config/secondmate-harness pin (harness
@@ -250,6 +255,9 @@ unset FM_CONTROL_PARK_ATTEMPT
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# The exit picker reader runs in this shell, not in a backend's subshell.
+# shellcheck source=bin/fm-composer-lib.sh
+. "$SCRIPT_DIR/fm-composer-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
@@ -521,6 +529,67 @@ refuse_blocking_prompt() {  # <dialog-name>
   die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it."
 }
 
+# settle_blocking_prompt: the one dialog exit answers rather than refuses.
+# A relaunch of a Claude agent that meets the background-task exit picker
+# chooses "Move to background and exit", which ends this agent and leaves its
+# background tasks running for the replacement to find, exactly as an operator
+# clears it by hand. Every other dialog, every other verb, and every other
+# harness still refuses. Plain `exit` keeps refusing because its callers may
+# remove the worktree those background tasks run in.
+settle_blocking_prompt() {  # <dialog-name>
+  if [ "$VERB" = relaunch ] && [ "$HARNESS" = claude ] \
+     && [ "$1" = "$FM_COMPOSER_EXIT_PICKER_DIALOG" ]; then
+    move_exit_picker_to_background
+    return 0
+  fi
+  refuse_blocking_prompt "$1"
+}
+
+# exit_picker_offset: read the viewport and print how far the selection is
+# from "Move to background and exit". Returns 1 when the viewport cannot be
+# read or no longer shows that picker in its recorded structure.
+exit_picker_offset() {
+  local screen
+  screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || return 1
+  fm_composer_exit_picker_background_offset "$screen"
+}
+
+# move_exit_picker_to_background: move the selection with Up or Down, one row
+# at a time, until the viewport shows "Move to background and exit" as the
+# selected row, then confirm it with Enter. The option is found by its text and
+# every press waits until the screen shows the selection moved, so Enter is
+# never sent unless that exact option is on screen as the selected row. Any
+# read that does not show the recorded picker, or a selection that does not
+# move, refuses having sent no Enter. The caller's agent-state wait proves the
+# agent then stopped.
+move_exit_picker_to_background() {
+  local offset prior key presses=0 elapsed step
+  step=$(awk -v p="$POLL" 'BEGIN{printf "%s", (p < 0.1 ? p : 0.1)}')
+  offset=$(exit_picker_offset) \
+    || die "task $ID is blocked on a prompt: $FM_COMPOSER_EXIT_PICKER_DIALOG, and the screen does not show its 'Move to background and exit' option in the recorded layout. Refusing to type Enter into it."
+  while [ "$offset" -ne 0 ]; do
+    [ "$presses" -lt 4 ] \
+      || die "task $ID's $FM_COMPOSER_EXIT_PICKER_DIALOG selection did not reach 'Move to background and exit' after $presses moves; no Enter was sent"
+    key=Down
+    [ "$offset" -gt 0 ] || key=Up
+    fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
+      || die "task $ID is on the $FM_COMPOSER_EXIT_PICKER_DIALOG, and the $key key that moves its selection was not delivered on $BACKEND; no Enter was sent"
+    presses=$((presses + 1))
+    prior=$offset
+    elapsed=0
+    while :; do
+      offset=$(exit_picker_offset) || offset=$prior
+      [ "$offset" = "$prior" ] || break
+      awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' \
+        || die "task $ID's $FM_COMPOSER_EXIT_PICKER_DIALOG did not show its selection move after $key; no Enter was sent"
+      sleep "$step"
+      elapsed=$(awk -v e="$elapsed" -v p="$step" 'BEGIN{printf "%.3f", e + p}')
+    done
+  done
+  fm_backend_send_key "$BACKEND" "$T" Enter "$LABEL" \
+    || die "task $ID's $FM_COMPOSER_EXIT_PICKER_DIALOG shows 'Move to background and exit' selected, but the Enter that confirms it was not delivered on $BACKEND"
+}
+
 # rendered_matches <ere>: whether any row of the visible viewport matches.
 # An unreadable viewport is a no, so every caller treats it as missing proof.
 rendered_matches() {  # <ere>
@@ -778,9 +847,11 @@ retire_busy_incarnation() {
 }
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
-# `already-stopped`, `endpoint-gone`, or `stopped`.
+# `already-stopped`, `endpoint-gone`, `stopped`, or, for a relaunch that
+# answered the background-task exit picker, `stopped background-tasks=kept`.
 do_exit() {
   local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog
+  local exit_via=delivered
   require_state_verified_backend exit
   fm_control_backend_exit_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, whose T3 Orchestrator V2 tools have no session stop, so 'exit' cannot stop its agent; 'interrupt' ends the running turn and teardown archives the thread"
@@ -858,70 +929,82 @@ do_exit() {
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-    refuse_blocking_prompt "$dialog"
+    settle_blocking_prompt "$dialog"
+    exit_via=background-picker
   fi
-  case "$composer_state" in
-    empty) ;;
-    pending)
-      die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, then retry '$VERB' - or use 'stop', which signals the agent process and never types"
-      ;;
-    *)
-      die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB' - or use 'stop', which signals the agent process and never types, for a worker whose screen cannot be read at all"
-      ;;
-  esac
-  # The submit verdict is NOT the postcondition here: a successful exit command
-  # destroys the composer the verdict is read from, so a post-exit read can
-  # legitimately report anything. Only a hard transport failure aborts; the
-  # authoritative proof is the agent-state wait below. The retried Enter still
-  # matters, because a slash command opens a completion popup on some TUIs that
-  # swallows the first Enter. OpenCode 2 exits from an empty composer on a
-  # single Ctrl-C (verified on 2.0.11, 2.0.21, and 2.0.22); typing /exit also
-  # exits but opens a completion popup, so the raw key plane avoids that popup
-  # interacting with the typed submit verification. A Ctrl-C over leftover
-  # composer text only clears it, so Ctrl-U clears the composer first and one
-  # more Ctrl-C follows if the agent is still alive.
-  case "$cmd" in
-    C-c)
-      fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \
-        || die "the exit key could not be sent to task $ID on $BACKEND"
-      fm_backend_send_key "$BACKEND" "$T" C-c "$LABEL" \
-        || die "the exit key could not be sent to task $ID on $BACKEND"
-      if ! wait_agent_state "$SETTLE_WAIT" dead >/dev/null; then
+  # A picker this exit already answered left nothing to type into.
+  if [ "$exit_via" = delivered ]; then
+    case "$composer_state" in
+      empty) ;;
+      pending)
+        die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, then retry '$VERB' - or use 'stop', which signals the agent process and never types"
+        ;;
+      *)
+        die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB' - or use 'stop', which signals the agent process and never types, for a worker whose screen cannot be read at all"
+        ;;
+    esac
+    # The submit verdict is NOT the postcondition here: a successful exit command
+    # destroys the composer the verdict is read from, so a post-exit read can
+    # legitimately report anything. Only a hard transport failure aborts; the
+    # authoritative proof is the agent-state wait below. The retried Enter still
+    # matters, because a slash command opens a completion popup on some TUIs that
+    # swallows the first Enter. OpenCode 2 exits from an empty composer on a
+    # single Ctrl-C (verified on 2.0.11, 2.0.21, and 2.0.22); typing /exit also
+    # exits but opens a completion popup, so the raw key plane avoids that popup
+    # interacting with the typed submit verification. A Ctrl-C over leftover
+    # composer text only clears it, so Ctrl-U clears the composer first and one
+    # more Ctrl-C follows if the agent is still alive.
+    case "$cmd" in
+      C-c)
+        fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \
+          || die "the exit key could not be sent to task $ID on $BACKEND"
         fm_backend_send_key "$BACKEND" "$T" C-c "$LABEL" \
           || die "the exit key could not be sent to task $ID on $BACKEND"
-      fi
-      ;;
-    *)
-      verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL") \
-        || die "the exit command could not be sent to task $ID on $BACKEND"
-      [ "$verdict" != send-failed ] \
-        || die "the exit command could not be sent to task $ID on $BACKEND"
-      # The submitting Enter can open the picker. The agent is still alive, and
-      # another Enter would confirm the selected row. A dead agent may leave the
-      # same text behind; that is not a prompt still waiting.
-      if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
-        dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-        if [ "$(agent_state)" != dead ]; then
-          refuse_blocking_prompt "$dialog"
+        if ! wait_agent_state "$SETTLE_WAIT" dead >/dev/null; then
+          fm_backend_send_key "$BACKEND" "$T" C-c "$LABEL" \
+            || die "the exit key could not be sent to task $ID on $BACKEND"
         fi
-      fi
-      ;;
-  esac
-  state=$(wait_agent_state "$EXIT_WAIT" dead) || {
+        ;;
+      *)
+        verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL") \
+          || die "the exit command could not be sent to task $ID on $BACKEND"
+        [ "$verdict" != send-failed ] \
+          || die "the exit command could not be sent to task $ID on $BACKEND"
+        # The submitting Enter can open the picker. The agent is still alive, and
+        # another Enter would confirm the selected row. A dead agent may leave the
+        # same text behind; that is not a prompt still waiting.
+        if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+          dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
+          if [ "$(agent_state)" != dead ]; then
+            settle_blocking_prompt "$dialog"
+            exit_via=background-picker
+          fi
+        fi
+        ;;
+    esac
+  fi
+  if ! state=$(wait_agent_state "$EXIT_WAIT" dead); then
     # A submit can return before any read sees the picker: a native busy
     # verdict needs no composer read, and a cleared composer can be read
     # before the picker renders. Read the screen once more here.
     : > "$FM_COMPOSER_DIALOG_SINK" || true
     fm_backend_composer_state "$BACKEND" "$T" "$LABEL" >/dev/null 2>&1 || true
-    if [ -s "$FM_COMPOSER_DIALOG_SINK" ]; then
-      refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+    if [ "$exit_via" != delivered ] || [ ! -s "$FM_COMPOSER_DIALOG_SINK" ]; then
+      die "exit-delivered $ID interrupt=$interrupt_result exit-command=$exit_via agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
     fi
-    die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
-  }
+    settle_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+    exit_via=background-picker
+    state=$(wait_agent_state "$EXIT_WAIT" dead) \
+      || die "exit-delivered $ID interrupt=$interrupt_result exit-command=$exit_via agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
+  fi
   # The incarnation is over: retire its busy wiring so no stale record or
   # orphaned generation survives the agent that produced it.
   retire_busy_incarnation
-  printf 'stopped'
+  if [ "$exit_via" = background-picker ]; then
+    printf 'stopped background-tasks=kept'
+  else
+    printf 'stopped'
+  fi
 }
 
 # --- the non-typing stop ----------------------------------------------------
@@ -1581,7 +1664,7 @@ record_note() {
 }
 
 do_relaunch() {
-  local exit_result state note_line host_gate_rc=0 spawn_rc
+  local exit_result state note_line host_gate_rc=0 spawn_rc kept
   local -a spawn_args
 
   # A relaunch starts a new agent process, so it asks the host resource gate
@@ -1710,7 +1793,9 @@ do_relaunch() {
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0
-  echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT"
+  kept=
+  case "$exit_result" in *' background-tasks=kept'*) kept=' background-tasks=kept' ;; esac
+  echo "relaunched $ID harness=$TARGET_HARNESS from=$PRIOR_RECORDED_HARNESS model=$TARGET_MODEL effort=$TARGET_EFFORT backend=$BACKEND endpoint=$T worktree=$WT$kept"
 }
 
 # --- verbs ------------------------------------------------------------------

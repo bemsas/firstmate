@@ -61,6 +61,48 @@ make_tmux_stub() {  # <dir>
 #!/usr/bin/env bash
 set -u
 D=$FM_FAKE_DIR
+# The Claude background-task exit picker, as Claude Code 2.1.335 draws it.
+# picker-rows lists its options in order, picker-open holds the selected row
+# number while it is on screen, and picker-choice records the option an Enter
+# confirmed. picker-late counts the captures that still show the ordinary pane
+# after it opens. FM_FAKE_PICKER_STUCK keeps Up and Down from moving it.
+picker_screen() {
+  local sel n=0 row
+  sel=$(cat "$D/picker-open")
+  printf '  Background work is running\n  The following will stop when you exit:\n\n'
+  printf '  shell \302\267 Run sleep 600 in the background\n\n'
+  while IFS= read -r row; do
+    n=$((n + 1))
+    if [ "$n" = "$sel" ]; then
+      printf '  \342\235\257 %s. %s\n' "$n" "$row"
+    else
+      printf '    %s. %s\n' "$n" "$row"
+    fi
+  done < "$D/picker-rows"
+  printf '\n  Enter to confirm \302\267 Esc to cancel\n'
+}
+picker_key() {  # <key>
+  local sel rows choice
+  if [ ! -f "$D/picker-open" ]; then
+    if [ "$1" = Enter ] && [ -f "$D/picker-armed" ]; then
+      rm -f "$D/picker-armed"
+      printf '1' > "$D/picker-open"
+    fi
+    return 0
+  fi
+  sel=$(cat "$D/picker-open")
+  rows=$(wc -l < "$D/picker-rows" | tr -d ' ')
+  case "$1" in
+    Down) [ -n "${FM_FAKE_PICKER_STUCK:-}" ] || [ "$sel" -ge "$rows" ] || printf '%s' "$((sel + 1))" > "$D/picker-open" ;;
+    Up) [ -n "${FM_FAKE_PICKER_STUCK:-}" ] || [ "$sel" -le 1 ] || printf '%s' "$((sel - 1))" > "$D/picker-open" ;;
+    Enter)
+      choice=$(sed -n "${sel}p" "$D/picker-rows")
+      printf '%s\n' "$choice" >> "$D/picker-choice"
+      rm -f "$D/picker-open"
+      [ "$choice" = Stay ] || printf 'zsh' > "$D/command"
+      ;;
+  esac
+}
 case "${1:-}" in
   send-keys)
     shift
@@ -80,6 +122,12 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
+          # With a picker modelled, the exit command only arms it: the
+          # submitting Enter opens it and the agent keeps running.
+          if [ -f "$D/picker-rows" ]; then
+            : > "$D/picker-armed"
+            exit 0
+          fi
           printf 'zsh' > "$D/command"
           [ ! -f "$D/on-exit.sh" ] || sh "$D/on-exit.sh"
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
@@ -91,6 +139,7 @@ case "${1:-}" in
       esac
     else
       printf '%s\n' "$payload" >> "$D/keys"
+      [ ! -f "$D/picker-rows" ] || picker_key "$payload"
       case "$payload" in
         'export GOTMPDIR='*)
           if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
@@ -120,6 +169,16 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    if [ -f "$D/picker-open" ]; then
+      late=0
+      [ ! -f "$D/picker-late" ] || late=$(cat "$D/picker-late")
+      if [ "$late" -gt 0 ]; then
+        printf '%s' "$((late - 1))" > "$D/picker-late"
+      else
+        picker_screen
+        exit 0
+      fi
+    fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -674,6 +733,115 @@ test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven() {
   assert_no_grep "/exit" "$dir/fake/literal" \
     "the exit command must not be typed when the composer state is not proven empty"
   pass "fm-control relaunch: an unreadable composer fails safe before the exit command is typed"
+}
+
+# Claude's background-task exit picker. A relaunch answers it with "Move to
+# background and exit", found by its text on screen, and with no other option.
+picker_case() {  # <name> <id> [rows...] -> echoes the case dir
+  local name=$1 id=$2 dir
+  shift 2
+  dir=$(new_case "$name" "$id")
+  add_ship_task "$dir" "$id" claude
+  if [ "$#" -eq 0 ]; then
+    set -- 'Exit and stop tasks' 'Move to background and exit' 'Stay'
+  fi
+  printf '%s\n' "$@" > "$dir/fake/picker-rows"
+  printf '%s\n' "$dir"
+}
+
+# The named keys the old agent received, in order, before the replacement
+# launch started typing its own.
+picker_keys() {  # <case-dir>
+  grep -xE 'Enter|Up|Down|Escape' "$1/fake/keys" | head -"${2:-3}" | paste -sd' ' -
+}
+
+test_relaunch_moves_the_exit_picker_its_exit_command_opened_to_background() {
+  local dir out rc
+  dir=$(picker_case picker-opened rl90)
+  out=$(run_control "$dir" rl90 relaunch --note "background shell still running"); rc=$?
+  expect_code 0 "$rc" "a relaunch should answer the picker its exit command opened"$'\n'"$out"
+  [ "$(cat "$dir/fake/picker-choice")" = 'Move to background and exit' ] \
+    || fail "the picker should be answered with Move to background and exit, got '$(cat "$dir/fake/picker-choice" 2>/dev/null)'"
+  [ "$(picker_keys "$dir")" = 'Enter Down Enter' ] \
+    || fail "the submit Enter, one Down, and one confirming Enter should reach the picker, got '$(picker_keys "$dir")'"
+  assert_contains "$out" "relaunched rl90 harness=claude" "the relaunch should complete"
+  assert_contains "$out" "background-tasks=kept" "the outcome should say the background tasks were kept"
+  [ "$(journal_field "$dir" rl90 phase)" = complete ] || fail "the transaction journal should end complete"
+  assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
+  pass "fm-control relaunch: the background-task exit picker its exit command opened is answered with Move to background and exit"
+}
+
+test_relaunch_answers_an_already_open_exit_picker_without_typing() {
+  local dir out rc
+  dir=$(picker_case picker-open rl91)
+  printf '1' > "$dir/fake/picker-open"
+  out=$(run_control "$dir" rl91 relaunch --note "picker already open"); rc=$?
+  expect_code 0 "$rc" "a relaunch should answer an already-open picker"$'\n'"$out"
+  assert_no_grep "/exit" "$dir/fake/literal" "nothing should be typed into an open picker"
+  [ "$(cat "$dir/fake/picker-choice")" = 'Move to background and exit' ] \
+    || fail "the open picker should be answered with Move to background and exit"
+  [ "$(picker_keys "$dir" 2)" = 'Down Enter' ] \
+    || fail "one Down and one confirming Enter should reach the open picker, got '$(picker_keys "$dir" 2)'"
+  pass "fm-control relaunch: an already-open background-task exit picker is answered without typing the exit command"
+}
+
+# The option is found by its text, not by where it sits: a selection below it
+# moves up to it.
+test_relaunch_moves_the_exit_picker_selection_up_to_the_option() {
+  local dir out rc
+  dir=$(picker_case picker-up rl92)
+  printf '3' > "$dir/fake/picker-open"
+  out=$(run_control "$dir" rl92 relaunch --note "selection below the option"); rc=$?
+  expect_code 0 "$rc" "a relaunch should move the selection up to the option"$'\n'"$out"
+  [ "$(cat "$dir/fake/picker-choice")" = 'Move to background and exit' ] \
+    || fail "the picker should be answered with Move to background and exit"
+  [ "$(picker_keys "$dir" 2)" = 'Up Enter' ] \
+    || fail "one Up and one confirming Enter should reach the picker, got '$(picker_keys "$dir" 2)'"
+  pass "fm-control relaunch: the picker selection moves toward the option by its on-screen number"
+}
+
+# The submit reads the ordinary pane before the picker renders, so only the
+# read after the stop wait times out sees it.
+test_relaunch_answers_an_exit_picker_that_renders_after_the_submit() {
+  local dir out rc
+  dir=$(picker_case picker-late rl93)
+  printf '1' > "$dir/fake/picker-late"
+  out=$(run_control "$dir" rl93 relaunch --note "late picker"); rc=$?
+  expect_code 0 "$rc" "a relaunch should answer a picker that renders late"$'\n'"$out"
+  [ "$(cat "$dir/fake/picker-late")" = 0 ] || fail "the submit should have read the ordinary pane once after Enter"
+  [ "$(cat "$dir/fake/picker-choice")" = 'Move to background and exit' ] \
+    || fail "the late picker should be answered with Move to background and exit"
+  [ "$(picker_keys "$dir")" = 'Enter Down Enter' ] \
+    || fail "the late picker should get one Down and one confirming Enter, got '$(picker_keys "$dir")'"
+  pass "fm-control relaunch: a background-task exit picker that renders after the submit is answered after the stop wait"
+}
+
+test_relaunch_refuses_an_exit_picker_without_the_background_option() {
+  local dir out rc
+  dir=$(picker_case picker-nooption rl94 'Exit and stop tasks' 'Stay')
+  out=$(run_control "$dir" rl94 relaunch --note "no background option"); rc=$?
+  expect_code 1 "$rc" "a picker without the option should refuse"$'\n'"$out"
+  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" "the refusal should name the dialog"
+  [ ! -e "$dir/fake/picker-choice" ] || fail "no option may be confirmed, got '$(cat "$dir/fake/picker-choice")'"
+  [ "$(picker_keys "$dir" 5)" = Enter ] \
+    || fail "only the submitting Enter should be sent, got '$(picker_keys "$dir" 5)'"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the old agent must keep running"
+  assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "no replacement may be launched"
+  pass "fm-control relaunch: a background-task exit picker without Move to background and exit is refused, not answered"
+}
+
+test_relaunch_refuses_when_the_exit_picker_selection_does_not_move() {
+  local dir out rc
+  dir=$(picker_case picker-stuck rl95)
+  out=$(FM_FAKE_PICKER_STUCK=1 FM_CONTROL_SETTLE_WAIT=0.05 \
+    run_control "$dir" rl95 relaunch --note "stuck selection"); rc=$?
+  expect_code 1 "$rc" "a selection that does not move should refuse"$'\n'"$out"
+  assert_contains "$out" "did not show its selection move after Down" "the refusal should name the stuck selection"
+  [ ! -e "$dir/fake/picker-choice" ] || fail "no option may be confirmed, got '$(cat "$dir/fake/picker-choice")'"
+  [ "$(picker_keys "$dir" 5)" = 'Enter Down' ] \
+    || fail "no confirming Enter may follow a stuck selection, got '$(picker_keys "$dir" 5)'"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the old agent must keep running"
+  pass "fm-control relaunch: no Enter is sent while the picker does not show Move to background and exit selected"
 }
 
 test_relaunch_from_linked_home_preserves_recorded_worktree() {
@@ -3537,6 +3705,12 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
+test_relaunch_moves_the_exit_picker_its_exit_command_opened_to_background
+test_relaunch_answers_an_already_open_exit_picker_without_typing
+test_relaunch_moves_the_exit_picker_selection_up_to_the_option
+test_relaunch_answers_an_exit_picker_that_renders_after_the_submit
+test_relaunch_refuses_an_exit_picker_without_the_background_option
+test_relaunch_refuses_when_the_exit_picker_selection_does_not_move
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
 test_relaunch_refusal_of_the_project_primary_checkout_still_leaves_no_replacement
