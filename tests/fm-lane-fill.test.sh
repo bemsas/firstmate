@@ -53,7 +53,8 @@ SH
   cat > "$dir/bin/fm-pane-retire.sh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> '$dir/retire.args'
-cat '$dir/retire.out' 2>/dev/null
+# One-shot: each canned close is reported by exactly one pass.
+if mv '$dir/retire.out' '$dir/retire.out.used' 2>/dev/null; then cat '$dir/retire.out.used'; fi
 SH
   chmod +x "$dir/bin/fm-capacity.sh" "$dir/bin/fm-tasks-axi.sh" "$dir/bin/fm-spawn.sh" "$dir/bin/fm-pane-retire.sh"
   capacity "$dir" true 2
@@ -355,20 +356,25 @@ test_loop_and_ensure() {
   brief "$dir" t1
   ready_rows "$dir" t1,ship,app
   printf 'closed t9 idle-agent\n' > "$dir/retire.out"
-  env "FM_HOME=$dir/home" FM_LANE_FILL_INTERVAL=1 bash "$dir/bin/fm-lane-fill.sh" ensure > "$dir/stdout" 2>&1 </dev/null
+  : > "$dir/relayed"
+  # Whichever ensure call drains the summary, collect every call's output.
+  env "FM_HOME=$dir/home" FM_LANE_FILL_INTERVAL=1 bash "$dir/bin/fm-lane-fill.sh" ensure >> "$dir/relayed" 2>&1 </dev/null
   for i in $(seq 1 50); do
-    [ ! -s "$dir/home/state/.lane-fill.report" ] || break
+    grep -q 'lane-fill: started' "$dir/relayed" && break
     sleep 0.1
+    env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" ensure >> "$dir/relayed" 2>&1 </dev/null
   done
   pid=$(cat "$dir/home/state/.lane-fill.loop" 2>/dev/null)
   assert_present "$dir/home/state/.lane-fill.loop" "loop: ensure did not start the dispatcher"
   assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" "$(spawns_of "$dir")" \
     "loop: the dispatcher did not start the ready task"
+  assert_equals "lane-fill: started 1, failed 0, closed 1 idle pane(s); see state/lane-fill.log" "$(cat "$dir/relayed")" \
+    "loop: the summary was not relayed exactly once"
+  # Later passes have nothing to report (t1 has a record, the close was one-shot).
+  sleep 2
   env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" ensure > "$dir/stdout" 2>&1 </dev/null
-  assert_contains "$(cat "$dir/stdout")" "lane-fill: started 1, failed 0, closed 1 idle pane(s)" "loop: ensure did not relay the summary"
+  assert_equals "" "$(cat "$dir/stdout")" "loop: a drained summary was relayed again"
   assert_equals "$pid" "$(cat "$dir/home/state/.lane-fill.loop")" "loop: ensure started a second dispatcher"
-  env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" ensure > "$dir/stdout" 2>&1 </dev/null
-  assert_equals "" "$(cat "$dir/stdout")" "loop: the summary was relayed twice"
   rm "$dir/home/config/lane-fill"
   for i in $(seq 1 50); do
     kill -0 "$pid" 2>/dev/null || break

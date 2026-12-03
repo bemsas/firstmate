@@ -325,10 +325,20 @@ report() {  # <mode> <started> <failed> <gaveup> <closes> <deferred>
     "$2" "$3" "$5" "$note" >> "$REPORT"
 }
 
+# print_report: drain the summaries under LOCK, so a pass cannot append
+# between the read and the removal; a busy lock leaves them for the next call.
 print_report() {
+  local tmp
   [ -s "$REPORT" ] || return 0
-  cat "$REPORT"
-  rm -f -- "$REPORT"
+  fm_lock_try_acquire "$LOCK" || return 0
+  tmp=$(mktemp "$STATE/.lane-fill.report-out.XXXXXX") || { fm_lock_release "$LOCK"; return 0; }
+  if [ -s "$REPORT" ] && mv -f -- "$REPORT" "$tmp"; then
+    fm_lock_release "$LOCK"
+    cat "$tmp"
+  else
+    fm_lock_release "$LOCK"
+  fi
+  rm -f -- "$tmp"
 }
 
 # --- one pass ---------------------------------------------------------------

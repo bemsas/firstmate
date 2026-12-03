@@ -59,6 +59,11 @@ case "$1 $2" in
     [ ! -f "$c/files.fail" ] || exit 1
     cat "$c/files.json"
     ;;
+  api\ repos/*/compare/*)
+    [ ! -f "$c/files.fail" ] || exit 1
+    printf '%s\n' "$2" >> "$c/compare.log"
+    jq -c 'add | [.]' "$c/files.json"
+    ;;
   "api graphql")
     [ ! -f "$c/threads.fail" ] || exit 1
     cat "$c/threads.json"
@@ -1002,6 +1007,8 @@ test_sensitive_changes_refuse() {
   append_status "$dir" "$(validated_line)"
   scan "$dir"
   assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "a path word that only contains auth was refused"
+  assert_equals "repos/example/repo/compare/dev...$HEAD_A" "$(sort -u "$dir/compare.log")" \
+    "the changed files were not read for the exact validated commit"
   pass "money, billing, secrets, security, workflow, and release changes never merge; an incomplete file list retries"
 }
 
@@ -1133,14 +1140,30 @@ test_staged_default() {
   assert_equals 1 "$(grep -c 'staged: live from now' "$dir/home/state/merge-on-validated.log")" \
     "staged: the switch to live was not logged exactly once"
 
-  dir=$(live_case staged-unreadable-start 0)
-  printf '%s\n' staged > "$dir/home/config/merge-on-validated"
-  printf 'garbage\n' > "$dir/home/state/.merge-on-validated.staged-since"
-  SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
-  prime "$dir"
-  append_status "$dir" "$(validated_line)"
-  scan "$dir"
-  assert_absent "$dir/merge.args" "staged: an unreadable start record went live"
+  local start
+  for start in garbage 08; do
+    dir=$(live_case "staged-bad-start-$start" 0)
+    printf '%s\n' staged > "$dir/home/config/merge-on-validated"
+    printf '%s\n' "$start" > "$dir/home/state/.merge-on-validated.staged-since"
+    SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
+    prime "$dir"
+    append_status "$dir" "$(validated_line)"
+    scan "$dir"
+    assert_absent "$dir/merge.args" "staged: a start record of '$start' went live"
+    assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "staged: a start record of '$start' was not a dry run"
+  done
+
+  if [ "$(id -u)" -ne 0 ]; then
+    dir=$(live_case staged-unreadable-config 0)
+    printf '%s\n' dry-run > "$dir/home/config/merge-on-validated"
+    chmod 000 "$dir/home/config/merge-on-validated"
+    printf '%s\n' "$(( $(date +%s) - 90000 ))" > "$dir/home/state/.merge-on-validated.staged-since"
+    SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
+    scan "$dir"
+    chmod 600 "$dir/home/config/merge-on-validated"
+    expect_code 2 "$SCAN_RC" "staged: an unreadable config was not refused"
+    assert_absent "$dir/merge.args" "staged: an unreadable config merged"
+  fi
   SCAN_BIN=
   pass "staged, the default, is a dry run for its first day and live after it"
 }

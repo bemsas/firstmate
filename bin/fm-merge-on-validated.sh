@@ -50,9 +50,10 @@
 #     base tip, or absent from both;
 #   - the change is not money, billing, secrets, security, or a release: no PR
 #     label matches SENSITIVE_LABEL_RE, the head branch does not start with
-#     release or hotfix, and the complete forge file list (rename sources too)
-#     has no path matching SENSITIVE_PATH_RE. An unreadable or incomplete list
-#     is retried, never treated as clean.
+#     release or hotfix, and the complete file list of the validated commit
+#     itself (base...<sha>, rename sources too) has no path matching
+#     SENSITIVE_PATH_RE. An unreadable or incomplete list is retried, never
+#     treated as clean.
 # The base rule is what keeps production out: only `dev` is ever merged, so a
 # main or master base - CommercialEye's main included - and any production
 # deploy or release branch are refused before anything else is read.
@@ -189,7 +190,7 @@ config_mode() {
     [ -n "$line" ] || continue
     [ -z "$setting" ] || return 2
     setting=$line
-  done < "$CONFIG"
+  done < "$CONFIG" || return 2
   case "$setting" in
     ''|staged) printf 'staged\n' ;;
     dry-run) printf 'dry-run\n' ;;
@@ -208,7 +209,7 @@ staged_mode() {
     log_line "staged: dry-run until $(date -u -d "@$((now + STAGED_SECS))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '24 hours from now'), then live"
   fi
   since=$(head -n 1 "$STAGED_SINCE" 2>/dev/null)
-  case "$since" in ''|*[!0-9]*) printf 'dry-run\n'; return 0 ;; esac
+  case "$since" in ''|*[!0-9]*|0*) printf 'dry-run\n'; return 0 ;; esac
   if [ $((now - since)) -lt "$STAGED_SECS" ]; then
     printf 'dry-run\n'
     return 0
@@ -360,14 +361,19 @@ vision_blob() {  # <ref> -> blob sha, or "absent"; returns 1 when unreadable
   return 1
 }
 
-# load_files: read the complete forge file list once into EV_FILES (an array of
-# pages, as --paginate --slurp prints it). Returns 1 when it cannot be read or
-# does not hold exactly the PR's changedFiles entries.
+# load_files: read the complete file list of the exact validated commit once
+# into EV_FILES (one page: [[files]]). It compares the base branch with EV_SHA
+# itself, never the PR's mutable head, so a head that moves and returns cannot
+# leave another commit's files screened. Returns 1 when it cannot be read or
+# does not hold exactly the changedFiles entries of the snapshot whose head was
+# EV_SHA (the compare API lists at most 300, so a larger PR never passes).
 load_files() {
-  local count files
+  local count base files
   [ -z "$EV_FILES" ] || return 0
   count=$(jqf '.changedFiles // 0')
-  files=$(gh_run api "repos/$FM_PR_OWNER/$FM_PR_REPO/pulls/$FM_PR_NUMBER/files?per_page=100" --paginate --slurp) || return 1
+  base=$(jqf '.baseRefName // ""')
+  [ -n "$base" ] || return 1
+  files=$(gh_run api "repos/$FM_PR_OWNER/$FM_PR_REPO/compare/$base...$EV_SHA" --jq '[.files]') || return 1
   printf '%s' "$files" | jq -e --argjson count "$count" 'add | length == $count and length > 0' >/dev/null 2>&1 || return 1
   EV_FILES=$files
 }
@@ -813,7 +819,10 @@ action_scan() {
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   fm_lock_try_acquire "$LOCK" || return 0
   trap 'fm_lock_release "$LOCK"' EXIT
-  [ "$MODE" != staged ] || MODE=$(staged_mode)
+  if [ "$MODE" = staged ]; then
+    MODE=$(staged_mode) || MODE=dry-run
+    [ "$MODE" = live ] || MODE=dry-run
+  fi
 
   budget=${FM_MERGE_ON_VALIDATED_BUDGET_SECS:-45}
   check_timeout=${FM_CHECK_TIMEOUT:-50}
