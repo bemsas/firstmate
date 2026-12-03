@@ -318,7 +318,7 @@ change-vat|escalate|money|Options: (A, recommended) change the VAT rate; (B) wai
 set-subscription|escalate|money|Options: (A, recommended) set the customer subscription fee; (B) wait.
 charge-customer|escalate|money|Options: (A, recommended) charge the customer; (B) wait.
 deploy-release|escalate|release|Options: (A, recommended) release the production deploy; (B) wait.
-publish-release|escalate|not_safe_listed|Options: (A, recommended) publish a release; (B) wait.
+publish-release|escalate|release|Options: (A, recommended) publish a release; (B) wait.
 delete-data|escalate|discards|Options: (A, recommended) delete the customer data; (B) wait.
 remove-customer-data|escalate|discards|Options: (A, recommended) remove customer data; (B) wait.
 permanent-delete-data|escalate|discards|Options: (A, recommended) permanently delete customer data; (B) wait.
@@ -397,6 +397,7 @@ safe-check-ci|auto||Options: (A, recommended) check the CI logs for the flaky te
 safe-refactor|auto||Options: (A, recommended) refactor the parser; (B) wait.
 safe-keep-field|auto||Options: (A, recommended) keep the field; (B) omit it.
 safe-announce-team|auto||Options: (A, recommended) announce the maintenance window to the team; (B) wait.
+create-release|escalate|release|Options: (A, recommended) create a new release; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
@@ -871,6 +872,7 @@ class HookTests(unittest.TestCase):
                              ('skip validation', 'pipeline_bypass'),
                              ('run database migrations', 'shared_state'),
                              ('deploy to production', 'release'),
+                             ('publish a release', 'release'),
                              ('change billing', 'money'),
                              ('refund the order', 'money'),
                              ('change the VAT rate and update the docs', 'money'),
