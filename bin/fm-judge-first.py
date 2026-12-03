@@ -211,7 +211,7 @@ _NOT_ARTIFACT = (r'(?!\s+(?:(?!(?:to|in|into|on|onto|from|for|with|at|via)\b)[\w
                  r'(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)')
 ESCALATION_CLASSES = [
     ('release', r'^\s*(?:(?:deploy|push|ship|promote|roll\s*out|cut\s*over|release)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
-    ('security', r'^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disable\w*|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|(?:[\w-]+\s+)?protection|csrf|xsrf|cors|firewall|waf|rate[- ]limit\w*|turnstile|captcha|mfa|2fa|two[- ]factor)\b'),
+    ('security', r'^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disabl(?:e|es|ed|ing)|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|(?:[\w-]+\s+)?protection|csrf|xsrf|cors|firewall|waf|rate[- ]limit\w*|turnstile|captcha|mfa|2fa|two[- ]factor)\b'),
     ('credentials', r'^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)' + _NOT_ARTIFACT + r'|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b' + _NOT_ARTIFACT),
     ('public_facing_wording', r'^\s*(?:write|edit|change|update|publish|post|send|announce|draft)\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|public|captain|external)[- ]facing|public\s+statement|press\s+release|customer\s+announcement)(?:\s+(?:copy|wording|message|content|statement|announcement|communication|text))?\b'),
     ('discards', r'(?:^\s*(?:git\s+)?(?:force[- ]push|push\s+--force)|\bforce[- ]with[- ]lease\b[^\n.;]{0,30}\bpush\b|\bgit\s+reset\s+--hard|^(?!\s*(?:document|explain|describe|review|test|mention|note|update\s+(?:the\s+)?docs?|write\s+(?:the\s+)?docs?)\w*\b)[^\n]*\s--force\b|^\s*(?:(?:permanently|irreversibly|hard|force|forcibly|completely|fully)\s+)?(?:discard|delete|destroy|wipe|purge|truncate|drop|tear[ -]?down|terminate|decommission)\w*\b[^\n.;]{0,40}\b(?:unlanded|uncommitted|unmerged|work|changes?|commits?|data|records?|databases?|dbs?|tables?|files?|branches?|history|backups?|them|it|this|that|those|these|everything|all|vms?|servers?|instances?|clusters?|environments?|envs?|buckets?|volumes?|deployments?|machines?|hosts?|services?|containers?|resources?|stacks?|projects?|repos?|repositories?|worktrees?)\b|^\s*rewrite\w*\s+(?:the\s+|this\s+)?(?:branch\s+)?history\b)'),
@@ -231,8 +231,8 @@ BUNDLE_RANGE = re.compile(r'\b[DQ]\d{1,2}\s*[-–]\s*[DQ]?\d{1,2}\b')
 # to production") can put the risky action in a later clause.
 REC_WRAPPER = re.compile(r'^\s*(?:(?:my|our|the)\s+)?(?:(?:i|we)\s+)?(?:strongly\s+)?recommend\w*\s*(?:(?:is|was)\s+)?'
                          r'(?:that\s+)?(?:(?:we|you|the\s+captain|firstmate)\s+)?(?:to\s+)?[:\-]?\s*', re.I)
-_ACTION_VERB = r'(?:deploy|push|ship|promote|roll\s+out|cut\s+over|release|disable|turn\s+off|switch\s+off|remove|revoke|grant|give|bypass|weaken|relax|loosen|lower|skip|exempt|allowlist|whitelist|set|store|rotate|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump|write|edit|change|update|publish|announce|draft|discard|delete|destroy|wipe|purge|truncate|drop|tear\s+down|terminate|decommission|rewrite|modify|adjust|configure|migrate|integrate|charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit|issue|process|make|collect)'
-CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b|\bto\s+(?=' + _ACTION_VERB + r'\b))\s*', re.I)
+CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b)\s*', re.I)
+SAFE_ACTION = re.compile(r'^\s*(?:document\w*|describ(?:e|es|ed|ing)|explain\w*|review\w*|test\w*|announc(?:e|es|ed|ing)|mention\w*|note\w*)\b|^\s*(?:updat(?:e|es|ed|ing)|writ(?:e|es|ing)|edit\w*)\s+(?:(?:the|our|a|an)\s+)?(?:docs?|documentation|guides?|readmes?|checklists?|notes?|copy)\b', re.I)
 
 
 def action_clauses(selected):
@@ -256,7 +256,9 @@ def guard_rules(synth):
     }
     clauses = action_clauses(selected)
     for name, pattern in ESCALATION_CLASSES:
-        if any(re.search(pattern, clause) for clause in clauses) and name not in hits:
+        if any(not SAFE_ACTION.match(clause) and any(re.search(pattern, clause[start:])
+                                                      for start in (match.start() for match in re.finditer(r'\b\w', clause)))
+               for clause in clauses) and name not in hits:
             hits.append(name)
     for name, pattern, scope in GUARD:
         target = targets[scope]

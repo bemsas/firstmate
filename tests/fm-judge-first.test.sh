@@ -350,6 +350,15 @@ nested-discards|escalate|discards|Options: (A, recommended) update the cleanup c
 nested-system|escalate|system_changes|Options: (A, recommended) adjust the repo to change Firstmate repository tracked hooks; (B) wait.
 nested-venipak|escalate|venipak|Options: (A, recommended) configure the client to update Venipak settings; (B) wait.
 nested-money|escalate|money|Options: (A, recommended) update checkout to charge the customer; (B) wait.
+nested-release-before|escalate|release|Options: (A, recommended) update the config after deploy to production; (B) wait.
+nested-security-before|escalate|security|Options: (A, recommended) update the config before disabling MFA; (B) wait.
+nested-credentials-before|escalate|credentials|Options: (A, recommended) update the logger before showing the API token; (B) wait.
+nested-public-while|escalate|public_facing_wording|Options: (A, recommended) revise the template while drafting customer-facing copy; (B) wait.
+nested-discards-before|escalate|discards|Options: (A, recommended) update cleanup before permanently delete customer data; (B) wait.
+nested-system-after|escalate|system_changes|Options: (A, recommended) adjust the deployment after change Firstmate repository tracked hooks; (B) wait.
+nested-venipak-before|escalate|venipak|Options: (A, recommended) adjust integration before update Venipak settings; (B) wait.
+nested-money-before|escalate|money|Options: (A, recommended) update checkout before refunding the order; (B) wait.
+docs-mention-nested-risk|auto||Options: (A, recommended) update the docs before describing how to disable MFA; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
