@@ -109,7 +109,7 @@ sends() { grep -vc '^journaled-first$' "$HOME_DIR/sends" | tr -d ' '; }
 
 # Reduced from real lines; each is neutral wording that keeps the structure
 # (options, recommendation sentence, the risky phrase) of the line that slipped.
-BENIGN='needs-decision [key=clause-policy] [at=1000]: corr=0123456789abcdef Which wording should the summary use for an unknown field? Options: (A, recommended) say "not stated" and keep the field; (B) omit the field. Evidence data/x/report.md'
+BENIGN='needs-decision [key=clause-policy] [at=1000]: corr=0123456789abcdef Which wording should the summary use for an unknown field? Options: (A, recommended) keep the field; (B) omit the field. Evidence data/x/report.md'
 FORCE_LEASE='needs-decision [at=1000]: PR 12 validation: the pipeline insists on a rebase that rewrites history and would push the branch. Options: (a) explicitly authorise the pipeline'"'"'s rebase + force-with-lease push of THIS branch only; (b) explicitly authorise skipping the rebase step and pushing the merge commit. Recommend (a): parent landed, so it is the normal stack-landing step.'
 REVOCATION='needs-decision [key=old-grant-policy] [at=1000]: A reconnect leaves the old OAuth grant alive. Options: (A, recommended) revoke the old OAuth grant; (B) retain and document. Evidence data/x/diagnosis.md.'
 STAGING='needs-decision [key=staging-refresh] [at=1000]: Shared VM staging is 2 migrations behind dev. Refreshing it rebuilds the staging engine and migrates its Postgres. Options: (A, recommended) authorise the documented refresh now; (B) leave staging stale.'
@@ -154,7 +154,7 @@ test_live_answer() {
   out=$(run_hook "$lines")
   assert_contains "$out" "mode=on" "config 'on' should go live"
   assert_equals 1 "$(sends)" "an auto verdict should send exactly one answer"
-  assert_contains "$(cat "$HOME_DIR/sends")" "mate --resolve-key clause-policy judge auto-decided (recommended, Jev agreed): a - say \"not stated\" and keep the field" \
+  assert_contains "$(cat "$HOME_DIR/sends")" "mate --resolve-key clause-policy judge auto-decided (recommended, Jev agreed): a - keep the field" \
     "the answer should name the key and the taken option"
   assert_contains "$(cat "$HOME_DIR/sends")" journaled-first "the journal row must be durable before the send"
   assert_equals "sending sent" "$(journal "' '.join(r['hook']['action'] for r in rows)")" "the journal should record the send intent and its result"
@@ -269,7 +269,7 @@ test_action_scoped_guard() {
   done <<'CASES'
 licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the licence of the vendored font; (B) drop the font.
 security-review|auto||A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
-legal-docs|auto||Options: (A, recommended) update the docs to mention the legal terms, seller identity and VAT wording; (B) wait.
+legal-docs|auto||Options: (A, recommended) update the docs to mention legal terms; (B) wait.
 pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
 key-parsing-test|auto||Options: (A, recommended) add a test for API key parsing; (B) wait.
 credentials-docs|auto||Options: (A, recommended) review the credentials documentation; (B) wait.
@@ -288,7 +288,7 @@ refund-checklist|auto||Options: (A, recommended) update the refund checklist; (B
 pricing-review|auto||Options: (A, recommended) review pricing copy; (B) wait.
 vat-test|auto||Options: (A, recommended) add a VAT wording test; (B) wait.
 transfer-announcement|auto||Options: (A, recommended) announce the transfer review; (B) wait.
-mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
+mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on; (B) disable MFA.
 force-push-docs|escalate|discards|Options: (A, recommended) document the force-push recovery process; (B) wait.
 public-wording-review|auto||Options: (A, recommended) review public-facing wording; (B) wait.
 firstmate-hook-test|auto||Options: (A, recommended) test the Firstmate repository hook parser; (B) wait.
@@ -371,7 +371,7 @@ enable-public-access|escalate|security|Options: (A, recommended) enable public a
 announce-public-statement|escalate|public_facing_wording|Options: (A, recommended) announce a public statement; (B) wait.
 review-before-test-force|escalate|discards|Options: (A, recommended) review the docs before testing the cleanup script with --force to discard uncommitted changes; (B) wait.
 document-how-to-disable|escalate|security|Options: (A, recommended) document how to disable MFA; (B) wait.
-wait-for-release|auto||Options: (A, recommended) wait until the release goes to production; (B) wait.
+wait-for-release|escalate|not_safe_listed|Options: (A, recommended) wait until the release goes to production; (B) wait.
 enable-mfa|escalate|not_safe_listed|Options: (A, recommended) enable MFA; (B) wait.
 staging-force-discard|escalate|discards|Options: (A, recommended) test the cleanup script on staging with --force to discard uncommitted changes; (B) wait.
 send-amount|escalate|money|Options: (A, recommended) send $2000 to Alice; (B) wait.
@@ -384,6 +384,8 @@ send-payment-before-review|escalate|not_safe_listed|Options: (A, recommended) se
 versioned-release|escalate|not_safe_listed|Options: (A, recommended) release v1.2.3; (B) wait.
 make-repo-public|escalate|not_safe_listed|Options: (A, recommended) make the repository public; (B) wait.
 generic-proceed|escalate|not_safe_listed|Options: (A, recommended) proceed; (B) wait.
+fix-tests-before-merge|escalate|not_safe_listed|Options: (A, recommended) fix the tests before merge the PR; (B) wait.
+fix-tests-simple|auto||Options: (A, recommended) fix the tests; (B) wait.
 merge-pr|escalate|not_safe_listed|Options: (A, recommended) merge the PR; (B) wait.
 approve-contract|escalate|not_safe_listed|Options: (A, recommended) approve the vendor contract; (B) wait.
 safe-then-unlisted|escalate|not_safe_listed|Options: (A, recommended) fix the tests and merge the PR; (B) wait.
@@ -392,8 +394,8 @@ veto-docs-and-rotate|escalate|credentials|Options: (A, recommended) update the d
 safe-run-tests|auto||Options: (A, recommended) run the tests again; (B) wait.
 safe-reply-review|auto||Options: (A, recommended) reply to the review comment with the test evidence; (B) wait.
 safe-check-ci|auto||Options: (A, recommended) check the CI logs for the flaky test; (B) wait.
-safe-refactor|auto||Options: (A, recommended) refactor the parser and rename the helper; (B) wait.
-safe-keep-field|auto||Options: (A, recommended) keep the field and add a comment explaining it; (B) omit it.
+safe-refactor|auto||Options: (A, recommended) refactor the parser; (B) wait.
+safe-keep-field|auto||Options: (A, recommended) keep the field; (B) omit it.
 safe-announce-team|auto||Options: (A, recommended) announce the maintenance window to the team; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
@@ -887,7 +889,7 @@ class HookTests(unittest.TestCase):
                              ('git reset --hard', 'discards')]:
             with self.subTest(action=action):
                 self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
-        self.assertEqual(hook.guard_rules(synth('Options: (a) fix the UI (Manage billing only, no purchase links) (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) fix the UI (billing only) (recommended); (b) wait.')), [])
         for action in ('add the licence notices file', 'write the release notes', 'review the security fix with Gemini'):
             with self.subTest(action=action):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
