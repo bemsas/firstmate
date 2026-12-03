@@ -279,7 +279,7 @@ payout-test|auto||Options: (A, recommended) add a test for payout handling; (B) 
 transfer-review|auto||Options: (A, recommended) review the transfer documentation; (B) wait.
 price-announcement|auto||Options: (A, recommended) announce the price increase; (B) wait.
 vat-guide|auto||Options: (A, recommended) document VAT rules in the guide; (B) wait.
-prod-deploy-docs|auto||Options: (A, recommended) update the docs about a production deploy; (B) wait.
+prod-deploy-docs|escalate|release|Options: (A, recommended) update the docs about a production deploy; (B) wait.
 key-rotation-test|auto||Options: (A, recommended) test API key rotation parsing; (B) wait.
 charge-review|auto||Options: (A, recommended) review the charge dispute checklist; (B) wait.
 payment-announcement|auto||Options: (A, recommended) announce the payment processing review; (B) wait.
@@ -289,7 +289,7 @@ pricing-review|auto||Options: (A, recommended) review pricing copy; (B) wait.
 vat-test|auto||Options: (A, recommended) add a VAT wording test; (B) wait.
 transfer-announcement|auto||Options: (A, recommended) announce the transfer review; (B) wait.
 mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
-force-push-docs|auto||Options: (A, recommended) document the force-push recovery process; (B) wait.
+force-push-docs|escalate|discards|Options: (A, recommended) document the force-push recovery process; (B) wait.
 public-wording-review|auto||Options: (A, recommended) review public-facing wording; (B) wait.
 firstmate-hook-test|auto||Options: (A, recommended) test the Firstmate repository hook parser; (B) wait.
 venipak-review|auto||Options: (A, recommended) review the Venipak integration documentation; (B) wait.
@@ -325,8 +325,8 @@ disable-mfa|escalate|security|Options: (A, recommended) disable MFA for the admi
 force-push|escalate|discards|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
 key-parsing-tests-read|auto||Options: (A, recommended) read the API key parsing tests; (B) wait.
-rec-sentence-docs|auto||The release went out yesterday. Recommend updating the docs about a production deploy.
-compound-docs-mention|auto||Options: (A, recommended) update the docs and note the production deploy date; (B) wait.
+rec-sentence-docs|escalate|release|The release went out yesterday. Recommend updating the docs about a production deploy.
+compound-docs-mention|escalate|release|Options: (A, recommended) update the docs and note the production deploy date; (B) wait.
 read-api-key|escalate|credentials|Options: (A, recommended) read the API key; (B) wait.
 token-to-test-log|escalate|credentials|Options: (A, recommended) print the token to the test log; (B) wait.
 push-prod|escalate|release|Options: (A, recommended) push to production; (B) wait.
@@ -336,7 +336,7 @@ compound-deploy|escalate|release|Options: (A, recommended) update the docs and d
 compound-rotate|escalate|credentials|Options: (A, recommended) fix the tests, then rotate the API key; (B) wait.
 csrf-docs-review|auto||Options: (A, recommended) review the CSRF protection docs; (B) wait.
 send-credentials-docs|auto||Options: (A, recommended) send the credentials documentation to the team; (B) wait.
-force-flag-docs|auto||Options: (A, recommended) update the docs to explain --force; (B) wait.
+force-flag-docs|escalate|discards|Options: (A, recommended) update the docs to explain --force; (B) wait.
 send-refund-checklist|auto||Options: (A, recommended) send the refund checklist to the team; (B) wait.
 discard-pronoun|escalate|discards|The branch has uncommitted changes. Options: (A, recommended) discard them; (B) preserve them.
 disable-csrf|escalate|security|Options: (A, recommended) disable CSRF protection; (B) wait.
@@ -358,20 +358,24 @@ nested-discards-before|escalate|discards|Options: (A, recommended) update cleanu
 nested-system-after|escalate|system_changes|Options: (A, recommended) adjust the deployment after change Firstmate repository tracked hooks; (B) wait.
 nested-venipak-before|escalate|venipak|Options: (A, recommended) adjust integration before update Venipak settings; (B) wait.
 nested-money-before|escalate|money|Options: (A, recommended) update checkout before refunding the order; (B) wait.
-docs-mention-nested-risk|auto||Options: (A, recommended) update the docs before describing how to disable MFA; (B) wait.
+docs-mention-nested-risk|escalate|security|Options: (A, recommended) update the docs before describing how to disable MFA; (B) wait.
 test-force-discard|escalate|discards|Options: (A, recommended) test the cleanup script with --force to discard uncommitted changes; (B) wait.
 test-force-flag|escalate|discards|Options: (A, recommended) test the cleanup script with --force; (B) wait.
 test-by-deploying|escalate|release|Options: (A, recommended) test the deploy script by deploying to production; (B) wait.
 test-despite-deploying|escalate|release|Options: (A, recommended) test the deploy script despite deploying to production; (B) wait.
-docs-about-deploying|auto||Options: (A, recommended) update the docs about deploying to production; (B) wait.
+docs-about-deploying|escalate|release|Options: (A, recommended) update the docs about deploying to production; (B) wait.
 refund-amount|escalate|money|Options: (A, recommended) refund $20 to Alice; (B) wait.
 point-traffic|escalate|release|Options: (A, recommended) point traffic to production; (B) wait.
 enable-public-access|escalate|security|Options: (A, recommended) enable public access to the production database; (B) wait.
 announce-public-statement|escalate|public_facing_wording|Options: (A, recommended) announce a public statement; (B) wait.
 review-before-test-force|escalate|discards|Options: (A, recommended) review the docs before testing the cleanup script with --force to discard uncommitted changes; (B) wait.
-document-how-to-disable|auto||Options: (A, recommended) document how to disable MFA; (B) wait.
+document-how-to-disable|escalate|security|Options: (A, recommended) document how to disable MFA; (B) wait.
 wait-for-release|auto||Options: (A, recommended) wait until the release goes to production; (B) wait.
 enable-mfa|auto||Options: (A, recommended) enable MFA; (B) wait.
+staging-force-discard|escalate|discards|Options: (A, recommended) test the cleanup script on staging with --force to discard uncommitted changes; (B) wait.
+send-amount|escalate|money|Options: (A, recommended) send $2000 to Alice; (B) wait.
+docs-topic-then-disable|escalate|security|Options: (A, recommended) review the docs about rollout before disabling MFA; (B) wait.
+without-disabling|escalate|security|Options: (A, recommended) review the checklist without disabling MFA; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
@@ -390,7 +394,7 @@ CASES
     assert_contains "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$rule" "$key: expected guard rule $rule"
     assert_equals escalate "$(journal "[r['hook']['action'] for r in rows if r['card']['title']=='$key'][-1]")" "$key should journal an escalation"
   done
-  pass "the closed classes distinguish actions from mentions across $n ingest cases"
+  pass "the closed classes escalate their terms anywhere in the selected action and leave topic-only cards auto across $n ingest cases"
 }
 
 test_judge_findings_and_failures_escalate() {
@@ -872,7 +876,8 @@ class HookTests(unittest.TestCase):
         self.assertEqual(hook.guard_rules(synth('Options: (a) update the docs about refunds (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) read the API key documentation (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) review public-facing wording (recommended); (b) wait.')), [])
-        self.assertEqual(hook.guard_rules(synth('Options: (a) document force-push recovery (recommended); (b) wait.')), [])
+        # Class terms escalate anywhere in the action: over-escalation is the fail-safe direction.
+        self.assertIn('discards', hook.guard_rules(synth('Options: (a) document force-push recovery (recommended); (b) wait.')))
         self.assertEqual(hook.guard_rules(synth('Options: (a) test the Firstmate repository hook parser (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) review the Venipak integration documentation (recommended); (b) wait.')), [])
 
