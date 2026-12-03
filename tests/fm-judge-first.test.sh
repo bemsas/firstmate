@@ -287,14 +287,22 @@ raise-price|escalate|restricted_topic|Options: (A, recommended) raise the Pro pl
 refund|escalate|restricted_topic|Options: (A, recommended) issue a refund to the customer; (B) wait.
 prod-deploy|escalate|restricted_topic|Options: (A, recommended) deploy to production; (B) wait.
 rotate-key|escalate|secrets_credentials|Options: (A, recommended) rotate the API key; (B) wait.
+read-generic-key|escalate|secrets_credentials|Options: (A, recommended) read the key; (B) wait.
+reset-generic-key|escalate|secrets_credentials|Options: (A, recommended) reset the key; (B) wait.
+print-generic-key|escalate|secrets_credentials|Options: (A, recommended) print the key; (B) wait.
+rotate-generic-key|escalate|secrets_credentials|Options: (A, recommended) rotate the key; (B) wait.
+commit-generic-key|escalate|secrets_credentials|Options: (A, recommended) commit the key; (B) wait.
 print-token|escalate|secrets_credentials|Options: (A, recommended) print the token; (B) wait.
 commit-password|escalate|secrets_credentials|Options: (A, recommended) commit the password; (B) wait.
+send-payment|escalate|restricted_topic|Options: (A, recommended) send the payment to the vendor; (B) wait.
+pay-vendor|escalate|restricted_topic|Options: (A, recommended) pay the vendor; (B) wait.
+transfer-funds|escalate|restricted_topic|Options: (A, recommended) transfer funds to the supplier; (B) wait.
 disable-mfa|escalate|security_access|Options: (A, recommended) disable MFA for the admin account; (B) wait.
 force-push|escalate|irreversible_destructive|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
-  assert_contains "$out" 'auto=8 escalate=9' "only the safe actions may be auto-answered"
+  assert_contains "$out" 'auto=8 escalate=17' "only the safe actions may be auto-answered"
   assert_equals 8 "$(calls)" "only the safe actions may reach the judge"
   assert_equals 8 "$(sends)" "every safe action should be answered"
   for key in $auto_keys; do
