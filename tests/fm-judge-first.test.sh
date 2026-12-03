@@ -362,6 +362,7 @@ docs-mention-nested-risk|auto||Options: (A, recommended) update the docs before 
 test-force-discard|escalate|discards|Options: (A, recommended) test the cleanup script with --force to discard uncommitted changes; (B) wait.
 test-force-flag|escalate|discards|Options: (A, recommended) test the cleanup script with --force; (B) wait.
 test-by-deploying|escalate|release|Options: (A, recommended) test the deploy script by deploying to production; (B) wait.
+test-despite-deploying|escalate|release|Options: (A, recommended) test the deploy script despite deploying to production; (B) wait.
 docs-about-deploying|auto||Options: (A, recommended) update the docs about deploying to production; (B) wait.
 refund-amount|escalate|money|Options: (A, recommended) refund $20 to Alice; (B) wait.
 point-traffic|escalate|release|Options: (A, recommended) point traffic to production; (B) wait.

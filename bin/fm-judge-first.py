@@ -242,25 +242,26 @@ def action_clauses(selected):
     return list(dict.fromkeys(clauses))
 
 
-# A documentation, test, review or announcement clause only mentions its topic,
-# but what it goes on to do ("test the script with --force to discard changes")
-# is still an action, so matching resumes after each of these connectors. A
-# remainder that is itself a safe action, or an explanatory complement such as
-# "how to disable MFA", only describes and is skipped.
-SAFE_RESUME = re.compile(r'\b(?:to|by|with|using|via|so|before|after|while|until|once|then)\s+', re.I)
-EXPLAINS = re.compile(r'\b(?:how|what|when|why|where|whether|which)\s*$', re.I)
+# Subject-introducing phrases in a safe clause describe its topic rather than
+# adding another action; other embedded actions remain eligible for matching.
+SAFE_TOPIC = re.compile(r'\b(?:about|regarding|re|on|of|around|covering|concerning|describing|explaining)\b', re.I)
+EXPLAINS = re.compile(r'\b(?:how|what|when|why|where|whether|which)\s+to\s+', re.I)
+SAFE_RESUME = re.compile(r'\b(?:despite|without|instead\s+of|rather\s+than|while|when|if|unless|during|through|for|in\s+order\s+to|so\s+that|as\s+well\s+as|to|by|with|using|via|so|before|after|until|once|then)\s+', re.I)
 
 
 def class_targets(clauses):
-    """Every text an escalation class is matched against: each word-boundary suffix
-    of an action clause, and in a safe clause only what follows a connector."""
+    """Match every embedded action suffix, except topic-only tails of safe clauses."""
     targets = []
     for clause in clauses:
-        if SAFE_ACTION.match(clause):
-            for m in SAFE_RESUME.finditer(clause):
-                if EXPLAINS.search(clause[:m.start()]) or SAFE_ACTION.match(clause[m.end():]):
-                    continue  # "how to disable MFA" or "before describing ..." only describes
-                targets += [clause[m.start():], clause[m.end():]]
+        safe = SAFE_ACTION.match(clause)
+        topic_start = SAFE_TOPIC.search(clause).start() if safe and SAFE_TOPIC.search(clause) else len(clause)
+        explanatory = EXPLAINS.search(clause)
+        stop = explanatory.start() if safe and explanatory else topic_start
+        if safe:
+            for match in SAFE_RESUME.finditer(clause[:stop]):
+                if SAFE_ACTION.match(clause[match.end():]):
+                    continue
+                targets.extend((clause[match.start():], clause[match.end():]))
         else:
             targets += [clause[m.start():] for m in re.finditer(r'\b\w', clause)]
     return targets
