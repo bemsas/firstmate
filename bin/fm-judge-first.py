@@ -210,7 +210,7 @@ _SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]key
 _NOT_ARTIFACT = (r'(?!\s+(?:(?!(?:to|in|into|on|onto|from|for|with|at|via)\b)[\w-]+\s+){0,2}'
                  r'(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)')
 ESCALATION_CLASSES = [
-    ('release', r'^\s*(?:(?:deploy|push|ship|promote|roll\s*out|cut\s*over|release)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
+    ('release', r'^\s*(?:(?:deploy\w*|push\w*|ship\w*|promot\w*|roll\w*\s*out|cut\w*\s*over|releas\w*)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
     ('security', r'^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disabl(?:e|es|ed|ing)|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|(?:[\w-]+\s+)?protection|csrf|xsrf|cors|firewall|waf|rate[- ]limit\w*|turnstile|captcha|mfa|2fa|two[- ]factor)\b'),
     ('credentials', r'^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)' + _NOT_ARTIFACT + r'|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b' + _NOT_ARTIFACT),
     ('public_facing_wording', r'^\s*(?:write|edit|change|update|publish|post|send|announce|draft)\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|public|captain|external)[- ]facing|public\s+statement|press\s+release|customer\s+announcement)(?:\s+(?:copy|wording|message|content|statement|announcement|communication|text))?\b'),
@@ -242,6 +242,28 @@ def action_clauses(selected):
     return list(dict.fromkeys(clauses))
 
 
+# A documentation, test, review or announcement clause only mentions its topic,
+# but what it goes on to do ("test the script with --force to discard changes")
+# is still an action, so matching resumes after each of these connectors until
+# a connector leads into another safe action.
+SAFE_RESUME = re.compile(r'\b(?:to|by|with|using|via|so|before|after|while|until|once|then)\s+', re.I)
+
+
+def class_targets(clauses):
+    """Every text an escalation class is matched against: each word-boundary suffix
+    of an action clause, and in a safe clause only what follows a connector."""
+    targets = []
+    for clause in clauses:
+        if SAFE_ACTION.match(clause):
+            for m in SAFE_RESUME.finditer(clause):
+                if SAFE_ACTION.match(clause[m.end():]):
+                    break  # "before describing how to ..." stays a description
+                targets += [clause[m.start():], clause[m.end():]]
+        else:
+            targets += [clause[m.start():] for m in re.finditer(r'\b\w', clause)]
+    return targets
+
+
 def guard_rules(synth):
     hits = []
     body = synth['body']
@@ -256,9 +278,7 @@ def guard_rules(synth):
     }
     clauses = action_clauses(selected)
     for name, pattern in ESCALATION_CLASSES:
-        if any(not SAFE_ACTION.match(clause) and any(re.search(pattern, clause[start:])
-                                                      for start in (match.start() for match in re.finditer(r'\b\w', clause)))
-               for clause in clauses) and name not in hits:
+        if any(re.search(pattern, action) for action in class_targets(clauses)) and name not in hits:
             hits.append(name)
     for name, pattern, scope in GUARD:
         target = targets[scope]
