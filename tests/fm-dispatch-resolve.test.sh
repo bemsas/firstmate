@@ -1465,6 +1465,11 @@ reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 assert_contains "$out" "not eligible: profile floor gemini below 10% per the provider's own unverified reading gemini_weekly 4%" "a declared floor applies to a stale partial provider"
 
+write_agy_stale_partial "$QUOTA" 40 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "eligible, unranked: profile floor gemini is unverifiable: not rankable; vendor's own unverified reading gemini_weekly 40%" "a stale partial provider above its floor still discloses its own reading"
+
 printf '%s\n' "$PARTIAL_RULE" > "$RULES"
 write_agy_stale_partial "$QUOTA" 40 false
 reset_log
