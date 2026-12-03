@@ -176,12 +176,14 @@ test_network_isolated_export_matches() {
 }
 
 if [ "$HAVE_TASKS_AXI" = 1 ]; then
-  if command -v unshare >/dev/null 2>&1; then
+  # A host can ship unshare yet refuse user or network namespaces, so probe
+  # the exact capability; once the probe passes, an export failure is fatal.
+  if unshare -rn true >/dev/null 2>&1; then
     fm_test_run test_missing_config_exports_nothing test_empty_config_exports_nothing \
       test_allowlist_filters_projects test_held_item_fields test_export_writes_nothing \
       test_rejects_arguments test_network_isolated_export_matches
   else
-    echo "skip: unshare not found; network-isolated export case not run"
+    echo "skip: unshare -rn unavailable on this host; network-isolated export case not run"
     fm_test_run test_missing_config_exports_nothing test_empty_config_exports_nothing \
       test_allowlist_filters_projects test_held_item_fields test_export_writes_nothing \
       test_rejects_arguments
