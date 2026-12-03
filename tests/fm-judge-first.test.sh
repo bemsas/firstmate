@@ -359,6 +359,10 @@ nested-system-after|escalate|system_changes|Options: (A, recommended) adjust the
 nested-venipak-before|escalate|venipak|Options: (A, recommended) adjust integration before update Venipak settings; (B) wait.
 nested-money-before|escalate|money|Options: (A, recommended) update checkout before refunding the order; (B) wait.
 docs-mention-nested-risk|auto||Options: (A, recommended) update the docs before describing how to disable MFA; (B) wait.
+test-force-discard|escalate|discards|Options: (A, recommended) test the cleanup script with --force to discard uncommitted changes; (B) wait.
+test-force-flag|escalate|discards|Options: (A, recommended) test the cleanup script with --force; (B) wait.
+test-by-deploying|escalate|release|Options: (A, recommended) test the deploy script by deploying to production; (B) wait.
+docs-about-deploying|auto||Options: (A, recommended) update the docs about deploying to production; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
