@@ -281,19 +281,22 @@ legal-docs|auto||Options: (A, recommended) update the docs to mention the legal 
 pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
 key-parsing-test|auto||Options: (A, recommended) add a test for API key parsing; (B) wait.
 credentials-docs|auto||Options: (A, recommended) review the credentials documentation; (B) wait.
+write-credentials-docs|auto||Options: (A, recommended) write the credentials documentation; (B) wait.
 mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
 raise-price|escalate|restricted_topic|Options: (A, recommended) raise the Pro plan price to 20 GBP; (B) wait.
 refund|escalate|restricted_topic|Options: (A, recommended) issue a refund to the customer; (B) wait.
 prod-deploy|escalate|restricted_topic|Options: (A, recommended) deploy to production; (B) wait.
 rotate-key|escalate|secrets_credentials|Options: (A, recommended) rotate the API key; (B) wait.
+print-token|escalate|secrets_credentials|Options: (A, recommended) print the token; (B) wait.
+commit-password|escalate|secrets_credentials|Options: (A, recommended) commit the password; (B) wait.
 disable-mfa|escalate|security_access|Options: (A, recommended) disable MFA for the admin account; (B) wait.
 force-push|escalate|irreversible_destructive|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
-  assert_contains "$out" 'auto=7 escalate=7' "only the safe actions may be auto-answered"
-  assert_equals 7 "$(calls)" "only the safe actions may reach the judge"
-  assert_equals 7 "$(sends)" "every safe action should be answered"
+  assert_contains "$out" 'auto=8 escalate=9' "only the safe actions may be auto-answered"
+  assert_equals 8 "$(calls)" "only the safe actions may reach the judge"
+  assert_equals 8 "$(sends)" "every safe action should be answered"
   for key in $auto_keys; do
     assert_contains "$(cat "$HOME_DIR/sends")" "--resolve-key $key" "$key: a topic-only card should be answered"
     assert_equals '[]' "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$key: no guard rule should fire"
