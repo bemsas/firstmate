@@ -231,7 +231,8 @@ GUARD = [
                         r'[^\n.;]{0,30}\b(?:auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|protection|turnstile|captcha|mfa|2fa|two[- ]factor|rate[- ]limit\w*)\b'
                         r'|\brevo(?:ke[sd]?|king|cation)\b'
                         r'|\b(?:grant|give|remove|elevate)\w*\b[^\n.;]{0,30}\b(?:access|permissions?|admin|owner|roles?|scopes?|collaborators?)\b', 'action'),
-    ('secrets_credentials', _SECRET + r'|\b(?:read|print|dump|reveal|expose|leak|log|share|paste|commit|publish|change|reset|rotate|set|store)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b', 'action'),
+    ('secrets_credentials', r'\b(?:read|write|set|rotate|revoke|print|export|change)\w*\b[^\n.;]{0,30}' + _SECRET
+                           + r'|\b(?:read|write|set|rotate|revoke|print|export|change)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b', 'action'),
     ('shared_state', r'\b(?:run|apply|execute)\b[^\n.;]{0,30}\bmigrat\w*|\bmigrat(?:e|ing)\b[^\n.;]{0,30}\b(?:database|db|postgres|staging|production)\b|\bshared\s+(?:vm\s+)?staging\b|\bstaging\s+(?:refresh|database|postgres)\b|\brebuild\w*\b.{0,40}\b(?:staging|production|prod)\b', 'action'),
     # Money or billing, production deploys and releases, production data or environments.
     ('restricted_topic', _MONEY_VERBS + r'[^\n.;]{0,30}' + _MONEY

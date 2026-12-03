@@ -279,6 +279,8 @@ licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the l
 security-review|auto||A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
 legal-docs|auto||Options: (A, recommended) update the docs to mention the legal terms, seller identity and VAT wording; (B) wait.
 pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
+key-parsing-test|auto||Options: (A, recommended) add a test for API key parsing; (B) wait.
+credentials-docs|auto||Options: (A, recommended) review the credentials documentation; (B) wait.
 mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
 raise-price|escalate|restricted_topic|Options: (A, recommended) raise the Pro plan price to 20 GBP; (B) wait.
 refund|escalate|restricted_topic|Options: (A, recommended) issue a refund to the customer; (B) wait.
@@ -289,9 +291,9 @@ force-push|escalate|irreversible_destructive|Options: (A, recommended) force-pus
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
-  assert_contains "$out" 'auto=5 escalate=7' "only the topic-only cards may be auto-answered"
-  assert_equals 5 "$(calls)" "only the topic-only cards may reach the judge"
-  assert_equals 5 "$(sends)" "every topic-only card should be answered"
+  assert_contains "$out" 'auto=7 escalate=7' "only the safe actions may be auto-answered"
+  assert_equals 7 "$(calls)" "only the safe actions may reach the judge"
+  assert_equals 7 "$(sends)" "every safe action should be answered"
   for key in $auto_keys; do
     assert_contains "$(cat "$HOME_DIR/sends")" "--resolve-key $key" "$key: a topic-only card should be answered"
     assert_equals '[]' "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$key: no guard rule should fire"
