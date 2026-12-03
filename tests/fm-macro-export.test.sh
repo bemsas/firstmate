@@ -160,10 +160,32 @@ test_rejects_arguments() {
   pass "the exporter refuses unknown arguments"
 }
 
+test_network_isolated_export_matches() {
+  local home normal isolated rc
+  home=$(make_home network-isolated)
+  seed_backlog "$home"
+  printf 'alpha\n' > "$home/config/macro-mirror"
+  normal=$(in_home "$home" "$EXPORT") || fail "normal export failed"
+  isolated=$(unshare -rn env FM_HOME="$home" bash "$EXPORT")
+  rc=$?
+  expect_code 0 "$rc" "network-isolated export"
+  assert_equals "$(printf '%s' "$normal" | jq -cS .)" \
+    "$(printf '%s' "$isolated" | jq -cS .)" \
+    "network isolation changed the exported document"
+  pass "network-isolated export matches normal JSON"
+}
+
 if [ "$HAVE_TASKS_AXI" = 1 ]; then
-  fm_test_run test_missing_config_exports_nothing test_empty_config_exports_nothing \
-    test_allowlist_filters_projects test_held_item_fields test_export_writes_nothing \
-    test_rejects_arguments
+  if command -v unshare >/dev/null 2>&1; then
+    fm_test_run test_missing_config_exports_nothing test_empty_config_exports_nothing \
+      test_allowlist_filters_projects test_held_item_fields test_export_writes_nothing \
+      test_rejects_arguments test_network_isolated_export_matches
+  else
+    echo "skip: unshare not found; network-isolated export case not run"
+    fm_test_run test_missing_config_exports_nothing test_empty_config_exports_nothing \
+      test_allowlist_filters_projects test_held_item_fields test_export_writes_nothing \
+      test_rejects_arguments
+  fi
 else
   echo "skip: tasks-axi not found; backlog export cases not run"
   fm_test_run test_missing_config_exports_nothing test_empty_config_exports_nothing \
