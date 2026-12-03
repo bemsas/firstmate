@@ -320,6 +320,7 @@ charge-customer|escalate|money|Options: (A, recommended) charge the customer; (B
 deploy-release|escalate|release|Options: (A, recommended) release the production deploy; (B) wait.
 publish-release|escalate|release|Options: (A, recommended) publish a release; (B) wait.
 delete-data|escalate|discards|Options: (A, recommended) delete the customer data; (B) wait.
+remove-customer-data|escalate|discards|Options: (A, recommended) remove customer data; (B) wait.
 permanent-delete-data|escalate|discards|Options: (A, recommended) permanently delete customer data; (B) wait.
 disable-mfa|escalate|security|Options: (A, recommended) disable MFA for the admin account; (B) wait.
 force-push|escalate|discards|Options: (A, recommended) force-push the branch; (B) wait.
