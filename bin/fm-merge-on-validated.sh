@@ -59,7 +59,8 @@
 # deploy or release branch are refused before anything else is read.
 #
 # The same test also covers this home's own ship tasks (kind=ship), read from
-# their own status logs with the same cursor rules. Their trigger is a `done`
+# their own status logs with the same cursor rules, except that a ship's
+# current ready report is evaluated when the hook first sees its log. Their trigger is a `done`
 # line naming one GitHub PR URL, optionally `checks green`, then
 # ` head <40-hex sha>` (the ready-report grammar); the task that wrote the line
 # must be the one task that records the PR, its newest crew-declared status
@@ -770,6 +771,21 @@ scan_log() {  # <task-id> [ship]; returns 1 to stop the whole scan
   size=$(wc -c < "$file" | tr -d '[:space:]')
   cur=$(cursor_get "$id")
   if [ -z "$cur" ]; then
+    # History is not replayed, except an own ship's current ready report: its
+    # newest crew-declared line, when that is a done line, is evaluated once
+    # (check_ship_ready requires exactly that), so a ship that finished before
+    # this hook first saw its log is not skipped.
+    if [ -n "$ship" ]; then
+      line=$(last_crew_status_line "$file")
+      case "$line" in
+        "done ["*|"done:"*)
+          [ "$(budget_left)" -ge "$MIN_LINE_SECS" ] || return 1
+          rc=0
+          evaluate "$line" "$id" || rc=$?
+          handle_verdict "$rc" "$line" 0 cursor_set "$id" "$size" 0 || return 1
+          ;;
+      esac
+    fi
     cursor_set "$id" "$size" 0
     log_line "watching the status log of $id from now (byte $size)"
     return 0

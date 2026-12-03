@@ -2948,7 +2948,7 @@ That log is the audit trail: a live merge adds `merging <url> <sha> task=<id>` b
 Compare that log with the supervisor's real merges for a day before switching to `live`.
 In `live` a passing pull request is merged by `bin/fm-pr-merge.sh <task> <url>` and nothing lower-level, with none of its waiver or override flags, so every refusal that script owns still applies.
 Live mode prints one line when a merge landed or `fm-pr-merge.sh` refused a passing pull request; teardown, the backlog record, and any Linear record stay with the supervisor.
-The first scan of a status log starts at its end, so history is never replayed.
+The first scan of a status log starts at its end, so history is never replayed, except an own ship's current ready report, which is evaluated when the hook first sees that ship's log.
 Transient refusals are retained for later scans without needing a new validation event; permanent refusals and changed heads retire the pending validation.
 The guarded merge preserves the validated and reviewed head through its own forge reads.
 When firstmate accepts a clean independent review report, run `FM_HOME=/absolute/home bin/fm-review-verdict.sh <pr-url> <reviewed-head> merge <reviewer>` before marking the review complete.

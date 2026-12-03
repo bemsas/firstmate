@@ -1145,6 +1145,30 @@ test_own_ship_done_line() {
   pass "an own ship's done line merges only with its own exact-head test and review verdicts"
 }
 
+test_own_ship_first_sight() {
+  local dir
+  dir=$(ship_case ship-first-event-is-done)
+  rm "$dir/home/state/task-a.status"
+  prime "$dir"
+  ship_done "$dir"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "first sight: a ship's first event was skipped"
+
+  dir=$(ship_case ship-done-before-first-scan)
+  ship_done "$dir"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "first sight: a current ready report was skipped as history"
+  scan "$dir"
+  assert_equals 1 "$(grep -c "would merge $URL" "$dir/home/state/merge-on-validated.log")" "first sight: the report was evaluated twice"
+
+  dir=$(ship_case ship-old-done-before-first-scan)
+  ship_done "$dir"
+  printf 'working [at=4]: resumed\n' >> "$dir/home/state/task-a.status"
+  scan "$dir"
+  assert_not_contains "$(log_of "$dir")" "would" "first sight: a superseded ready report was evaluated"
+  pass "an own ship's current ready report is not lost when the hook first sees its log"
+}
+
 test_own_ship_live_merge() {
   local dir
   dir=$(live_case ship-live 0)
@@ -1259,3 +1283,4 @@ test_sensitive_changes_refuse
 test_own_ship_done_line
 test_own_ship_live_merge
 test_staged_default
+test_own_ship_first_sight
