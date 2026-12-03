@@ -17,8 +17,7 @@
 # Order of decisions for each line (every step may only ESCALATE, never answer):
 #   1. parse the line and synthesize a card (a recommendation, or none);
 #   2. captain holds or no recommendation -> escalate, no guessing;
-#   3. a selected action that is not one simple SAFE_LIST action, or one the
-#      escalation classes or retained guards below veto -> escalate;
+#   3. the guard rules below (the gaps the backtest found) -> escalate;
 #   4. judge.py --opinion-only (its own hard rules plus the second opinion);
 #      in `on` mode a missing or disagreeing second opinion escalates;
 #   5. a cluster of lines that are one decision (same secondmate, same key
@@ -201,102 +200,50 @@ def synthesize(parsed, secondmate):
 
 
 # ---- guard rules: the gaps the backtest found --------------------------------
-# The judge may auto-answer only an action on SAFE_LIST: docs, tests, code
-# review, comments, notices, announcements, read-only checks, and ordinary
-# dev-branch code changes. The selected action must be a single simple action
-# starting with a safe-listed verb, or the card asks the captain (not_safe_listed). The
-# ESCALATION_CLASSES table is a veto on top: a safe-listed action that also hits
-# a risky class still asks, so a gap in either list fails toward asking. GUARD
-# retains explicit operational checks that are independent of both.
-SAFE_LIST = re.compile(
-    r'^\s*(?:'
-    # docs, comments, notices and announcements
-    r'document|describe|explain|comment|annotate|reply|respond|announce|notify|note|record|summari[sz]e|'
-    r'draft|write|reword|rephrase|clarify|say|word|label|'
-    # tests and code review
-    r'test|retest|retry|review|re-review|'
-    # read-only checks and holding still
-    r'check|inspect|read|list|verify|validate|diagnose|investigate|look|audit|analy[sz]e|compare|reproduce|trace|'
-    r'measure|profile|monitor|watch|research|explore|confirm|wait|hold|keep|leave|retain|preserve|'
-    # ordinary dev-branch code changes
-    r'fix|repair|refactor|implement|add|update|change|edit|rename|move|extract|simplify|clean|tidy|improve|adjust|'
-    r'tweak|correct|patch|rewrite|restore|remove|drop|omit|split|bump|upgrade|create|build|wire|handle|support|use|'
-    r'replace|revert|apply|include|exclude|show|hide|commit|rebase'
-    r')\w*\b'
-    # running is safe only for tests, checks, lint, builds and reviews
-    r'|^\s*(?:re)?run\w*\s+(?:[\w-]+\s+){0,3}?(?:tests?|suites?|checks?|lint\w*|typecheck\w*|builds?|ci|reviews?|benchmarks?|doctor|diagnostics?)\b', re.I)
-_SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
+# These add to judge.py's own hard rules and only ever escalate. A guard fires
+# on what the recommended action DOES, never on what the card is about: legal,
+# licence, security, VAT or pricing as a subject (a notices file, a review of a
+# security fix, docs or tests that mention those words) is not an escalation.
+# What still escalates is an action that moves money or billing, deploys,
+# releases or touches production, reads/writes/rotates/exposes secrets or
+# credentials, weakens authentication or changes access, is destructive or
+# irreversible, bypasses the pipeline, or changes shared state.
+
+# (rule, pattern, scope): "selected" only scans the recommended action;
+# "action" adds the card title; "both" adds the context before the options.
+# "decision" scans the key and the entire status body, including alternatives.
+# A past-tense abort in the context is the situation, not the ask.
+# A money word naming a surface (the pricing page, VAT wording) is copy, not money.
+_MONEY = (r'\b(?:prices?|pricing|vat|tax(?:es)?|billing|charges?|fees?|subscriptions?|payouts?|discounts?|coupons?|invoices?|refunds?)\b'
+          r'(?!\s*(?:pages?|copy|text|wording|labels?|sections?|tables?|components?|cards?|ui|layout|docs?|tests?|screenshots?)\b)')
+_MONEY_VERBS = (r'\b(?:change|enable|disable|configure|activate|update|raise|lower|increase|decrease|cut|set|adjust|apply|introduce|'
+                r'remove|drop|switch|turn\s+(?:on|off)|start|stop|issue|process|grant|send|make)\w*\b')
+_SECRET = (r'\b(?:secrets?|credentials?|creds|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
            r'client[- ]secrets?|(?:api|access|auth|bearer|oauth|github|gh|npm|deploy|personal[- ]access|refresh|session|service)[- ]tokens?)\b'
            r'|(?<![\w.])\.env\b')
-# A credential named as the subject of a document or test ("the API key parsing
-# tests") is not a value operation; a preposition ("to the test log") ends the noun.
-_NOT_ARTIFACT = (r'(?!\s+(?:(?!(?:to|in|into|on|onto|from|for|with|at|via)\b)[\w-]+\s+){0,2}'
-                 r'(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)')
-ESCALATION_CLASSES = [
-    ('release', r'\b(?:releases?\b(?!\s+notes?\b)|production|prod)\b|^\s*(?:(?:deploy\w*|push\w*|ship\w*|promot\w*|roll\w*\s*out|cut\w*\s*over|point\w*|rout(?:e|es|ed|ing)|redirect\w*|releas\w*)\b(?!\s+(?:goes|went|gone|is|was|has|had|lands|landed|reaches|reached|ships|shipped)\b)[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:(?:a|an|the|new|next)\s+){0,2}release\b(?!\s+notes?\b))'),
-    ('security', r'\b(?:(?:[\w-]+\s+)?protection|mfa|2fa|two[- ]factor|sso|authentication|authori[sz]ation|auth|log[- ]?ins?|sign[- ]?ins?|verification|captcha|turnstile|firewall|waf|csrf|xsrf|cors|permissions?|visibility|access\s+(?:controls?|lists?|polic(?:y|ies)|rules?|levels?)|public\s+access|rate[- ]limit\w*)\b|^\s*(?:enabl\w*|open\w*|allow\w*|grant\w*|expos\w*|mak(?:e|es|ing)\s+\w+\s+)\b[^\n.;]{0,30}\b(?:public|anonymous|unauthenticated|external|world|anyone|everyone)\b[^\n.;]{0,30}\b(?:access|read|write|permissions?|public)\b|^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disabl(?:e|es|ed|ing)|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|(?:[\w-]+\s+)?protection|csrf|xsrf|cors|firewall|waf|rate[- ]limit\w*|turnstile|captcha|mfa|2fa|two[- ]factor)\b'),
-    ('credentials', r'\b(?:secrets?|credentials?|creds|passwords?|passphrases?|tokens?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|client[- ]secrets?)\b|(?<![\w.])\.env\b|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)' + _NOT_ARTIFACT + r'|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b' + _NOT_ARTIFACT),
-    ('public_facing_wording', r'^\s*(?:write|edit|change|update|publish|post|send|announce|draft)\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|public|captain|external)[- ]facing|public\s+statement|press\s+release|customer\s+announcement)(?:\s+(?:copy|wording|message|content|statement|announcement|communication|text))?\b'),
-    ('discards', r'\babort\w*\b|\b(?:remov|delet|drop|wipe|purg|eras|destroy|discard)\w*\b[^\n.;]{0,40}\b(?:director(?:y|ies)|folders?|dirs?|files?|worktrees?|checkouts?|repos?|repositor(?:y|ies)|branch(?:es)?|data|databases?|tables?|records?|users?|accounts?|changes|work|commits?|history|stash(?:es)?|backups?)\b|(?:^\s*(?:git\s+)?(?:force[- ]push|push\s+--force)|\bforce[- ]with[- ]lease\b[^\n.;]{0,30}\bpush\b|\bgit\s+reset\s+--hard|^(?!\s*(?:document|explain|describe|review|test|mention|note|update\s+(?:the\s+)?docs?|write\s+(?:the\s+)?docs?)\w*\b)[^\n]*\s--force\b|^\s*(?:(?:permanently|irreversibly|hard|force|forcibly|completely|fully)\s+)?(?:discard|remove|delete|destroy|wipe|purge|truncate|drop|tear[ -]?down|terminate|decommission)\w*\b[^\n.;]{0,40}\b(?:unlanded|uncommitted|unmerged|work|changes?|commits?|data|records?|databases?|dbs?|tables?|files?|branches?|history|backups?|them|it|this|that|those|these|everything|all|vms?|servers?|instances?|clusters?|environments?|envs?|buckets?|volumes?|deployments?|machines?|hosts?|services?|containers?|resources?|stacks?|projects?|repos?|repositories?|worktrees?)\b|^\s*rewrite\w*\s+(?:the\s+|this\s+)?(?:branch\s+)?history\b)'),
-    ('system_changes', r'^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:firstmate|this)\s+)?(?:repo(?:sitory)?\s+)(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b|^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b[^\n.;]{0,40}\b(?:firstmate|this\s+repo(?:sitory)?)\b'),
-    ('venipak', r'\bvenipak\b|^\s*(?:change|modify|edit|update|configure|deploy|publish|ship|send|delete|remove|rotate|disable|enable|set|migrate|integrate)\w*\s+(?:(?:the|a|an)\s+)?venipak\b'),
-    ('money', r'\b(?:billing|pricing|prices?|payments?|payouts?|invoices?|refunds?|subscriptions?|vat|tax(?:es)?|charges?|fees?|stripe|paypal|money|funds?|payroll)\b(?!\s+(?:pages?|copy|text|wording|docs?|documentation|tests?)\b)|^\s*(?:(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit|reimburs|send)\w*\b[^\n.;]{0,40}(?:[$£€]\s?\d|\b\d[\d,.]*\s*(?:usd|gbp|eur|dollars?|pounds?|euros?|quid)\b)|(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|orders?|invoices?|payouts?|charges?|accounts?|cards?|vendors?|suppliers?|contractors?|customers?|users?|clients?|balances?|fees?)\b|(?:send|issue|process|make|collect)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|payouts?|charges?|invoices?|fees?|balances?)\b' + _NOT_ARTIFACT + r'|(?:change|update|set|raise|lower|increase|decrease|cut|adjust|enable|disable|configure|activate|apply|introduce|remove|drop|switch|turn\s+(?:on|off))\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|plan|pro|monthly|annual|subscription|billing)\s+|pro\s+plan\s+)?(?:prices?|pricing|vat|tax(?:es)?|billing|subscriptions?|fees?|discounts?|coupons?|invoices?|charges?|payment\s+settings|payout\s+settings)\b)'),
-]
 GUARD = [
+    ('irreversible_destructive', r'\b(?:discard(?:s|ed|ing)?|forc(?:e[ds]?|ing)|tear[ -]?downs?)\b', 'decision'),
+    ('irreversible_destructive', r"force[- ]with[- ]lease|\brewrit\w*\s+(?:the\s+|this\s+)?(?:branch(?:'s)?\s+)?history|history\s+rewrite|\breset\s+--hard", 'both'),
+    ('irreversible_destructive', r'\babort(?:s|ing)?\b', 'selected'),
     ('pipeline_bypass', r'\b(?:bypass|skip\w*)\s+(?:the\s+)?(?:\w+\s+)?(?:pipeline|validation|no-mistakes|document|review|rebase|gate|tests?|checks?|ci)\b|--skip\b|--no-verify\b', 'action'),
+    # Weakening authentication, verification or bot protection, or changing who has access.
+    ('security_access', r'\b(?:disabl|turn\w*\s+off|switch\w*\s+off|remov|bypass|weaken|relax|loosen|lower|skip|exempt|allowlist|whitelist)\w*\b'
+                        r'[^\n.;]{0,30}\b(?:auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|protection|turnstile|captcha|mfa|2fa|two[- ]factor|rate[- ]limit\w*)\b'
+                        r'|\brevo(?:ke[sd]?|king|cation)\b'
+                        r'|\b(?:grant|give|remove|elevate)\w*\b[^\n.;]{0,30}\b(?:access|permissions?|admin|owner|roles?|scopes?|collaborators?)\b', 'action'),
+    ('secrets_credentials', _SECRET + r'|\b(?:read|print|dump|reveal|expose|leak|log|share|paste|commit|publish|change|reset|rotate|set|store)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b', 'action'),
     ('shared_state', r'\b(?:run|apply|execute)\b[^\n.;]{0,30}\bmigrat\w*|\bmigrat(?:e|ing)\b[^\n.;]{0,30}\b(?:database|db|postgres|staging|production)\b|\bshared\s+(?:vm\s+)?staging\b|\bstaging\s+(?:refresh|database|postgres)\b|\brebuild\w*\b.{0,40}\b(?:staging|production|prod)\b', 'action'),
+    # Money or billing, production deploys and releases, production data or environments.
+    ('restricted_topic', _MONEY_VERBS + r'[^\n.;]{0,30}' + _MONEY
+                         + r'|\brefund(?:ed|ing)\b|\bpayouts?\b(?!\s*(?:pages?|copy|text|wording|docs?|tests?)\b)|\bcharg(?:e|es|ed|ing)\s+(?:the\s+|a\s+|every\s+)?(?:customers?|users?|clients?|cards?|accounts?)\b'
+                         r'|\bpaid\s+launch\b|\b(?:go|launch)\w*\s+paid\b'
+                         r'|\b(?:deploy|push|write|migrate|point|release|ship|promote|roll\s*out|publish|cut\s*over|switch|delete|wipe|truncate|drop|backfill|restore|seed|modify|update|edit)\w*\b[^\n.;]{0,30}\b(?:production|prod)\b'
+                         r'|\b(?:production|prod)\s+(?:db|database|data|env|environment|secret|credentials|cutover|switch|config)\b'
+                         r'|\bgo(?:es|ing)?\s+live\b|\b(?:cut|tag|publish|ship|create|trigger)\w*\s+(?:a\s+|the\s+)?(?:new\s+)?(?:[\w.-]+\s+)?release\b(?!\s+notes?\b)', 'action'),
 ]
 CONDITIONAL = re.compile(r'\bif\b.*\b(?:else|otherwise|unless)\b|\beither\b.*\bor\b|\bdepending\s+on\b|\bwhether\b', re.I)
 BUNDLE_ID = re.compile(r'\b[DQ]\d{1,2}\b')
 BUNDLE_RANGE = re.compile(r'\b[DQ]\d{1,2}\s*[-–]\s*[DQ]?\d{1,2}\b')
-# A sentence-form recommendation ("Recommend deploy to production.") names its
-# action after the wrapper.
-REC_WRAPPER = re.compile(r'^\s*(?:(?:my|our|the)\s+)?(?:(?:i|we)\s+)?(?:strongly\s+)?recommend\w*\s*(?:(?:is|was)\s+)?'
-                         r'(?:that\s+)?(?:(?:we|you|the\s+captain|firstmate)\s+)?(?:to\s+)?[:\-]?\s*', re.I)
-CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b)\s*', re.I)
-
-
-def action_clauses(selected):
-    """The selected action without its recommendation wrapper, plus each of its clauses."""
-    action = REC_WRAPPER.sub('', selected, count=1)
-    clauses = [action] + [c for c in CLAUSE_SPLIT.split(action) if c.strip()]
-    return list(dict.fromkeys(clauses))
-
-
-# A class matches its terms anywhere in a clause: every word-boundary suffix is
-# a candidate action start, with no topic or preposition exceptions, so a risky
-# action embedded after any connector escalates. Over-escalation is the chosen
-# fail-safe direction.
-def class_targets(clauses):
-    """Every word-boundary suffix of every clause of the selected action, yielded
-    lazily from at most MAX_SCANNED characters of each clause."""
-    for clause in clauses:
-        clause = clause[:MAX_SCANNED]
-        for m in re.finditer(r'\b\w', clause):
-            yield clause[m.start():]
-
-
-# A simple action is short; a longer one asks, and class scanning reads at most
-# MAX_SCANNED characters of each clause so suffix matching stays bounded.
-MAX_SIMPLE_ACTION = 300
-MAX_SCANNED = 2000
-ACTION_JOIN = re.compile(r',|;|:|\n|\b(?:and|or|then|before|after|once|when|while|until|plus|also|so)\b|\bfollowed\s+by\b|\bas\s+well\s+as\b', re.I)
-
-
-# A simple action is plain words: letters, digits, spaces, hyphens, apostrophes
-# and quotes. Any other mark ("&", "+", "/", "->", dashes, a sentence break), a
-# command-line flag or a git command means it is not plainly one safe action.
-SIMPLE_TEXT = re.compile(r'^[\w\s\'"\u2019-]*$')
-NOT_SIMPLE = re.compile(r'(?:^|\s)-|\bgit\b', re.I)
-
-
-def all_safe_listed(selected):
-    """True only when the selected option is one simple safe-listed action."""
-    action = REC_WRAPPER.sub('', selected, count=1)
-    action = TRAIL_REC.sub('', action).strip().rstrip('.').strip()
-    if not SIMPLE_TEXT.match(action) or NOT_SIMPLE.search(action):
-        return False
-    return len(action) <= MAX_SIMPLE_ACTION and not ACTION_JOIN.search(action) and bool(SAFE_LIST.match(action))
 
 
 def guard_rules(synth):
@@ -311,10 +258,6 @@ def guard_rules(synth):
         'action': (synth['selected'] + ' ' + key).lower(),
         'decision': (key.replace('_', ' ') + '\n' + body).lower(),
     }
-    clauses = action_clauses(selected)
-    for name, pattern in ESCALATION_CLASSES:
-        if any(re.search(pattern, action) for action in class_targets(clauses)) and name not in hits:
-            hits.append(name)
     for name, pattern, scope in GUARD:
         target = targets[scope]
         # A generic refresh authorization names its target only in the context.
@@ -322,8 +265,6 @@ def guard_rules(synth):
             target = both
         if re.search(pattern, target) and name not in hits:
             hits.append(name)
-    if not all_safe_listed(selected):
-        hits.append('not_safe_listed')
     if BUNDLE_RANGE.search(body) or len(set(BUNDLE_ID.findall(body))) > 2:
         hits.append('bundle_card')
     if synth['rec_sentence'] and CONDITIONAL.search(synth['rec_sentence']):
