@@ -1470,6 +1470,20 @@ reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 assert_contains "$out" "eligible, unranked: profile floor gemini is unverifiable: not rankable; vendor's own unverified reading gemini_weekly 40%" "a stale partial provider above its floor still discloses its own reading"
 
+# A profile with no model has no model-bound rows, so its floor is judged on
+# the floor scope's own rows, and a blocked preferred provider still falls back.
+printf '%s\n' '{"preferred_provider":"agy","rules":[{"when":"Agy work.","use":[{"harness":"agy","provider":"agy","floor":{"scope":"gemini","min_percent":10}},{"harness":"codex","model":"gpt-6.1-terra","provider":"codex"}]}]}' > "$RULES"
+write_agy_stale_partial "$QUOTA" 4 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "not eligible: profile floor gemini below 10% per the provider's own unverified reading gemini_weekly 4%" "a model-less profile floor applies to a stale partial provider"
+assert_contains "$out" "  profile: --harness 'codex' --model 'gpt-6.1-terra'" "a model-less stale preferred provider below its floor falls back"
+write_agy_stale_partial "$QUOTA" 40 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_not_contains "$out" "agy  -> not eligible" "a model-less stale reading above its floor never blocks"
+printf '%s\n' '{"rules":[{"when":"Agy work.","use":{"harness":"agy","model":"gemini-4-neon-high","provider":"agy","floor":{"scope":"gemini","min_percent":10}}}]}' > "$RULES"
+
 printf '%s\n' "$PARTIAL_RULE" > "$RULES"
 write_agy_stale_partial "$QUOTA" 40 false
 reset_log

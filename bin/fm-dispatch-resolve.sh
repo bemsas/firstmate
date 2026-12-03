@@ -739,7 +739,8 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       elif unverified($p; $lane; $rows) and ((stale_reading($p; $lane; $rows) // {pct: 1}).pct <= 0) then
         (stale_reading($p; $lane; $rows)) as $s |
         {profile: $c, provider: $p, bounds: $bounds, scope: (($rows | first).scope // null), eligible: false, reason: "provider \($p) unmeasured, but its own unverified reading shows \($s.window) at \($s.pct)% remaining"}
-      elif unverified($p; $lane; $rows) and $c.floor != null
+      elif $c.floor != null
+           and unverified($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)])
            and ((stale_reading($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)]) // {pct: 100}).pct < $c.floor.min_percent) then
         (stale_reading($p; $lane; [rows($p; $lane)[] | select(.scope == $c.floor.scope)])) as $s |
         {profile: $c, provider: $p, bounds: $bounds, scope: $c.floor.scope, eligible: false, reason: "profile floor \($c.floor.scope) below \($c.floor.min_percent)% per the provider'"'"'s own unverified reading \($s.window) \($s.pct)%"}
