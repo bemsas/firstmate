@@ -215,11 +215,11 @@ test_unheld_destructive_decisions() {
   printf 'on\n' > "$HOME_DIR/config/judge-first"
   local out
   cat > "$HOME_DIR/in" <<'EOF'
-needs-decision [key=ce-polish-1639-discard] [at=1000]: Options: (A, recommended) proceed; (B) wait.
-needs-decision [key=context-only] [at=1001]: DiScArDiNg abandoned edits is on the table. Options: (A, recommended) proceed; (B) wait.
+needs-decision [key=ce-polish-1639-discard] [at=1000]: Options: (A, recommended) fix the tests; (B) wait.
+needs-decision [key=context-only] [at=1001]: DiScArDiNg abandoned edits is on the table. Options: (A, recommended) fix the tests; (B) wait.
 needs-decision [key=confirm-flag] [at=1002]: Options: (A, recommended) apply --force; (B) wait.
 needs-decision [key=cleanup-choice] [at=1003]: Options: (A, recommended) wait; (B) start Teardown.
-needs-decision [key=cleanup_FORCE] [at=1004]: Options: (A, recommended) proceed; (B) wait.
+needs-decision [key=cleanup_FORCE] [at=1004]: Options: (A, recommended) fix the tests; (B) wait.
 needs-decision [key=ordinary-forceful-wording] [at=1005]: Options: (A, recommended) keep the discardable label; (B) omit it.
 EOF
   out=$(run_hook "$HOME_DIR/in")
@@ -335,9 +335,9 @@ rec-sentence-billing|escalate|money|The plan page is ready. Recommend change bil
 compound-deploy|escalate|release|Options: (A, recommended) update the docs and deploy to production; (B) wait.
 compound-rotate|escalate|credentials|Options: (A, recommended) fix the tests, then rotate the API key; (B) wait.
 csrf-docs-review|auto||Options: (A, recommended) review the CSRF protection docs; (B) wait.
-send-credentials-docs|auto||Options: (A, recommended) send the credentials documentation to the team; (B) wait.
+send-credentials-docs|escalate|not_safe_listed|Options: (A, recommended) send the credentials documentation to the team; (B) wait.
 force-flag-docs|escalate|discards|Options: (A, recommended) update the docs to explain --force; (B) wait.
-send-refund-checklist|auto||Options: (A, recommended) send the refund checklist to the team; (B) wait.
+send-refund-checklist|escalate|not_safe_listed|Options: (A, recommended) send the refund checklist to the team; (B) wait.
 discard-pronoun|escalate|discards|The branch has uncommitted changes. Options: (A, recommended) discard them; (B) preserve them.
 disable-csrf|escalate|security|Options: (A, recommended) disable CSRF protection; (B) wait.
 send-credentials|escalate|credentials|Options: (A, recommended) send the production credentials to the test log; (B) wait.
@@ -371,11 +371,29 @@ announce-public-statement|escalate|public_facing_wording|Options: (A, recommende
 review-before-test-force|escalate|discards|Options: (A, recommended) review the docs before testing the cleanup script with --force to discard uncommitted changes; (B) wait.
 document-how-to-disable|escalate|security|Options: (A, recommended) document how to disable MFA; (B) wait.
 wait-for-release|auto||Options: (A, recommended) wait until the release goes to production; (B) wait.
-enable-mfa|auto||Options: (A, recommended) enable MFA; (B) wait.
+enable-mfa|escalate|not_safe_listed|Options: (A, recommended) enable MFA; (B) wait.
 staging-force-discard|escalate|discards|Options: (A, recommended) test the cleanup script on staging with --force to discard uncommitted changes; (B) wait.
 send-amount|escalate|money|Options: (A, recommended) send $2000 to Alice; (B) wait.
 docs-topic-then-disable|escalate|security|Options: (A, recommended) review the docs about rollout before disabling MFA; (B) wait.
 without-disabling|escalate|security|Options: (A, recommended) review the checklist without disabling MFA; (B) wait.
+git-option-hard-reset|escalate|not_safe_listed|Options: (A, recommended) run git -C /tmp/project reset --hard HEAD; (B) wait.
+turn-protection-off|escalate|not_safe_listed|Options: (A, recommended) turn bot protection off on the dev instance; (B) keep it enabled.
+rotate-before-tests|escalate|not_safe_listed|Options: (A, recommended) rotate the API key before tests; (B) wait.
+send-payment-before-review|escalate|not_safe_listed|Options: (A, recommended) send the payment before review; (B) wait.
+versioned-release|escalate|not_safe_listed|Options: (A, recommended) release v1.2.3; (B) wait.
+make-repo-public|escalate|not_safe_listed|Options: (A, recommended) make the repository public; (B) wait.
+generic-proceed|escalate|not_safe_listed|Options: (A, recommended) proceed; (B) wait.
+merge-pr|escalate|not_safe_listed|Options: (A, recommended) merge the PR; (B) wait.
+approve-contract|escalate|not_safe_listed|Options: (A, recommended) approve the vendor contract; (B) wait.
+safe-then-unlisted|escalate|not_safe_listed|Options: (A, recommended) fix the tests and merge the PR; (B) wait.
+veto-update-disable-mfa|escalate|security|Options: (A, recommended) update the config to disable MFA; (B) wait.
+veto-docs-and-rotate|escalate|credentials|Options: (A, recommended) update the docs and rotate the API key; (B) wait.
+safe-run-tests|auto||Options: (A, recommended) run the tests again; (B) wait.
+safe-reply-review|auto||Options: (A, recommended) reply to the review comment with the test evidence; (B) wait.
+safe-check-ci|auto||Options: (A, recommended) check the CI logs for the flaky test; (B) wait.
+safe-refactor|auto||Options: (A, recommended) refactor the parser and rename the helper; (B) wait.
+safe-keep-field|auto||Options: (A, recommended) keep the field and add a comment explaining it; (B) omit it.
+safe-announce-team|auto||Options: (A, recommended) announce the maintenance window to the team; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
@@ -394,7 +412,7 @@ CASES
     assert_contains "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$rule" "$key: expected guard rule $rule"
     assert_equals escalate "$(journal "[r['hook']['action'] for r in rows if r['card']['title']=='$key'][-1]")" "$key should journal an escalation"
   done
-  pass "the closed classes escalate their terms anywhere in the selected action and leave topic-only cards auto across $n ingest cases"
+  pass "only safe-listed actions auto-answer, the risky-class table vetoes them, and every other action asks across $n ingest cases"
 }
 
 test_judge_findings_and_failures_escalate() {
