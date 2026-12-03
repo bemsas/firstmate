@@ -1,0 +1,30 @@
+ok - no config/judge-first: the hook does nothing
+ok - empty config: shadow journals the would-send verdict and sends nothing
+ok - unknown config value: shadow, never live
+ok - on: one answer through send with --resolve-key, journaled first
+ok - on: a replay of the same lines is deduped, no second answer
+ok - no recommendation (missing, negated, unresolvable) always escalates without a judge call
+ok - each retained guard escalates: force-with-lease, grant revocation, shared staging, bot protection, bundle, conditional and step skip
+ok - destructive wording in titles, context and alternatives does not escalate; a selected force flag does
+ok - guard rule variants escalate actual risky actions while a revocation notice auto-answers
+ok - the closed classes distinguish actions from mentions across 56 ingest cases
+ok - judge hard-rule hits, missing or negative second opinion, failures, timeouts, unknown policy, and a spent budget all escalate and never send
+ok - dedupe: a numbered line plus its plain twin get one answer that closes both keys
+ok - dedupe: a replay and a straggling twin draw no second answer
+ok - dedupe: successive rounds of a key family stay separate decisions
+ok - dedupe: different key families are answered separately
+ok - dedupe: one risky member escalates the whole decision
+ok - dedupe: identical keyless lines are one decision answered without --resolve-key
+ok - captain holds: a judge pick is never sent for a held task, a captain-hold- key or captain-call wording; ordinary decisions and the human answer path still work
+ok - a failed send is journaled once, never retried, and leaves the ordinary wake
+ok - working, done, resolved, and note lines are ignored
+ok - summary lists a day of shadow verdicts for comparison with the supervisor's answers
+ok - summary counts exact operator-attested human reversals once and excludes unlinked, shadow and ambiguous events
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+ok - live: real fm-send links exact delivered occurrences and refuses to report a reused key as proof
+ok - the remote-reply ingest hands new lines to the hook only when config/judge-first exists, and never fails because of it
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 1.611s
+
+OK
