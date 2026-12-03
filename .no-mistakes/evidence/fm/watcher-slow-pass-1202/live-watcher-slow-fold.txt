@@ -1,0 +1,6 @@
+Live watcher via private tmux socket fm-lab
+window=primary:main
+classified_bytes=260541/260541
+elapsed_seconds=31
+max_beacon_age_seconds=1
+guard_down_during_classification=0

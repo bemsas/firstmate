@@ -1,0 +1,2 @@
+Live watcher suspended after beacon; guard result after 7s with 6s grace:
+●  WATCHER DOWN - SUPERVISION IS OFF
