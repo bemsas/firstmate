@@ -1173,26 +1173,26 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 # dir, an unindexed target, or a meta rewritten or removed since the build -
 # falls back to the full scan, so the index can only make a lookup cheaper,
 # never different from a scan of a home that has not changed since the build.
-# An earlier-sorting meta is trusted only when its ctime is strictly older than
-# the build stamp's: any write, create, or rename into place sets ctime to the
-# current time, touch cannot set it back, and a ctime equal to the stamp's (one
-# coarse timestamp tick) is uncertain and scans.
+# An earlier-sorting meta is trusted only when its ctime falls in a whole second
+# strictly before the build stamp's: any write, create, or rename into place sets
+# ctime to the current time and touch cannot set it back. Whole seconds, because
+# the stamp lives under TMPDIR and the metas under the state directory, which can
+# sit on filesystems with different timestamp resolutions; a change in the
+# stamp's own second is uncertain and scans.
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
 FM_BACKEND_META_INDEX_STAMP_CTIME=''
 
-# fm_backend_ctimes_ns: prints the ctime of each <path> as integer nanoseconds,
-# one per line, from one stat exec; fails when any path cannot be read.
-fm_backend_ctimes_ns() {  # <path>...
-  local out
+# fm_backend_ctimes: prints the ctime of each <path> in whole epoch seconds, one
+# per line, from one stat exec; fails when any path cannot be read.
+fm_backend_ctimes() {  # <path>...
   if [ "$(uname 2>/dev/null)" = Darwin ]; then
-    out=$(LC_ALL=C /usr/bin/stat -f '%.9Fc' "$@" 2>/dev/null) || return 1
+    LC_ALL=C /usr/bin/stat -f '%c' "$@" 2>/dev/null
   else
-    out=$(LC_ALL=C stat -c '%.9Z' "$@" 2>/dev/null) || return 1
+    LC_ALL=C stat -c '%Z' "$@" 2>/dev/null
   fi
-  printf '%s\n' "${out//./}"
 }
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
@@ -1231,7 +1231,7 @@ fm_backend_meta_index_build() {  # <state-dir>
   FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
   FM_BACKEND_META_INDEX_STAMP_CTIME=''
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] \
-    || FM_BACKEND_META_INDEX_STAMP_CTIME=$(fm_backend_ctimes_ns "$FM_BACKEND_META_INDEX_STAMP") \
+    || FM_BACKEND_META_INDEX_STAMP_CTIME=$(fm_backend_ctimes "$FM_BACKEND_META_INDEX_STAMP") \
     || FM_BACKEND_META_INDEX_STAMP_CTIME=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1283,7 +1283,7 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
   [ -n "$meta" ] || return 1
   # A scan returns the first matching meta, so an earlier meta created,
   # rewritten, or renamed into place since the build could beat the cached one:
-  # scan unless every earlier meta's ctime is strictly older than the stamp's.
+  # scan unless every earlier meta's ctime second is before the stamp's.
   [ -n "$FM_BACKEND_META_INDEX_STAMP_CTIME" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
@@ -1291,7 +1291,7 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
     earlier+=("$entry")
   done
   if [ "${#earlier[@]}" -gt 0 ]; then
-    ctimes=$(fm_backend_ctimes_ns "${earlier[@]}") || return 1
+    ctimes=$(fm_backend_ctimes "${earlier[@]}") || return 1
     for ctime in $ctimes; do
       case "$ctime" in ''|*[!0-9]*) return 1 ;; esac
       [ "$ctime" -lt "$FM_BACKEND_META_INDEX_STAMP_CTIME" ] || return 1
