@@ -184,10 +184,40 @@ test_slow_pending_reply_tick_keeps_beacon_fresh() {
 # walk and the open-decision fold both read every line. The case times from the
 # append until the seen marker reaches the log's final byte, and requires that
 # interval to outlast the grace so cycle-top beacon writes cannot mask a stall.
-STATUS_FOLD_LINES=${FM_TEST_STATUS_FOLD_LINES:-5000}
+# The fixture is sized from this host's own speed: the real classifier is timed
+# on a sample of the same lines, and the log is made long enough to take about
+# three graces, so a faster host or a faster classifier still yields a pass that
+# outlasts the grace. FM_TEST_STATUS_FOLD_LINES pins the size instead.
+status_fold_fixture() {  # <lines> -> the long-fixture status lines
+  awk -v n="$1" 'BEGIN {
+    for (i = 1; i <= n; i++) printf "working: step %d of the long fixture\n", i
+    printf "needs-decision [key=fold-proof]: choose after the long run\n"
+  }'
+}
+# Microseconds since the epoch; bash 3.2 has no EPOCHREALTIME.
+now_us() {
+  perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000000'
+}
+calibrate_status_fold_lines() {  # <scratch-dir> -> line count
+  local scratch=$1 sample=500 started elapsed_us lines
+  [ -z "${FM_TEST_STATUS_FOLD_LINES:-}" ] || { printf '%s\n' "$FM_TEST_STATUS_FOLD_LINES"; return 0; }
+  mkdir -p "$scratch"
+  printf 'window=sb:fm-cal\nkind=ship\n' > "$scratch/cal.meta"
+  status_fold_fixture "$sample" > "$scratch/cal.status"
+  started=$(now_us)
+  FM_STATE_OVERRIDE="$scratch" bash -c '. "$1/bin/fm-classify-lib.sh"; status_span_first_actionable_record "$2" 0 >/dev/null' \
+    _ "$ROOT" "$scratch/cal.status" || true
+  elapsed_us=$(( $(now_us) - started ))
+  [ "$elapsed_us" -gt 0 ] || elapsed_us=1
+  lines=$(( sample * GRACE * 3 * 1000000 / elapsed_us ))
+  [ "$lines" -ge 1000 ] || lines=1000
+  [ "$lines" -le 200000 ] || lines=200000
+  printf '%s\n' "$lines"
+}
 test_slow_status_fold_keeps_beacon_fresh() {
-  local dir state beat first tries started finished m age max_age=0 down=0 classified bytes
+  local dir state beat first tries started finished m age max_age=0 down=0 classified bytes lines
   dir=$(make_case slow-status-fold)
+  lines=$(calibrate_status_fold_lines "$dir/calibrate")
   state="$dir/state"
   printf 'window=sb:fm-w1\nkind=ship\n' > "$state/w1.meta"
   : > "$state/w1.status"
@@ -209,10 +239,7 @@ test_slow_status_fold_keeps_beacon_fresh() {
   [ -n "$first" ] || { stop_case; fail "watcher never wrote an initial beacon for status-fold case"; }
   # Ordinary progress lines, then one keyed decision: the decision makes the
   # span actionable and sends the whole span through the open-decision fold.
-  awk -v n="$STATUS_FOLD_LINES" 'BEGIN {
-    for (i = 1; i <= n; i++) printf "working: step %d of the long fixture\n", i
-    printf "needs-decision [key=fold-proof]: choose after the long run\n"
-  }' >> "$state/w1.status"
+  status_fold_fixture "$lines" >> "$state/w1.status"
   started=$SECONDS
   bytes=$(wc -c < "$state/w1.status" | tr -d ' ')
   finished=
@@ -236,11 +263,11 @@ test_slow_status_fold_keeps_beacon_fresh() {
   stop_case
   [ -n "$finished" ] || fail "the watcher never classified the full status log ($classified of $bytes bytes) within 240s"
   [ $((finished - started)) -gt "$GRACE" ] \
-    || fail "classification took $((finished - started))s, not past the ${GRACE}s grace, so it proves nothing; raise FM_TEST_STATUS_FOLD_LINES"
+    || fail "classification of $lines lines took $((finished - started))s, not past the ${GRACE}s grace, so it proves nothing"
   [ "$max_age" -lt "$GRACE" ] \
     || fail "the beacon aged ${max_age}s (grace ${GRACE}s) during a $((finished - started))s status classification"
   [ "$down" -eq 0 ] || fail "the guard reported the watcher down during a $((finished - started))s status classification"
-  pass "a $((finished - started))s status classification keeps the real watcher beacon fresh (max age ${max_age}s)"
+  pass "a $((finished - started))s classification of $lines status lines keeps the real watcher beacon fresh (max age ${max_age}s)"
 }
 
 # Zero uses the default interval, so this short cycle keeps the cycle-top
