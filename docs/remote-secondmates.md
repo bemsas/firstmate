@@ -543,7 +543,7 @@ A process-event source takes these steps:
 - It does not carry blank separators.
 
 A failed remote delta read or non-schema remote output is discarded before capture, so it emits no result, leaves the cursor unchanged, and keeps the source registered for retry and liveness recovery.
-The listener holds its claim across an empty wait and across a delta it re-arms, so a line appended during either is collected without waiting for the next supervision cycle.
+The listener holds its claim across an empty wait and across a successfully applied delta, so a line appended during either is collected without waiting for the next supervision cycle.
 The [`fm-remote-delta-read.sh` header](../bin/fm-remote-delta-read.sh) owns snapshot sampling and its line-visibility and wait-window latency contract.
 It stops when that registration is retired, the registered command changes, or the home's owner lease lapses.
 `bin/fm-procevent.sh` owns the generic relisten rule, and `bin/fm-procevent-remote-reply.sh` owns this adapter's answer.
@@ -582,7 +582,7 @@ It is never a gate on the stream, so no single line can stop or wedge the relay 
 
 ### When an offered document cannot be fetched
 
-If the confined remote reader cannot deliver an offered document, the channel fails open instead of stalling the stream:
+When the confined remote reader refuses an offered document, the channel mirrors the status without a local copy.
 
 - The mate's line is mirrored with its original pointer.
 - The cursor still advances.
@@ -593,13 +593,21 @@ A decision raised on that ambiguity could stand open describing a transfer that 
 
 A refused document is not re-attempted automatically.
 It stays on the remote, and a later structured offer of the same path fetches it.
-An SSH exit status of 255 while fetching a referenced document leaves the delta uncommitted for the process-event runner's normal retry, because remote completion is unknown.
+An SSH exit status of 255 while fetching a referenced document or a local staging failure leaves the cursor at the last committed position and keeps the capture available for retry.
+On the next dispatch of the registered route, the runner applies pending native captures in sequence order before polling for new bytes.
+Each dispatch retries a bounded batch and stops at the first capture it cannot apply.
+If a symlink blocks acknowledgement, polling can continue after an exact receipt proves the capture was applied and the cursor covers it.
+The route's `state/remote-replies/<id>.last-failure` records the sequence, a fixed failure category, and a capped attempt count.
+Successful handling clears the record for that sequence, and route retirement clears the record for the route.
 
 ### Reply settlement
 
 The process-event runner applies each captured delta through this adapter as soon as it is captured.
 So a mirrored reply reaches the primary status channel without depending on the wake handler running the adapter itself.
 A capture whose apply failed and whose lines a later capture has since mirrored is recorded handled instead of being announced forever; the [adapter header](../bin/fm-procevent-remote-reply.sh) owns that proof.
+An ingestion receipt binds the mirror commit to the exact capture digest.
+If the cursor write was interrupted after that commit, retry finishes the cursor write and acknowledges the capture without fetching documents again.
+A matching receipt can also acknowledge an older capture while leaving the later cursor and source registration in place.
 A mirrored line that carries a correlation token settles the pending-reply record only when the mate it came from is the task that request was sent to.
 Another mate echoing the token leaves it open.
 A settled record also closes that request's own open escalation decision.
@@ -748,11 +756,14 @@ bin/fm-test-run.sh tests/fm-remote-herdr-identity.test.sh
 bin/fm-test-run.sh tests/fm-project-origin.test.sh
 bin/fm-test-run.sh tests/fm-secondmate-sync.test.sh
 bin/fm-test-run.sh tests/fm-remote-reply.test.sh
+bin/fm-test-run.sh tests/fm-remote-reply-resume-terminal.test.sh tests/fm-remote-reply-resume.test.sh
 bin/fm-test-run.sh tests/fm-remote-backlog-handoff.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-lifecycle-e2e.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-omp.test.sh
 bin/fm-test-run.sh tests/fm-remote-secondmate-trace-context.test.sh
 ```
+
+Put Bash 4.4 or newer on `PATH` for `fm-remote-reply-resume.test.sh`, whose SSH fixture decodes NUL-delimited arguments with `mapfile -d`.
 
 ### What the portable tests cannot prove
 

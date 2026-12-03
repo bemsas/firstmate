@@ -11,15 +11,16 @@
 #   fm-procevent-remote-reply.sh silent <result-file>
 #   fm-procevent-remote-reply.sh source-id <secondmate-id>
 #   fm-procevent-remote-reply.sh relisten
+#   fm-procevent-remote-reply.sh resume-capture
 #   fm-procevent-remote-reply.sh retire <secondmate-id>
 #
 # `arm` registers one blocking, non-destructive delta source for the remote
 # home's state/parent-replies.status log. The process-event runner owns blocking,
-# capture, publication, and one machine-wide source owner. Each captured delta is
-# terminal for that exact registration; `handle` validates and idempotently
-# ingests it, acknowledges the captured generation, then registers the next
-# cursor-anchored source. `relisten` tells that runner to poll again in the same
-# process, still holding the claim, after an empty window and after that re-arm.
+# capture, publication, and one machine-wide source owner. `handle` validates and
+# idempotently ingests a delta, then acknowledges the captured generation.
+# The existing source reads the committed cursor at the start of each poll.
+# `resume-capture` opts into retrying pending captures before fresh polling.
+# `relisten` keeps the same claim after an empty window or successful delta.
 # A window the remote job worker preempted is reported to the runner as an empty
 # window, so it relistens too (see JOB_PREEMPTED below).
 # A continuity break is escalated and not re-armed, so the registration is dropped
@@ -109,8 +110,16 @@ DOCUMENT_LOCAL_FAILURE=2
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-pending-reply-lib.sh
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-procevent-lib.sh
+. "$SCRIPT_DIR/fm-procevent-lib.sh"
 
-die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+die() {
+  record_capture_failure
+  printf 'error: %s\n' "$1" >&2
+  exit 1
+}
 usage() { sed -n '2,79p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # Lifecycle-lock EXIT traps must compose temporary-path cleanup with lock
@@ -122,8 +131,13 @@ INGEST_TMP=''
 FETCH_ERR=''
 FETCH_TMP=''
 SOURCE_OUT=''
+INGEST_LOCK=''
+FAILURE_ID=''
+FAILURE_SEQUENCE=''
+FAILURE_KIND=local-staging
 cleanup_temp_paths() {
   rm -rf -- ${INGEST_TMP:+"$INGEST_TMP"} ${FETCH_ERR:+"$FETCH_ERR"} ${FETCH_TMP:+"$FETCH_TMP"} ${SOURCE_OUT:+"$SOURCE_OUT"}
+  [ -z "$INGEST_LOCK" ] || fm_lock_release "$INGEST_LOCK"
 }
 trap cleanup_temp_paths EXIT
 
@@ -152,13 +166,45 @@ cursor_path() { printf '%s/%s.cursor\n' "$CURSOR_DIR" "$1"; }
 ingest_receipt_path() { printf '%s/%s.%s.ingested\n' "$CURSOR_DIR" "$1" "$2"; }
 retirement_count_path() { printf '%s/%s.retirements\n' "$CURSOR_DIR" "$1"; }
 mirrored_source_path() { printf '%s/.remote-reply-mirrored-%s\n' "$STATE" "$1"; }
+failure_path() { printf '%s/%s.last-failure\n' "$CURSOR_DIR" "$1"; }
+
+# Best-effort operator projection. Paths, payload and subprocess output never
+# enter the record, and a different sequence starts its own attempt count.
+record_capture_failure() {
+  local path tmp previous attempts=1
+  [ -n "$FAILURE_ID" ] || return 0
+  path=$(failure_path "$FAILURE_ID")
+  (umask 077; mkdir -p "$CURSOR_DIR") || return 0
+  [ -d "$CURSOR_DIR" ] && [ ! -L "$CURSOR_DIR" ] && [ ! -L "$path" ] || return 0
+  if [ -f "$path" ] && grep -Fxq "sequence=$FAILURE_SEQUENCE" "$path"; then
+    previous=$(sed -n 's/^attempts=//p' "$path")
+    case "$previous" in
+      [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) attempts=$((previous + 1)) ;;
+      1000) attempts=1000 ;;
+    esac
+  fi
+  [ ! -e "$path" ] || [ -f "$path" ] || return 0
+  tmp=$(umask 077; mktemp "$CURSOR_DIR/.last-failure.XXXXXX") || return 0
+  if ! printf 'sequence=%s\nkind=%s\nattempts=%s\n' "$FAILURE_SEQUENCE" "$FAILURE_KIND" "$attempts" > "$tmp" \
+    || ! mv -f -- "$tmp" "$path"; then
+    rm -f -- "$tmp"
+  fi
+}
+
+clear_capture_failure() {  # <id> <successful-sequence>
+  local path
+  path=$(failure_path "$1")
+  if [ -f "$path" ] && [ ! -L "$path" ] && grep -Fxq "sequence=$2" "$path"; then
+    rm -f -- "$path"
+  fi
+}
 
 read_cursor() { # <id>; sets CURSOR_OFFSET and CURSOR_HASH
   local path=$1 offset hash schema
   path=$(cursor_path "$path")
   CURSOR_OFFSET=0
   CURSOR_HASH=$(empty_hash) || die "cannot establish the empty cursor hash"
-  [ -e "$path" ] || return 0
+  [ -e "$path" ] || [ -L "$path" ] || return 0
   [ -f "$path" ] && [ ! -L "$path" ] || die "reply cursor is unsafe: $path"
   schema=$(sed -n 's/^schema=//p' "$path")
   offset=$(sed -n 's/^offset=//p' "$path")
@@ -282,10 +328,14 @@ classify_result() {
   esac
 }
 
-remote_route_exists() {
+remote_route_configured() {
   local id=$1 remote
   remote=$(secondmate_registry_field "$DATA/secondmates.md" "$id" remote 2>/dev/null || true)
-  [ "$remote" = 1 ] || die "secondmate $id is not a configured remote route"
+  [ "$remote" = 1 ]
+}
+
+remote_route_exists() {
+  remote_route_configured "$1" || die "secondmate $1 is not a configured remote route"
 }
 
 cmd_arm_locked() {
@@ -648,43 +698,48 @@ judge_first_hook() { # <id> <appended-lines-file>
 }
 
 cmd_ingest() {
-  local id=${1:-} result=${2:-} seq=${3:-} class payload normalized_payload schema status path from to from_hash to_hash payload_hash payload_bytes reason
-  local line doc local_doc appended=0 cursor_already=0 lock status_file source_record tmp
+  local id=${1:-} result=${2:-} seq=${3:-} class blank payload normalized_payload schema status path from to from_hash to_hash payload_hash payload_bytes reason
+  local actual_bytes actual_hash hash size line doc local_doc appended=0 cursor_already=0 lock status_file source_record tmp
   local fetch_rc append_rc offered='' delivered_map='' mirrored='' status_additions='' source_additions='' undelivered=''
   validate_id "$id"
+  FAILURE_KIND=malformed
   [ -f "$result" ] && [ ! -L "$result" ] || die "result file is unavailable or unsafe: $result"
   class=$(classify_result "$result")
   [ "$class" != malformed ] || die "remote reply result is malformed"
   INGEST_SUPERSEDED=0
   read_result_header "$result" || die "result header is invalid"
+  FAILURE_KIND=local-staging
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-remote-reply-ingest.XXXXXX") || die "cannot create ingest staging directory"
   INGEST_TMP=$tmp
+  FAILURE_KIND=malformed
   payload="$tmp/payload"
   extract_payload "$result" "$payload" "$payload_bytes" "$payload_hash"
   normalized_payload="$tmp/normalized-payload"
   normalize_payload "$payload" "$normalized_payload" || die "cannot normalize remote reply payload"
+  FAILURE_KIND=local-staging
   status_file="$STATE/$id.status"
   mkdir -p "$STATE" || die "cannot create parent state directory"
   [ ! -L "$status_file" ] || die "parent status log is a symlink"
   lock="$STATE/.remote-reply-ingest-$id.lock"
   fm_lock_acquire_wait "$lock" || die "cannot lock remote reply ingest for $id"
+  INGEST_LOCK=$lock
   if [ ! -e "$status_file" ]; then
     (umask 077; : > "$status_file") \
-      || { fm_lock_release "$lock"; die "cannot create parent status log"; }
+      || die "cannot create parent status log"
   fi
   [ -f "$status_file" ] && [ ! -L "$status_file" ] \
-    || { fm_lock_release "$lock"; die "parent status log is unsafe"; }
+    || die "parent status log is unsafe"
   source_record=$(mirrored_source_path "$id")
   if [ -L "$source_record" ] || { [ -e "$source_record" ] && [ ! -f "$source_record" ]; }; then
-    fm_lock_release "$lock"
     die "remote reply mirrored-source record is unsafe: $source_record"
   fi
   if [ ! -e "$source_record" ]; then
     (umask 077; : > "$source_record") \
-      || { fm_lock_release "$lock"; die "cannot create remote reply mirrored-source record"; }
+      || die "cannot create remote reply mirrored-source record"
   fi
   chmod 600 "$source_record" \
-    || { fm_lock_release "$lock"; die "cannot secure remote reply mirrored-source record"; }
+    || die "cannot secure remote reply mirrored-source record"
+  FAILURE_KIND=cursor
   read_cursor "$id"
   if [ "$CURSOR_OFFSET" -eq "$to" ] && [ "$CURSOR_HASH" = "$to_hash" ]; then
     cursor_already=1
@@ -700,6 +755,7 @@ cmd_ingest() {
     printf 'superseded: %s appended=0 offset=%s\n' "$id" "$CURSOR_OFFSET"
     return 0
   fi
+  FAILURE_KIND=local-staging
   if [ "$class" = continuity-broken ]; then
     # The same offset, prefix, and retirement count build the same line, so a
     # retry appends nothing. Retirement removes the cursor before it records
@@ -713,22 +769,22 @@ cmd_ingest() {
     else
       append_status_once "$status_file" "$(status_stamp_line "$line")" || append_rc=$?
     fi
-    [ "$append_rc" -ne 2 ] || { fm_lock_release "$lock"; die "cannot append continuity escalation"; }
+    [ "$append_rc" -ne 2 ] || die "cannot append continuity escalation"
     fm_lock_release "$lock"
+    INGEST_LOCK=''
     rm -rf -- "$tmp"
     INGEST_TMP=''
     printf 'continuity-broken: %s (%s)\n' "$id" "$reason"
     return 3
   fi
-  [ "$status" = delta ] && [ "$payload_bytes" -gt 0 ] || { fm_lock_release "$lock"; die "delta result has no payload"; }
+  [ "$status" = delta ] && [ "$payload_bytes" -gt 0 ] || die "delta result has no payload"
   # Every document this delta OFFERS, deduplicated across the whole delta, is
   # attempted exactly once.
   if ! offered=$(extract_document_pointers "$normalized_payload"); then
-    fm_lock_release "$lock"
     die "cannot extract remote document pointers"
   fi
   delivered_map="$tmp/delivered.map"
-  : > "$delivered_map" || { fm_lock_release "$lock"; die "cannot stage the delivered document map"; }
+  : > "$delivered_map" || die "cannot stage the delivered document map"
   while IFS= read -r doc || [ -n "$doc" ]; do
     [ -n "$doc" ] || continue
     fetch_rc=0
@@ -742,33 +798,35 @@ cmd_ingest() {
       undelivered="${undelivered}${undelivered:+$'\n'}${doc}"$'\t'"${FETCH_DOC_REASON}"
       continue
     fi
-    [ "$fetch_rc" -ne "$SSH_UNAVAILABLE" ] \
-      || { fm_lock_release "$lock"; die "remote transport was unavailable while fetching $doc"; }
+    if [ "$fetch_rc" -eq "$SSH_UNAVAILABLE" ]; then
+      FAILURE_KIND=transport
+      die "remote transport was unavailable while fetching $doc"
+    fi
     [ "$fetch_rc" -eq 0 ] \
-      || { fm_lock_release "$lock"; die "could not store referenced remote document: $doc"; }
+      || die "could not store referenced remote document: $doc"
     printf '%s\t%s\n' "$doc" "$local_doc" >> "$delivered_map" \
-      || { fm_lock_release "$lock"; die "cannot stage the delivered document map"; }
+      || die "cannot stage the delivered document map"
   done <<EOF
 $offered
 EOF
   mirrored="$tmp/mirrored"
   rewrite_document_pointers "$normalized_payload" "$delivered_map" "$mirrored" \
-    || { fm_lock_release "$lock"; die "cannot rewrite remote document pointers"; }
+    || die "cannot rewrite remote document pointers"
   status_additions="$tmp/status-additions"
   source_additions="$tmp/source-additions"
   : > "$status_additions" \
-    || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
+    || die "cannot stage remote reply mirror identity"
   : > "$source_additions" \
-    || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
+    || die "cannot stage remote reply mirror identity"
   stage_mirror_lines "$normalized_payload" "$mirrored" "$source_record" "$status_file" \
     "$status_additions" "$source_additions" \
-    || { fm_lock_release "$lock"; die "cannot stage remote reply mirror identity"; }
+    || die "cannot stage remote reply mirror identity"
   cat "$status_additions" >> "$status_file" \
-    || { fm_lock_release "$lock"; die "cannot append remote reply"; }
+    || die "cannot append remote reply"
   appended=$(LC_ALL=C awk 'END { print NR + 0 }' "$status_additions") \
-    || { fm_lock_release "$lock"; die "cannot count appended remote replies"; }
+    || die "cannot count appended remote replies"
   cat "$source_additions" >> "$source_record" \
-    || { fm_lock_release "$lock"; die "cannot commit remote reply mirror identity"; }
+    || die "cannot commit remote reply mirror identity"
   # A note, never a decision: it stays visible without entering the open-decision
   # fold, so it cannot stand open the way a keyed block did.
   while IFS=$'\t' read -r doc reason || [ -n "$doc" ]; do
@@ -780,7 +838,7 @@ EOF
     else
       append_status_once "$status_file" "$(status_stamp_line "$line")" || append_rc=$?
     fi
-    [ "$append_rc" -ne 2 ] || { fm_lock_release "$lock"; die "cannot append remote document note"; }
+    [ "$append_rc" -ne 2 ] || die "cannot append remote document note"
     [ "$append_rc" -ne 0 ] || appended=$((appended + 1))
   done <<EOF
 $undelivered
@@ -791,41 +849,153 @@ EOF
   done < <(grep -Eo 'corr=[A-Fa-f0-9]{16}' "$normalized_payload" | cut -d= -f2- | tr 'A-F' 'a-f' | awk '!seen[$0]++')
   if [ -n "$seq" ]; then
     write_ingest_receipt "$id" "$seq" "$result" \
-      || { fm_lock_release "$lock"; die "cannot commit remote reply ingestion receipt"; }
+      || die "cannot commit remote reply ingestion receipt"
   fi
   if [ "$cursor_already" -eq 0 ]; then
-    write_cursor "$id" "$to" "$to_hash" || { fm_lock_release "$lock"; die "cannot commit remote reply cursor"; }
+    write_cursor "$id" "$to" "$to_hash" || die "cannot commit remote reply cursor"
   fi
   fm_lock_release "$lock"
+  INGEST_LOCK=''
   judge_first_hook "$id" "$status_additions"
   rm -rf -- "$tmp"
   INGEST_TMP=''
   printf 'ingested: %s appended=%s offset=%s\n' "$id" "$appended" "$to"
 }
 
+# A receipt commits the mirror effects before the cursor. Finish that boundary
+# on replay, or leave a later cursor alone. Equal offsets still require the
+# exact digest, since the same byte count can belong to a different log.
+finish_receipted_delta() {  # <id> <result>
+  local id=$1 result=$2 from to from_hash to_hash
+  FAILURE_KIND=malformed
+  from=$(result_field "$result" from_offset) || die "result start offset is ambiguous"
+  to=$(result_field "$result" to_offset) || die "result end offset is ambiguous"
+  from_hash=$(result_field "$result" from_prefix_sha256) || die "result start hash is ambiguous"
+  to_hash=$(result_field "$result" to_prefix_sha256) || die "result end hash is ambiguous"
+  case "$from:$to" in :*|*:|*[!0-9:]*) die "reply receipt has invalid cursor offsets" ;; esac
+  [ "$from" -lt "$to" ] || die "reply receipt has unordered cursor offsets"
+  if ! fm_procevent_digest_valid "sha256:$from_hash" || ! fm_procevent_digest_valid "sha256:$to_hash"; then
+    die "reply receipt has invalid cursor digests"
+  fi
+  FAILURE_KIND=cursor
+  INGEST_LOCK="$STATE/.remote-reply-ingest-$id.lock"
+  fm_lock_acquire_wait "$INGEST_LOCK" || { INGEST_LOCK=''; die "cannot lock remote reply ingest for $id"; }
+  read_cursor "$id"
+  if [ "$CURSOR_OFFSET" -gt "$to" ]; then
+    past_receipt=1
+  elif [ "$CURSOR_OFFSET" -eq "$to" ] && [ "$CURSOR_HASH" = "$to_hash" ]; then
+    :
+  elif [ "$CURSOR_OFFSET" -eq "$from" ] && [ "$CURSOR_HASH" = "$from_hash" ]; then
+    write_cursor "$id" "$to" "$to_hash" || die "cannot finish the remote reply cursor commit"
+  else
+    die "remote reply receipt does not match the current cursor for $id"
+  fi
+  fm_lock_release "$INGEST_LOCK"
+  INGEST_LOCK=''
+  printf 'ingested: %s appended=0 offset=%s\n' "$id" "$to"
+}
+
+# The caller has checked the canonical capture and registration identity.
+# Reuse the local cursor and mirrored-line proof, then acknowledge only.
+acknowledge_unconfigured_superseded() {  # <id> <source-id> <sequence> <result>
+  local id=$1 sid=$2 seq=$3 result=$4 lock="$STATE/.remote-reply-ingest-$1.lock"
+  fm_lock_acquire_wait "$lock" || die "cannot lock remote reply ingest for $id"
+  INGEST_LOCK=$lock
+  if fm_procevent_native_capture_incomplete "$result" || ! cmd_silent "$result"; then
+    die "secondmate $id is not a configured remote route"
+  fi
+  printf 'superseded: %s appended=0 offset=%s\n' "$id" "$CURSOR_OFFSET"
+  "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || die "cannot acknowledge remote reply capture"
+  clear_capture_failure "$id" "$seq"
+}
+
 cmd_handle_locked() {
-  local id=${1:-} seq=${2:-} result=${3:-} sid class rc=0 to INGEST_SUPERSEDED=0
+  local id=$1 seq=$2 result=$3 mode=$4 sid class rc=0 to state inbox expected registration marker
+  local past_receipt=0 registered=0 route_configured=1 INGEST_SUPERSEDED=0
   validate_id "$id"
   case "$seq" in ''|*[!0-9]*) die "sequence must be a nonnegative integer" ;; esac
   sid=$(source_id "$id")
+  if ! remote_route_configured "$id"; then
+    [ "$mode" = manual ] || die "secondmate $id is not a configured remote route"
+    route_configured=0
+  fi
+  state=$(fm_procevent_state_root_resolve "$STATE") || die "unsafe remote reply state directory"
+  inbox=$(fm_procevent_inbox_dir "$state")
+  expected="$inbox/$sid.$seq.result"
+  registration="$(fm_procevent_registry_dir "$state")/$sid.source"
+  if [ "$result" = "$STATE/procevent-inbox/$sid.$seq.result" ]; then
+    result=$expected
+  fi
+  if ! fm_procevent_native_capture_matches "$inbox" "$sid" "$seq" remote-reply "$result"; then
+    [ "$route_configured" -eq 1 ] || die "secondmate $id is not a configured remote route"
+    # Preserve detached manual ingest for older callers. A detached payload
+    # cannot acknowledge or create a receipt for a runner-owned generation.
+    case "$result" in */procevent-inbox/*|*/remote-reply-*.result|remote-reply-*.result)
+      die "result is not the canonical native capture for $sid sequence $seq" ;;
+    esac
+    [ "$mode" = manual ] && [ ! -e "$registration" ] && [ ! -L "$registration" ] \
+      && [ ! -e "$expected" ] && [ ! -L "$expected" ] \
+      || die "result is not the canonical native capture for $sid sequence $seq"
+    cmd_ingest "$id" "$result" || return "$?"
+    die "detached result has no canonical capture to acknowledge"
+  fi
+  fm_procevent_source_lock_acquire "$sid" || die "cannot inspect registration for $sid"
+  if fm_procevent_registration_matches_locked "$state" remote-reply "$sid" \
+    "$SCRIPT_DIR/fm-procevent-remote-reply.sh" source "$id"; then
+    registered=1
+  elif [ -e "$registration" ] || [ -L "$registration" ]; then
+    fm_procevent_source_lock_release "$sid"
+    die "registration does not match the remote reply route for $sid"
+  fi
+  if [ "$mode" = automatic ] && {
+    [ "$registered" -eq 0 ] || {
+      [ -n "${FM_PROCEVENT_AUTOHANDLE_REGISTRATION:-}" ] \
+        && [ "$(fm_pr_file_identity "$registration")" != "$FM_PROCEVENT_AUTOHANDLE_REGISTRATION" ]
+    }
+  }; then
+    fm_procevent_source_lock_release "$sid"
+    die "automatic handling requires the original registration for $sid"
+  fi
+  fm_procevent_source_lock_release "$sid" || die "cannot release registration lock for $sid"
+  if [ "$route_configured" -eq 0 ]; then
+    acknowledge_unconfigured_superseded "$id" "$sid" "$seq" "$result"
+    return "$?"
+  fi
+  FAILURE_ID=$id
+  FAILURE_SEQUENCE=$seq
+  if fm_procevent_native_capture_incomplete "$result"; then
+    FAILURE_KIND=malformed
+    die "runner clipped the remote reply capture before it was complete"
+  fi
+  FAILURE_KIND=malformed
   class=$(classify_result "$result")
   [ "$class" != malformed ] || die "remote reply result is malformed"
+  marker=$(fm_procevent_handled_marker "$state" "$sid" "$seq")
   if ingest_receipt_matches "$id" "$seq" "$result"; then
+    [ "$class" = delta ] || die "remote reply ingestion receipt does not describe a delta"
     to=$(result_field "$result" to_offset) || die "result end offset is ambiguous"
-    case "$to" in ''|*[!0-9]*) die "result end offset is invalid" ;; esac
-    read_cursor "$id"
-    [ "$CURSOR_OFFSET" -le "$to" ] || INGEST_SUPERSEDED=1
-    printf 'ingested: %s appended=0 offset=%s\n' "$id" "$to"
+    finish_receipted_delta "$id" "$result"
+    [ "$past_receipt" -eq 0 ] || INGEST_SUPERSEDED=1
+    # Keep a retryable marker until the resumed capture can be acknowledged.
+    if [ "$mode" = automatic ] && [ "${FM_PROCEVENT_RESUMING_CAPTURE:-}" = 1 ] && [ -L "$marker" ]; then
+      return 4
+    fi
   else
+    FAILURE_KIND=local-staging
+    [ ! -L "$marker" ] || die "remote reply acknowledgement path is unsafe"
     cmd_ingest "$id" "$result" "$seq" || rc=$?
   fi
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
     return "$rc"
   fi
-  if [ "$class" = delta ] && [ "$INGEST_SUPERSEDED" -eq 0 ]; then
-    cmd_arm_locked "$id" || return 1
+  FAILURE_KIND=local-staging
+  if [ "$class" = delta ] && [ "$INGEST_SUPERSEDED" -eq 0 ] \
+    && [ "$registered" -eq 0 ] && [ "$past_receipt" -eq 0 ] \
+    && ! fm_procevent_is_handled "$state" "$sid" "$seq"; then
+    cmd_arm_locked "$id" || die "cannot re-arm remote reply source $sid"
   fi
-  "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || return 1
+  "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || die "cannot acknowledge remote reply capture"
+  clear_capture_failure "$id" "$seq"
   return "$rc"
 }
 
@@ -840,7 +1010,7 @@ cmd_autohandle() {
   esac
   validate_id "$id"
   [ "$(source_id "$id")" = "$sid" ] || die "source id does not identify one secondmate: $sid"
-  cmd_handle "$id" "$seq" "$result" || rc=$?
+  cmd_handle "$id" "$seq" "$result" automatic || rc=$?
   [ "$rc" -eq 3 ] && rc=0
   return "$rc"
 }
@@ -853,7 +1023,7 @@ cmd_handle() {
     fm_lock_acquire_wait "$lock" || die "cannot lock remote reply lifecycle for $id"
     LIFECYCLE_LOCK=$lock
     trap 'cleanup_temp_paths; fm_lock_release "$LIFECYCLE_LOCK"' EXIT
-    cmd_handle_locked "$@"
+    cmd_handle_locked "$1" "$2" "$3" "${4:-manual}"
   )
 }
 
@@ -863,7 +1033,8 @@ retirement_capture_scan() {
   inbox="$STATE/procevent-inbox"
   [ -e "$inbox" ] || return 1
   [ -d "$inbox" ] && [ ! -L "$inbox" ] || die "remote reply inbox is unsafe"
-  for path in "$inbox/$sid".*.result "$inbox/$sid".*.adapter "$inbox/$sid".*.handled; do
+  for path in "$inbox/$sid".*.result "$inbox/$sid".*.adapter "$inbox/$sid".*.handled \
+    "$inbox/$sid".*.incomplete "$inbox/$sid".*.terminal-source; do
     [ -e "$path" ] || [ -L "$path" ] || continue
     [ -f "$path" ] && [ ! -L "$path" ] || die "remote reply capture is unsafe: $path"
   done
@@ -874,7 +1045,9 @@ retirement_capture_scan() {
     case "$seq" in ''|*[!0-9]*) die "remote reply capture has an invalid generation: $path" ;; esac
     [ -f "$base.adapter" ] && [ ! -L "$base.adapter" ] \
       || die "remote reply capture has no safe adapter record: $path"
-    [ -e "$base.handled" ] || pending=$((pending + 1))
+    if [ ! -e "$base.handled" ] && ! fm_procevent_native_capture_incomplete "$path"; then
+      pending=$((pending + 1))
+    fi
   done
   RETIREMENT_PENDING=$pending
   RETIREMENT_INBOX=$inbox
@@ -905,7 +1078,9 @@ cmd_retire_finalize_locked() {
       die "remote reply retirement refused with $RETIREMENT_PENDING unhandled captured result(s)"
     fi
     if [ "$force" = --force ]; then
-      for path in "$RETIREMENT_INBOX/$sid".*.result "$RETIREMENT_INBOX/$sid".*.adapter "$RETIREMENT_INBOX/$sid".*.handled; do
+      for path in "$RETIREMENT_INBOX/$sid".*.result "$RETIREMENT_INBOX/$sid".*.adapter \
+        "$RETIREMENT_INBOX/$sid".*.handled "$RETIREMENT_INBOX/$sid".*.incomplete \
+        "$RETIREMENT_INBOX/$sid".*.terminal-source; do
         [ -e "$path" ] || continue
         rm -f -- "$path" || die "cannot discard remote reply capture: $path"
       done
@@ -922,6 +1097,7 @@ cmd_retire_finalize_locked() {
   write_retirement_count "$id" "$((RETIREMENT_COUNT + 1))" \
     || die "cannot record remote reply retirement"
   rm -f -- "$CURSOR_DIR/$id".*.ingested
+  rm -f -- "$(failure_path "$id")"
   rm -f -- "$(fm_pending_reply_remote_channel_watermark_path "$STATE" "$id")"
 }
 
@@ -959,7 +1135,8 @@ case "${1:-}" in
   autohandle) shift; [ "$#" -eq 3 ] || usage; cmd_autohandle "$@" ;;
   ingest) shift; [ "$#" -eq 2 ] || usage; cmd_ingest "$@" ;;
   classify) shift; [ "$#" -eq 1 ] || usage; classify_result "$1" ;;
-  terminal) shift; [ "$#" -eq 1 ] || usage; [ -s "$1" ] ;;
+  terminal) shift; [ "$#" -eq 1 ] || usage; [ "$(classify_result "$1")" = continuity-broken ] ;;
+  resume-capture) shift; [ "$#" -eq 0 ] || usage; exit 0 ;;
   self-announcing) shift; [ "$#" -eq 0 ] || usage; exit 0 ;;
   silent) shift; [ "$#" -eq 1 ] || usage; cmd_silent "$@" ;;
   source-id) shift; [ "$#" -eq 1 ] || usage; source_id "$1" ;;
