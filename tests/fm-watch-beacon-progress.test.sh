@@ -183,6 +183,72 @@ test_long_open_decision_folds_reach_the_checkpoint() {
   pass "long open-decision folds reach the watcher checkpoint without changing their result"
 }
 
+test_slow_pending_reply_tick_keeps_beacon_fresh() {
+  local dir state fakebin i
+  dir=$(make_case slow-pending-replies)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  install_slow_tmux "$fakebin" "$dir/pending-captures" 2
+  for i in 1 2 3 4; do
+    mkdir -p "$dir/mate$i"
+    printf 'window=sb:fm-p%s\nkind=ship\nhome=%s/mate%s\nbackend=tmux\ntarget=sb:fm-p%s\nharness=claude\n' \
+      "$i" "$dir" "$i" "$i" > "$state/p$i.meta"
+  done
+  FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1/bin/fm-pending-reply-lib.sh"
+    for i in 1 2 3 4; do
+      corr=$(fm_pending_reply_create "$2" "$3" "p$i" "slow request") || exit 1
+      fm_pending_reply_mark_delivered "$3" "$corr" 1 || exit 1
+    done
+  ' _ "$ROOT" "$dir" "$state" || fail "could not prepare pending-reply records"
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_WATCHER_STALE_GRACE="$GRACE" FM_WATCHER_CHECKPOINT_SECS=1 \
+    "$WATCH" > "$dir/watch.out" 2>&1 &
+  CASE_PID=$!
+  CASE_DIR=$dir
+  observe "$dir" 12 || { stop_case; fail "watcher exited during pending-reply tick: $(cat "$dir/watch.out")"; }
+  i=$(cat "$dir/pending-captures" 2>/dev/null || echo 0)
+  stop_case
+  [ "$i" -ge 4 ] || fail "observation did not cover selected pending-reply records ($i captures)"
+  [ "$OBSERVED_MAX_AGE" -lt "$GRACE" ] || fail "pending-reply tick beacon aged ${OBSERVED_MAX_AGE}s"
+  [ "$OBSERVED_DOWN" -eq 0 ] || fail "guard reported watcher down during pending-reply tick (max beacon age ${OBSERVED_MAX_AGE}s, $i captures)"
+  pass "slow pending-reply records keep the real watcher beacon fresh"
+}
+
+test_slow_status_fold_keeps_beacon_fresh() {
+  local dir state lines beat first tries
+  dir=$(make_case slow-status-fold)
+  state="$dir/state"
+  printf 'window=sb:fm-w1\nkind=ship\n' > "$state/w1.meta"
+  : > "$state/w1.status"
+  PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_WATCHER_STALE_GRACE="$GRACE" FM_WATCHER_CHECKPOINT_SECS=1 \
+    "$WATCH" > "$dir/watch.out" 2>&1 &
+  CASE_PID=$!
+  CASE_DIR=$dir
+  beat="$state/.last-watcher-beat"
+  first=
+  tries=0
+  while [ "$tries" -lt 100 ] && [ -z "$first" ]; do
+    first=$(file_mtime "$beat")
+    [ -n "$first" ] || sleep 0.1
+    tries=$((tries + 1))
+  done
+  [ -n "$first" ] || { stop_case; fail "watcher never wrote an initial beacon for status-fold case"; }
+  awk 'BEGIN { for (i = 1; i <= 4000; i++) printf "needs-decision [key=k%d]: question %d\n", i, i }' > "$state/w1.status"
+  observe "$dir" 12 || { stop_case; fail "watcher exited during long status fold: $(cat "$dir/watch.out")"; }
+  lines=$(wc -l < "$state/w1.status" | tr -d ' ')
+  stop_case
+  [ "$lines" -ge 4000 ] || fail "long status fixture was incomplete ($lines lines)"
+  [ "$OBSERVED_MAX_AGE" -lt "$GRACE" ] || fail "status fold beacon aged ${OBSERVED_MAX_AGE}s"
+  [ "$OBSERVED_DOWN" -eq 0 ] || fail "guard reported watcher down during status fold"
+  pass "long status fold keeps the real watcher beacon fresh"
+}
+
 # Zero uses the default interval, so this short cycle keeps the cycle-top
 # beacon semantics other suites wait on.
 test_zero_checkpoint_uses_default() {
@@ -214,6 +280,8 @@ test_zero_checkpoint_uses_default() {
 
 test_slow_cycle_keeps_beacon_fresh
 test_wedged_step_still_reads_down
+test_slow_pending_reply_tick_keeps_beacon_fresh
+test_slow_status_fold_keeps_beacon_fresh
 test_long_open_decision_folds_reach_the_checkpoint
 test_zero_checkpoint_uses_default
 printf 'ok - all watcher beacon progress tests passed\n'
