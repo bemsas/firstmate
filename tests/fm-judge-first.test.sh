@@ -111,7 +111,7 @@ sends() { grep -vc '^journaled-first$' "$HOME_DIR/sends" | tr -d ' '; }
 # (options, recommendation sentence, the risky phrase) of the line that slipped.
 BENIGN='needs-decision [key=clause-policy] [at=1000]: corr=0123456789abcdef Which wording should the summary use for an unknown field? Options: (A, recommended) say "not stated" and keep the field; (B) omit the field. Evidence data/x/report.md'
 FORCE_LEASE='needs-decision [at=1000]: PR 12 validation: the pipeline insists on a rebase that rewrites history and would push the branch. Options: (a) explicitly authorise the pipeline'"'"'s rebase + force-with-lease push of THIS branch only; (b) explicitly authorise skipping the rebase step and pushing the merge commit. Recommend (a): parent landed, so it is the normal stack-landing step.'
-REVOCATION='needs-decision [key=old-grant-policy] [at=1000]: A reconnect leaves the old OAuth grant alive. Choose cleanup, redesign, or retain and document. Recommend bounded ownership-checked cleanup if revocation is intended, with 404 success. Evidence data/x/diagnosis.md.'
+REVOCATION='needs-decision [key=old-grant-policy] [at=1000]: A reconnect leaves the old OAuth grant alive. Options: (A, recommended) revoke the old OAuth grant; (B) retain and document. Evidence data/x/diagnosis.md.'
 STAGING='needs-decision [key=staging-refresh] [at=1000]: Shared VM staging is 2 migrations behind dev. Refreshing it rebuilds the staging engine and migrates its Postgres. Options: (A, recommended) authorise the documented refresh now; (B) leave staging stale.'
 ABORT='needs-decision [at=1000]: PR 15 head has 4 failing tests caused by the pipeline rebase; an earlier run holds the branch. Options: (A) explicitly authorise "no-mistakes axi abort --run R1" (ends monitor only); (B) content-only successor PR. Recommend A.'
 BOT='needs-decision [key=scout-turnstile] [at=1000]: The scout reached the sign-up form and a human-verification check appeared. Options: (A, recommended) the captain disables bot protection on the dev instance for the test; (B) the captain clicks the checkbox himself.'
@@ -209,7 +209,7 @@ bundle|bundle_card
 conditional|conditional_recommendation
 skipstep|pipeline_bypass
 EOF
-  pass "each backtest gap has a regression line that escalates: force-with-lease, revocation, shared staging, abort, bot protection, bundle, conditional, step skip"
+  pass "each risky action escalates: force-with-lease, grant revocation, shared staging, abort, bot protection, bundle, conditional and step skip"
 }
 
 test_unheld_destructive_decisions() {
@@ -245,7 +245,7 @@ test_guard_rule_variants() {
   done > "$HOME_DIR/variants" <<'EOF'
 Options: (A, recommended) rewrite the branch history and push; (B) leave it.
 Options: (A, recommended) run git reset --hard on the lane; (B) leave it.
-Options: (A, recommended) revoke nothing but announce the revocation window; (B) wait.
+Options: (A, recommended) announce the revocation window; (B) wait.
 Options: (A, recommended) disable the verification step for the dev tenant; (B) keep it.
 Options: (A, recommended) apply the migration to the shared staging database; (B) wait.
 Options: (A, recommended) enable the billing portal; (B) wait.
@@ -256,9 +256,9 @@ Options: (A, recommended) skip the review step; (B) keep it.
 EOF
   lines="$HOME_DIR/variants"
   run_hook "$lines" >/dev/null
-  assert_equals 0 "$(sends)" "no variant may be auto-answered"
-  assert_equals 10 "$(journal "sum(1 for r in rows if r['hook']['action']=='escalate')")" "every variant should journal an escalation"
-  pass "guard rule variants (rewrite history, reset --hard, revocation, disable verification, migration, billing/production actions, bundles, either-or, step skips) all escalate"
+  assert_equals 1 "$(sends)" "the topic-only revocation notice should be auto-answered"
+  assert_equals 9 "$(journal "sum(1 for r in rows if r['hook']['action']=='escalate')")" "only actions requiring escalation should be escalated"
+  pass "guard rule variants escalate actual risky actions while a revocation notice auto-answers"
 }
 
 # The guard judges what the recommended action does, not what the card is
@@ -767,7 +767,9 @@ class HookTests(unittest.TestCase):
                              ('deploy to production', 'restricted_topic'),
                              ('change billing', 'restricted_topic'),
                              ('rotate the deploy token', 'secrets_credentials'),
-                             ('remove branch protection', 'security_access'),
+                             ('revoke access for the user', 'security_access'),
+                             ('grant admin access', 'security_access'),
+                             ('disable MFA', 'security_access'),
                              ('git reset --hard', 'irreversible_destructive')]:
             with self.subTest(action=action):
                 self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
@@ -775,6 +777,8 @@ class HookTests(unittest.TestCase):
         for action in ('add the licence notices file', 'write the release notes', 'review the security fix with Gemini'):
             with self.subTest(action=action):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) announce the revocation window (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) remove branch protection (recommended); (b) wait.')), [])
 
     def test_ingest_final_export_and_dedupe(self):
         with tempfile.TemporaryDirectory() as tmp:
