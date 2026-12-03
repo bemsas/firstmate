@@ -1,0 +1,9 @@
+Command: bash tests/fm-judge-first.test.sh
+
+Observed end-to-end ingest results:
+ok - on: one answer through send with --resolve-key, journaled first
+ok - destructive wording in titles, context and alternatives does not escalate; a selected force flag does
+ok - the closed classes distinguish actions from mentions across 96 ingest cases
+ok - judge hard-rule hits, missing or negative second opinion, failures, timeouts, unknown policy, and a spent budget all escalate and never send
+
+Exit status: 0
