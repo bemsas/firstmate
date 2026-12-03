@@ -17,7 +17,8 @@
 # Order of decisions for each line (every step may only ESCALATE, never answer):
 #   1. parse the line and synthesize a card (a recommendation, or none);
 #   2. captain holds or no recommendation -> escalate, no guessing;
-#   3. the selected-action escalation classes below -> escalate;
+#   3. a selected action off SAFE_LIST, or one the escalation classes or
+#      retained guards below veto -> escalate;
 #   4. judge.py --opinion-only (its own hard rules plus the second opinion);
 #      in `on` mode a missing or disagreeing second opinion escalates;
 #   5. a cluster of lines that are one decision (same secondmate, same key
@@ -200,8 +201,30 @@ def synthesize(parsed, secondmate):
 
 
 # ---- guard rules: the gaps the backtest found --------------------------------
-# The class table matches only the recommended action; GUARD retains explicit
-# operational checks that are independent of the action-class policy.
+# The judge may auto-answer only an action on SAFE_LIST: docs, tests, code
+# review, comments, notices, announcements, read-only checks, and ordinary
+# dev-branch code changes. Every clause of the selected action must start with
+# a safe-listed verb, or the card asks the captain (not_safe_listed). The
+# ESCALATION_CLASSES table is a veto on top: a safe-listed action that also hits
+# a risky class still asks, so a gap in either list fails toward asking. GUARD
+# retains explicit operational checks that are independent of both.
+SAFE_LIST = re.compile(
+    r'^\s*(?:'
+    # docs, comments, notices and announcements
+    r'document|describe|explain|comment|annotate|reply|respond|announce|notify|note|record|summari[sz]e|'
+    r'draft|write|reword|rephrase|clarify|say|word|label|'
+    # tests and code review
+    r'test|retest|retry|review|re-review|'
+    # read-only checks and holding still
+    r'check|inspect|read|list|verify|validate|diagnose|investigate|look|audit|analy[sz]e|compare|reproduce|trace|'
+    r'measure|profile|monitor|watch|research|explore|confirm|wait|hold|keep|leave|retain|preserve|'
+    # ordinary dev-branch code changes
+    r'fix|repair|refactor|implement|add|update|change|edit|rename|move|extract|simplify|clean|tidy|improve|adjust|'
+    r'tweak|correct|patch|rewrite|restore|remove|drop|omit|split|bump|upgrade|create|build|wire|handle|support|use|'
+    r'replace|revert|apply|include|exclude|show|hide|commit|rebase'
+    r')\w*\b'
+    # running is safe only for tests, checks, lint, builds and reviews
+    r'|^\s*(?:re)?run\w*\s+(?:[\w-]+\s+){0,3}?(?:tests?|suites?|checks?|lint\w*|typecheck\w*|builds?|ci|reviews?|benchmarks?|doctor|diagnostics?)\b', re.I)
 _SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
            r'client[- ]secrets?|(?:api|access|auth|bearer|oauth|github|gh|npm|deploy|personal[- ]access|refresh|session|service)[- ]tokens?)\b'
            r'|(?<![\w.])\.env\b')
@@ -250,6 +273,28 @@ def class_targets(clauses):
     return [clause[m.start():] for clause in clauses for m in re.finditer(r'\b\w', clause)]
 
 
+# A fragment after a comma or "and" starts a new action when it is one word or
+# its second word is a determiner, pronoun or preposition ("merge the PR",
+# "deploy to staging"); otherwise it continues a noun list ("the legal terms,
+# seller identity and VAT wording"). Unknown verbs therefore still ask.
+NEW_ACTION = re.compile(r'^\s*[\w-]+\s*$|^\s*[\w-]+\s+(?:the|a|an|it|them|this|that|these|those|all|every|each|my|our|your|its|their|'
+                        r'to|into|onto|from|on|off|up|down|out|over|for|with|at|in|by|via|back|away)\b', re.I)
+
+
+def all_safe_listed(selected):
+    """True when every action in the selected option starts with a safe-listed verb."""
+    action = REC_WRAPPER.sub('', selected, count=1)
+    clauses = []
+    for part in re.split(r'\s*(?:;|\band\s+then\b|\bthen\b|\bplus\b|\balso\b)\s*', action, flags=re.I):
+        pieces = [x for x in re.split(r'\s*(?:,|\band\b)\s*', part, flags=re.I) if x.strip()]
+        for i, piece in enumerate(pieces):
+            if i and clauses and not NEW_ACTION.match(piece):
+                clauses[-1] += ' ' + piece
+            else:
+                clauses.append(piece)
+    return bool(clauses) and all(SAFE_LIST.match(clause) for clause in clauses)
+
+
 def guard_rules(synth):
     hits = []
     body = synth['body']
@@ -273,6 +318,8 @@ def guard_rules(synth):
             target = both
         if re.search(pattern, target) and name not in hits:
             hits.append(name)
+    if not all_safe_listed(selected):
+        hits.append('not_safe_listed')
     if BUNDLE_RANGE.search(body) or len(set(BUNDLE_ID.findall(body))) > 2:
         hits.append('bundle_card')
     if synth['rec_sentence'] and CONDITIONAL.search(synth['rec_sentence']):
