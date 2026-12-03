@@ -333,6 +333,14 @@ rec-sentence-deploy|escalate|release|The fix is green. Recommend deploy to produ
 rec-sentence-billing|escalate|money|The plan page is ready. Recommend change billing.
 compound-deploy|escalate|release|Options: (A, recommended) update the docs and deploy to production; (B) wait.
 compound-rotate|escalate|credentials|Options: (A, recommended) fix the tests, then rotate the API key; (B) wait.
+csrf-docs-review|auto||Options: (A, recommended) review the CSRF protection docs; (B) wait.
+send-credentials-docs|auto||Options: (A, recommended) send the credentials documentation to the team; (B) wait.
+force-flag-docs|auto||Options: (A, recommended) update the docs to explain --force; (B) wait.
+send-refund-checklist|auto||Options: (A, recommended) send the refund checklist to the team; (B) wait.
+discard-pronoun|escalate|discards|The branch has uncommitted changes. Options: (A, recommended) discard them; (B) preserve them.
+disable-csrf|escalate|security|Options: (A, recommended) disable CSRF protection; (B) wait.
+send-credentials|escalate|credentials|Options: (A, recommended) send the production credentials to the test log; (B) wait.
+teardown-vm|escalate|discards|Options: (A, recommended) tear down the production VM; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
