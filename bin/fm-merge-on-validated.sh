@@ -62,7 +62,9 @@
 # their own status logs with the same cursor rules. Their trigger is a `done`
 # line naming one GitHub PR URL, optionally `checks green`, then
 # ` head <40-hex sha>` (the ready-report grammar); the task that wrote the line
-# must be the one task that records the PR. A worker's own line is never review
+# must be the one task that records the PR, its newest crew-declared status
+# line must still be that line, and bin/fm-crew-state.sh must read it as done
+# now (check_ship_ready), on every retry too. A worker's own line is never review
 # or test authority, so for this source the VM attestation and the test-only
 # review exemption do not apply, and a test verdict is also required: the
 # latest state/done-check.log row (bin/fm-done-check.sh) for this task, PR,
@@ -149,6 +151,8 @@ THREADS_QUERY='query($owner:String!,$repo:String!,$number:Int!){repository(owner
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -442,6 +446,26 @@ check_review_verdict() {
   add_retry "missing second-model merge verdict for this head (diff is not verified test-only)"
 }
 
+# check_ship_ready: a ready report authorizes nothing once the ship has moved
+# on. The ship's newest crew-declared status line (last_crew_status_line) must
+# still be this exact line, or the refusal is permanent and the newer report is
+# its own event; and bin/fm-crew-state.sh, the owner of current-state
+# reconciliation, must read `state: done`, or the line is retried.
+check_ship_ready() {
+  local last crew
+  last=$(last_crew_status_line "$STATE/$EV_SHIP.status")
+  if [ "$last" != "$EV_LINE" ]; then
+    add_reason "task $EV_SHIP reported a newer status after this ready report"
+    return 0
+  fi
+  crew=$(fm_run_timed "$GH_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-crew-state.sh" "$EV_SHIP" 2>/dev/null </dev/null | head -n 1) || crew=
+  case "$crew" in
+    "state: done "*|"state: done") ;;
+    *) add_retry "task $EV_SHIP is not currently done (${crew:-crew state unreadable})" ;;
+  esac
+}
+
 # check_test_verdict: an own ship's test verdict is the latest done-check row
 # for this task, PR, and exact head; it passes only with verdict pass and a
 # tests check that passed (not skipped or unknown).
@@ -619,6 +643,8 @@ evaluate() {  # <status-line> [<own-ship-task>]
   elif [ "$find_rc" -eq 0 ]; then
     if [ -n "$EV_SHIP" ] && [ "$EV_TASK" != "$EV_SHIP" ]; then
       add_reason "the done line is from $EV_SHIP, but task $EV_TASK records this pull request"
+    elif [ -n "$EV_SHIP" ]; then
+      check_ship_ready
     fi
     check_task
     if [ "$(jqf '.baseRefName // ""')" = "$DEV_BASE" ] && [ "$EV_HEAD_CHANGED" -eq 0 ]; then

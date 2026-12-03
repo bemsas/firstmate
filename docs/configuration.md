@@ -2939,6 +2939,7 @@ Only a `dev` base is ever merged, so a production deploy or release and every `m
 
 The same test covers this home's own ship tasks.
 A new `done` line in a ship's own status log that names one pull request URL, optionally `checks green`, then `head <40-hex sha>` is evaluated for that ship, which must be the one task recording the pull request.
+That line must still be the ship's newest crew-declared status line and `bin/fm-crew-state.sh` must read the ship as done at each evaluation, so a ship that resumed or blocked after reporting is never merged from its old report.
 A worker's line is never review or test authority, so this source needs a recorded `merge` review verdict for the exact head with no attestation or test-only exemption, and a test verdict: the latest `state/done-check.log` row for that task, pull request, and head must pass with a passing `tests` check ([Done checklist](#done-checklist-configdone-check)).
 Where supervisor acceptance applies, that acceptance stands in for both verdicts.
 

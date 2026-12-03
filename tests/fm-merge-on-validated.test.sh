@@ -119,7 +119,16 @@ scan() {
   SCAN_RC=0
   env "FM_HOME=$dir/home" "FM_FAKE_CASE=$dir" "PATH=$dir/fakebin:$PATH" \
     FM_MERGE_ON_VALIDATED_UNKNOWN_SLEEP=0 "$@" \
-    bash "${SCAN_BIN:-$HOOK}" scan > "$dir/stdout" 2> "$dir/stderr" </dev/null || SCAN_RC=$?
+    bash "${SCAN_BIN:-$(case_hook "$dir")}" scan > "$dir/stdout" 2> "$dir/stderr" </dev/null || SCAN_RC=$?
+}
+
+# case_hook <case>: the case's own bin/ copy when it has one, else the repo's.
+case_hook() {
+  if [ -x "$1/bin/fm-merge-on-validated.sh" ]; then
+    printf '%s\n' "$1/bin/fm-merge-on-validated.sh"
+  else
+    printf '%s\n' "$HOOK"
+  fi
 }
 
 # prime <case>: take the first scan, which only records where the log ends.
@@ -1016,12 +1025,25 @@ test_sensitive_changes_refuse() {
 # passing done-check row for the exact head.
 ship_case() {
   local dir
-  dir=$(make_case "$1")
+  dir=$(live_case "$1" 0)
+  printf '%s\n' dry-run > "$dir/home/config/merge-on-validated"
+  crew_stub "$dir"
   printf 'working [at=1]: started\n' > "$dir/home/state/task-a.status"
   jq -nc --arg pr "$URL" --arg head "$HEAD_A" \
     '{at:1,task:"task-a",pr:$pr,head:$head,mode:"shadow",verdict:"pass",action:"proceed",
       checks:[{name:"tests",result:"pass",detail:"ran"}]}' > "$dir/home/state/done-check.log"
   printf '%s\n' "$dir"
+}
+
+# crew_stub <case>: fm-crew-state.sh prints <case>/crew.state, else a done state.
+crew_stub() {
+  rm -f "$1/bin/fm-crew-state.sh"
+  cat > "$1/bin/fm-crew-state.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> '$1/crew.args'
+if [ -f '$1/crew.state' ]; then cat '$1/crew.state'; else printf 'state: done · source: pane · fixture\n'; fi
+SH
+  chmod +x "$1/bin/fm-crew-state.sh"
 }
 
 ship_done() {  # <case> [text-after-head] [task]
@@ -1088,6 +1110,33 @@ test_own_ship_done_line() {
   assert_contains "$(log_of "$dir")" "the done line is from task-b, but task task-a records this pull request" \
     "ship: another task's ready report was accepted"
 
+  dir=$(ship_case ship-done-resumed)
+  prime "$dir"
+  ship_done "$dir"
+  printf 'working [at=4]: resumed after a steer\n' >> "$dir/home/state/task-a.status"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "task task-a reported a newer status after this ready report" \
+    "ship: a ready report was acted on after the ship resumed"
+  assert_not_contains "$(log_of "$dir")" "would merge " "ship: merged a superseded ready report"
+
+  dir=$(ship_case ship-done-bookkeeping-after)
+  prime "$dir"
+  ship_done "$dir"
+  printf 'resolved [at=4]: decision answered\n' >> "$dir/home/state/task-a.status"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "ship: supervisor bookkeeping withdrew a ready report"
+
+  dir=$(ship_case ship-done-not-current)
+  printf 'state: working · source: pane · busy\n' > "$dir/crew.state"
+  prime "$dir"
+  ship_done "$dir"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "task task-a is not currently done (state: working" "ship: crew state was not reconciled"
+  assert_not_contains "$(log_of "$dir")" "would merge " "ship: merged while the ship is working"
+  printf 'state: done · source: pane · idle\n' > "$dir/crew.state"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "ship: the pending ready report did not pass once the ship was done"
+
   dir=$(ship_case ship-done-validated-word)
   prime "$dir"
   printf 'validated [at=3]: %s head %s\n' "$URL" "$HEAD_A" >> "$dir/home/state/task-a.status"
@@ -1099,6 +1148,7 @@ test_own_ship_done_line() {
 test_own_ship_live_merge() {
   local dir
   dir=$(live_case ship-live 0)
+  crew_stub "$dir"
   printf 'working [at=1]: started\n' > "$dir/home/state/task-a.status"
   jq -nc --arg pr "$URL" --arg head "$HEAD_A" \
     '{task:"task-a",pr:$pr,head:$head,verdict:"pass",checks:[{name:"tests",result:"pass"}]}' \
