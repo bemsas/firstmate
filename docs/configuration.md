@@ -16,6 +16,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Limits on starting new workers | [Review capacity](#review-capacity-configreview-capacity), [host resource gate](#host-resource-gate), [project capacity](#project-capacity-configproject-capacity), and [lane capacity](#lane-capacity-configlane-capacity) |
+| Keeping lanes full and merging passing work without a model turn | [Lane fill](#lane-fill-configlane-fill) and [merge on validated](#merge-on-validated-configmerge-on-validated) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## FM_HOME
@@ -1039,6 +1040,21 @@ Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` checks the same verdict: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 Only with `admit-spawns` does `bin/fm-spawn.sh` ask it, as `--spawn-gate`, before a fresh ship or scout: a refusal defers the spawn with exit 75 and leaves the task queued, and a malformed file that names `admit-spawns`, or a file that exists but cannot be read, refuses spawns rather than guessing; without that key no spawn reads the verdict, and nothing in the environment skips it.
 The script's header owns the report line, the published document's fields, the verdict, the auto budget's rules and thresholds, the beat freshness rules, the host-constraint thresholds, and the probe fallbacks; `bin/fm-lane-vitals-lib.sh` owns how each vital is measured.
+
+## Lane fill (config/lane-fill)
+
+`config/lane-fill` is an optional local, gitignored switch that keeps this home's lanes full in code: [`bin/fm-lane-fill.sh`](../bin/fm-lane-fill.sh) launches Claude builders on named, merge-bound backlog tasks up to the configured lane capacity, and closes idle worker panes that hold no unlanded work.
+It is off unless the file exists, and it holds one word: `dry-run` (also what an empty file means) or `live`; anything else leaves it inert.
+It is not inherited by secondmate homes.
+Run `bin/fm-lane-fill.sh arm` to register it as a watcher check and `disarm` to remove it.
+
+The only target is [lane capacity](#lane-capacity-configlane-capacity): without `config/lane-capacity` nothing is launched, and otherwise at most the verdict's free lanes are filled, and none while the verdict does not admit.
+A task is launched only when `tasks-axi ready` lists it as a ship, it has no task record yet, its `data/<id>/brief.md` carries a `Delivery contract: mode=` line, and its repo is a registered project clone whose standing posture supplies `--yolo`.
+An active crew dispatch must have resolved the task to the claude harness, and a refused launch is not retried until its brief changes.
+Every launch is an ordinary `bin/fm-spawn.sh` call with `--harness claude`, so its host gate, lane gate, and every other refusal still apply, and a deferral leaves the rest queued.
+Idle panes are closed by `bin/fm-pane-retire.sh --apply`, which owns that proof ([finished-worker pane retirement](#finished-worker-pane-retirement-configpane-retire)); a closed pane keeps its task record, so a fixed cap counts the lane until teardown after landing, which [`config/auto-land`](#park-on-review) performs at merge.
+In `dry-run` the script only logs each planned launch once in `state/lane-fill.log`; in `live` it runs the plan in one detached batch, logs each launch and close there, and the next pass prints that batch's one-line summary as a `check:` wake.
+The script's header owns the exact selection rules and log lines.
 
 ## PR-ready line after green (config/ready-after-green)
 
