@@ -9,7 +9,11 @@
 #   fm-merge-on-validated.sh --help
 #
 # The hook is OFF unless config/merge-on-validated exists in this home. The
-# file holds one word: `dry-run` (also what an empty file means) or `live`.
+# file holds one word: `staged` (also what an empty file means), `dry-run`, or
+# `live`. `staged` is dry-run for its first day and live after it: the first
+# staged scan records its epoch in state/.merge-on-validated.staged-since, and
+# from 24 hours after that every staged scan is live, logged once as
+# `staged: live from now`. Remove that file to restart the dry-run day.
 # Anything else is refused and the hook stays inert. The file is local,
 # gitignored, and never inherited by a secondmate home (docs/configuration.md
 # "Merge on validated").
@@ -118,6 +122,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/merge-on-validated"
 LOG="$STATE/merge-on-validated.log"
 CURSOR="$STATE/.merge-on-validated.cursor"
 PENDING="$STATE/.merge-on-validated.pending"
+STAGED_SINCE="$STATE/.merge-on-validated.staged-since"
+STAGED_SECS=86400
 LOCK="$STATE/.merge-on-validated.lock"
 CHECK_ID=merge-on-validated
 CHECK_SHIM="$STATE/$CHECK_ID.check.sh"
@@ -151,7 +157,8 @@ Usage:
   fm-merge-on-validated.sh disarm   remove the check shim and its trust binding
   fm-merge-on-validated.sh --help   print this help
 
-Off unless config/merge-on-validated exists; its one word is `dry-run` (default) or `live`.
+Off unless config/merge-on-validated exists; its one word is `staged` (the default:
+dry-run for the first day, then live), `dry-run`, or `live`.
 See docs/configuration.md "Merge on validated".
 EOF
 }
@@ -184,10 +191,33 @@ config_mode() {
     setting=$line
   done < "$CONFIG"
   case "$setting" in
-    ''|dry-run) printf 'dry-run\n' ;;
+    ''|staged) printf 'staged\n' ;;
+    dry-run) printf 'dry-run\n' ;;
     live) printf 'live\n' ;;
     *) return 2 ;;
   esac
+}
+
+# staged_mode: dry-run for the first day after the first staged scan, then
+# live. An unreadable start record keeps it dry-run.
+staged_mode() {
+  local since now
+  now=$(now_epoch)
+  if [ ! -f "$STAGED_SINCE" ]; then
+    printf '%s\n' "$now" > "$STAGED_SINCE" 2>/dev/null || { printf 'dry-run\n'; return 0; }
+    log_line "staged: dry-run until $(date -u -d "@$((now + STAGED_SECS))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '24 hours from now'), then live"
+  fi
+  since=$(head -n 1 "$STAGED_SINCE" 2>/dev/null)
+  case "$since" in ''|*[!0-9]*) printf 'dry-run\n'; return 0 ;; esac
+  if [ $((now - since)) -lt "$STAGED_SECS" ]; then
+    printf 'dry-run\n'
+    return 0
+  fi
+  if [ ! -f "$STAGED_SINCE.live" ]; then
+    : > "$STAGED_SINCE.live" 2>/dev/null || true
+    log_line "staged: live from now"
+  fi
+  printf 'live\n'
 }
 
 meta_value() {  # <meta-file> <key>
@@ -770,7 +800,7 @@ action_scan() {
     0) ;;
     1) return 0 ;;
     *)
-      printf 'fm-merge-on-validated: %s must hold one word, dry-run or live; the hook is inert\n' "$CONFIG" >&2
+      printf 'fm-merge-on-validated: %s must hold one word, staged, dry-run, or live; the hook is inert\n' "$CONFIG" >&2
       return 2
       ;;
   esac
@@ -783,6 +813,7 @@ action_scan() {
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   fm_lock_try_acquire "$LOCK" || return 0
   trap 'fm_lock_release "$LOCK"' EXIT
+  [ "$MODE" != staged ] || MODE=$(staged_mode)
 
   budget=${FM_MERGE_ON_VALIDATED_BUDGET_SECS:-45}
   check_timeout=${FM_CHECK_TIMEOUT:-50}

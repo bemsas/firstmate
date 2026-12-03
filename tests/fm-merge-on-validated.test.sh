@@ -179,7 +179,7 @@ test_empty_config_means_dry_run() {
   scan "$dir"
   assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "empty config: not a dry run"
   assert_no_grep "pr merge" "$dir/gh.log" "empty config: merged"
-  pass "an empty config file means dry-run"
+  pass "an empty config file means a dry run on its first day"
 }
 
 test_history_is_not_replayed() {
@@ -1106,6 +1106,44 @@ test_own_ship_live_merge() {
   SCAN_BIN=
   pass "live mode merges an own ship's passing ready report by exact head and logs it"
 }
+
+test_staged_default() {
+  local dir
+  dir=$(live_case staged-first-day 0)
+  : > "$dir/home/config/merge-on-validated"
+  SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
+  prime "$dir"
+  append_status "$dir" "$(validated_line)"
+  scan "$dir"
+  assert_contains "$(log_of "$dir")" "staged: dry-run until" "staged: the dry-run day was not announced"
+  assert_contains "$(log_of "$dir")" "would merge $URL $HEAD_A" "staged: the first day was not a dry run"
+  assert_absent "$dir/merge.args" "staged: merged on its first day"
+  assert_present "$dir/home/state/.merge-on-validated.staged-since" "staged: the start was not recorded"
+
+  dir=$(live_case staged-after-a-day 0)
+  printf '%s\n' staged > "$dir/home/config/merge-on-validated"
+  printf '%s\n' "$(( $(date +%s) - 90000 ))" > "$dir/home/state/.merge-on-validated.staged-since"
+  SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
+  prime "$dir"
+  append_status "$dir" "$(validated_line)"
+  scan "$dir"
+  assert_equals "task-a $URL" "$(cat "$dir/merge.args" 2>/dev/null)" "staged: not live after its first day"
+  assert_contains "$(log_of "$dir")" "merged $URL $HEAD_A" "staged: the live merge left no audit line"
+  scan "$dir"
+  assert_equals 1 "$(grep -c 'staged: live from now' "$dir/home/state/merge-on-validated.log")" \
+    "staged: the switch to live was not logged exactly once"
+
+  dir=$(live_case staged-unreadable-start 0)
+  printf '%s\n' staged > "$dir/home/config/merge-on-validated"
+  printf 'garbage\n' > "$dir/home/state/.merge-on-validated.staged-since"
+  SCAN_BIN="$dir/bin/fm-merge-on-validated.sh"
+  prime "$dir"
+  append_status "$dir" "$(validated_line)"
+  scan "$dir"
+  assert_absent "$dir/merge.args" "staged: an unreadable start record went live"
+  SCAN_BIN=
+  pass "staged, the default, is a dry run for its first day and live after it"
+}
 test_vm_review_live_guard
 test_default_budget_covers_slow_prior_pr
 test_merged_without_task_and_vm_review
@@ -1147,3 +1185,4 @@ test_arm_and_disarm
 test_sensitive_changes_refuse
 test_own_ship_done_line
 test_own_ship_live_merge
+test_staged_default

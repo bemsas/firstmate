@@ -1043,18 +1043,24 @@ The script's header owns the report line, the published document's fields, the v
 
 ## Lane fill (config/lane-fill)
 
-`config/lane-fill` is an optional local, gitignored switch that keeps this home's lanes full in code: [`bin/fm-lane-fill.sh`](../bin/fm-lane-fill.sh) launches Claude builders on named, merge-bound backlog tasks up to the configured lane capacity, and closes idle worker panes that hold no unlanded work.
+`config/lane-fill` is an optional local, gitignored switch that keeps this home's lanes full in code: [`bin/fm-lane-fill.sh`](../bin/fm-lane-fill.sh) is a 60-second dispatcher that starts the next ready, merge-bound backlog task on a Claude builder when a lane frees, and closes idle worker panes that hold no unlanded work.
 It is off unless the file exists, and it holds one word: `dry-run` (also what an empty file means) or `live`; anything else leaves it inert.
 It is not inherited by secondmate homes.
-Run `bin/fm-lane-fill.sh arm` to register it as a watcher check and `disarm` to remove it.
+`bin/fm-lane-fill.sh arm` registers a watcher check that keeps the dispatcher loop running and relays its summaries as a `check:` wake; `disarm` removes the check and stops the loop, which also stops by itself once the file is gone.
 
-The only target is [lane capacity](#lane-capacity-configlane-capacity): without `config/lane-capacity` nothing is launched, and otherwise at most the verdict's free lanes are filled, and none while the verdict does not admit.
-A task is launched only when `tasks-axi ready` lists it as a ship, it has no task record yet, its `data/<id>/brief.md` carries a `Delivery contract: mode=` line, and its repo is a registered project clone whose standing posture supplies `--yolo`.
-An active crew dispatch must have resolved the task to the claude harness, and a refused launch is not retried until its brief changes.
-Every launch is an ordinary `bin/fm-spawn.sh` call with `--harness claude`, so its host gate, lane gate, and every other refusal still apply, and a deferral leaves the rest queued.
-Idle panes are closed by `bin/fm-pane-retire.sh --apply`, which owns that proof ([finished-worker pane retirement](#finished-worker-pane-retirement-configpane-retire)); a closed pane keeps its task record, so a fixed cap counts the lane until teardown after landing, which [`config/auto-land`](#park-on-review) performs at merge.
-In `dry-run` the script only logs each planned launch once in `state/lane-fill.log`; in `live` it runs the plan in one detached batch, logs each launch and close there, and the next pass prints that batch's one-line summary as a `check:` wake.
-The script's header owns the exact selection rules and log lines.
+Each pass reads its gates fresh and starts nothing unless all of them pass:
+
+- [lane capacity](#lane-capacity-configlane-capacity) exists, its verdict admits, and at most its free lanes start;
+- `quota-provider claude` in `config/lane-capacity` reports a Claude runway of `through_reset` or `projected_exhaustion`;
+- the home has started fewer tasks today (UTC) than twice its lane target.
+
+A task starts only when `tasks-axi ready` lists it as a ship, it has no task record yet, its `data/<id>/brief.md` carries a `Delivery contract: mode=` line, and its repo is a registered project clone whose standing posture supplies `--yolo`.
+An active crew dispatch must have resolved the task to the claude harness.
+The dispatcher takes an atomic claim on the task before the spawn, and gives a brief up after two failed starts until the brief changes.
+Every start is an ordinary `bin/fm-spawn.sh` call with `--harness claude`, so its host gate, lane gate, and every other refusal still apply, and a deferral leaves the rest queued.
+In `live` the dispatcher also runs `bin/fm-pane-retire.sh --apply`, which owns the proof that an idle pane holds no unlanded work ([finished-worker pane retirement](#finished-worker-pane-retirement-configpane-retire)); a closed pane keeps its task record, so a fixed cap counts the lane until teardown after landing, which [`config/auto-land`](#park-on-review) performs at merge.
+In `dry-run` it only logs each planned start once in `state/lane-fill.log`; in `live` it logs every start, failure, and close there.
+The script's header owns the exact selection rules, limits and their overrides, and log lines.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -2912,7 +2918,8 @@ Arm the check once per home with `bin/fm-tool-update-check.sh arm`.
 `config/merge-on-validated` is an optional local, gitignored switch that lets this home merge a validated dev pull request in code instead of waiting for a supervisor wake.
 It is the deterministic auto-merge on pass: no manager or model turn decides a merge it makes.
 The hook is off unless the file exists.
-It holds one word: `dry-run` (also what an empty file means) or `live`; any other content leaves the hook inert and `scan` reports it on stderr.
+It holds one word: `staged` (also what an empty file means), `dry-run`, or `live`; any other content leaves the hook inert and `scan` reports it on stderr.
+`staged` is a dry run for the first 24 hours after its first scan and live after that, so a new home compares the log with real merges for a day before merging on its own; the script's header owns how that start is recorded and reset.
 It is not inherited by secondmate homes.
 
 [`bin/fm-merge-on-validated.sh`](../bin/fm-merge-on-validated.sh) reads the status log of each registered secondmate (`state/<id>.meta` with `kind=secondmate`).

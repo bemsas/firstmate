@@ -53,7 +53,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-test-isolation-proof.sh` | Concurrent isolation harness and portable candidate set owner |
 | `fm-ensure-agents-md.sh` | Manually initialize project agent-memory files (see the helper's header and help) |
 | `fm-capacity.sh`         | Report of open lanes against the optional `config/lane-capacity` target, or a measured `auto` budget, and host headroom for queued-work dispatch; `--publish` writes this home's `state/lane-capacity.json`, and `--spawn-gate` is the opt-in spawn check |
-| `fm-lane-fill.sh`        | Opt-in, dry-run-first check that launches Claude builders on ready, named, merge-bound ship tasks up to `fm-capacity.sh`'s free lanes and closes idle panes through `fm-pane-retire.sh --apply` |
+| `fm-lane-fill.sh`        | Opt-in, dry-run-first 60-second dispatcher that claims and starts ready, named, merge-bound ship tasks on Claude builders within `fm-capacity.sh`'s free lanes, its Claude quota runway, and a daily start cap, and closes idle panes through `fm-pane-retire.sh --apply` |
 | `fm-lane-vitals-lib.sh`  | Read-only host vitals and per-lane process attribution behind `fm-capacity.sh`'s auto budget (Linux, macOS, the Windows host from WSL2, and native Windows under Git Bash/MSYS) |
 | `fm-guard.sh`            | Warn on primary-checkout tangles, main-session pending wakes, and unhealthy supervision |
 | `fm-primary-scope-lib.sh` | Shared marker-or-plain-checkout primary-home predicate for tracked hooks             |

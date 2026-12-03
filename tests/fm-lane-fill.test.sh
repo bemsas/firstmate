@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for bin/fm-lane-fill.sh, the opt-in step that launches Claude builders
+# Tests for bin/fm-lane-fill.sh, the opt-in dispatcher that starts Claude builders
 # on named, merge-bound backlog tasks up to the configured lane capacity and
 # closes idle panes through bin/fm-pane-retire.sh.
 #
@@ -61,8 +61,9 @@ SH
   printf '%s\n' "$dir"
 }
 
-capacity() {  # <case> <admit> <free>
-  printf '{"verdict":{"admit":%s,"free_lanes":%s,"reasons":[]}}\n' "$2" "$3" > "$1/capacity.json"
+capacity() {  # <case> <admit> <free> [target]: claude quota runway through_reset
+  printf '{"cap":{"target":%s},"lanes":{"count":0},"quota":{"provider":"claude","runway":"through_reset"},"verdict":{"admit":%s,"free_lanes":%s,"reasons":[]}}\n' \
+    "${4:-4}" "$2" "$3" > "$1/capacity.json"
 }
 
 ready_rows() {  # <case> <row>...: rows are id,kind,repo
@@ -94,7 +95,7 @@ scan() {  # <case> [env...]
   local dir=$1
   shift
   SCAN_RC=0
-  env "FM_HOME=$dir/home" FM_LANE_FILL_FOREGROUND=1 "$@" \
+  env "FM_HOME=$dir/home" "$@" \
     bash "$dir/bin/fm-lane-fill.sh" scan > "$dir/stdout" 2> "$dir/stderr" </dev/null || SCAN_RC=$?
 }
 
@@ -129,9 +130,9 @@ test_dry_run_logs_once_and_launches_nothing() {
   ready_rows "$dir" t1,ship,app
   scan "$dir"
   scan "$dir"
-  assert_contains "$(log_of "$dir")" "would launch t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" \
+  assert_contains "$(log_of "$dir")" "would start t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" \
     "dry-run: planned launch not logged"
-  assert_equals 1 "$(grep -c 'would launch t1' "$dir/home/state/lane-fill.log")" "dry-run: the plan was logged every pass"
+  assert_equals 1 "$(grep -c 'would start t1' "$dir/home/state/lane-fill.log")" "dry-run: the plan was logged every pass"
   assert_absent "$dir/spawn.args" "dry-run: a worker was launched"
   assert_absent "$dir/retire.args" "dry-run: a pane close was attempted"
   assert_equals "" "$(cat "$dir/stdout")" "dry-run: printed a wake line"
@@ -165,7 +166,7 @@ t2 $dir/home/projects/other --mode no-mistakes --yolo off --harness claude" "$(s
   assert_contains "$(log_of "$dir")" "skip noproject: project missing has no clone" "live: missing project not named"
   assert_not_contains "$(log_of "$dir")" "scout1" "live: a scout was considered"
   assert_not_contains "$(spawns_of "$dir")" "running" "live: a task with a record was launched again"
-  assert_contains "$(cat "$dir/stdout")" "lane-fill: launched 2, refused 0, closed 0 idle pane(s)" "live: no summary wake"
+  assert_contains "$(cat "$dir/stdout")" "lane-fill: started 2, failed 0, closed 0 idle pane(s)" "live: no summary wake"
   assert_equals "--apply" "$(cat "$dir/retire.args")" "live: idle panes were not closed through fm-pane-retire --apply"
   pass "live launches only ready, named, merge-bound ship tasks, in order, up to the free lanes"
 }
@@ -207,34 +208,6 @@ test_capacity_gates() {
   pass "nothing launches without an admitting verdict, a free lane, and a configured capacity"
 }
 
-test_deferral_stops_and_refusal_is_not_retried() {
-  local dir
-  dir=$(make_case deferred)
-  live "$dir"
-  brief "$dir" t1
-  brief "$dir" t3
-  ready_rows "$dir" t1,ship,app t3,ship,app
-  printf '75\n' > "$dir/spawn.rc"
-  scan "$dir"
-  assert_equals 1 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "deferred: launching went on after a deferral"
-  assert_contains "$(log_of "$dir")" "deferred t1: deferred: task t1 was not launched" "deferred: not logged"
-  assert_contains "$(cat "$dir/stdout")" "deferred by the host or lane gate" "deferred: no summary"
-
-  dir=$(make_case refused)
-  live "$dir"
-  brief "$dir" t1
-  ready_rows "$dir" t1,ship,app
-  printf '1\n' > "$dir/spawn.rc"
-  scan "$dir"
-  scan "$dir"
-  assert_equals 1 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "refused: the same brief was launched again"
-  assert_contains "$(log_of "$dir")" "launch refused t1: error: spawn refused for t1" "refused: not logged"
-  brief "$dir" t1 direct-PR main
-  scan "$dir"
-  assert_equals 2 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "refused: a changed brief was not retried"
-  pass "a deferral ends the batch and a refused brief is retried only after it changes"
-}
-
 test_dispatch_resolution() {
   local dir
   dir=$(make_case dispatch)
@@ -262,49 +235,151 @@ test_dispatch_resolution() {
   pass "with crew dispatch active only a clear claude resolution launches, with its model and effort"
 }
 
-test_live_batch_guard_and_report() {
+test_deferral_and_failure_limit() {
   local dir
-  dir=$(make_case batch-guard)
+  dir=$(make_case deferred)
+  live "$dir"
+  brief "$dir" t1
+  brief "$dir" t3
+  ready_rows "$dir" t1,ship,app t3,ship,app
+  printf '75\n' > "$dir/spawn.rc"
+  scan "$dir"
+  assert_equals 1 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "deferred: starting went on after a deferral"
+  assert_contains "$(log_of "$dir")" "deferred t1: deferred: task t1 was not launched" "deferred: not logged"
+  assert_contains "$(cat "$dir/stdout")" "deferred by the host or lane gate" "deferred: no summary"
+  assert_equals "" "$(cat "$dir/home/state/.lane-fill.failures" 2>/dev/null)" "deferred: a deferral counted as a failed start"
+
+  dir=$(make_case failure-limit)
   live "$dir"
   brief "$dir" t1
   ready_rows "$dir" t1,ship,app
-  sleep 30 &
-  local pid=$!
-  printf '%s\n' "$pid" > "$dir/home/state/.lane-fill.batch"
+  printf '1\n' > "$dir/spawn.rc"
   scan "$dir"
-  assert_absent "$dir/spawn.args" "batch-guard: a new plan started while a batch lives"
-  kill "$pid" 2>/dev/null
-  wait "$pid" 2>/dev/null
-  printf 'lane-fill: launched 1, refused 0, closed 0 idle pane(s); see state/lane-fill.log\n' > "$dir/home/state/.lane-fill.report"
-  capacity "$dir" true 0
+  assert_contains "$(log_of "$dir")" "start failed t1 (1/2): error: spawn refused for t1" "failure-limit: first failure not logged"
   scan "$dir"
-  assert_contains "$(cat "$dir/stdout")" "lane-fill: launched 1" "batch-guard: the finished batch's summary was not printed"
+  assert_contains "$(log_of "$dir")" "gave up t1 after 2 failed starts" "failure-limit: no give-up after two failures"
+  assert_contains "$(cat "$dir/stdout")" "gave up on 1 task(s)" "failure-limit: the give-up did not wake"
   scan "$dir"
-  assert_equals "" "$(cat "$dir/stdout")" "batch-guard: the summary was printed twice"
-  printf 'closed t9 idle-agent\nkeep t8 busy\n' > "$dir/retire.out"
+  assert_equals 2 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "failure-limit: started again after giving up"
+  brief "$dir" t1 direct-PR main
   scan "$dir"
-  assert_contains "$(log_of "$dir")" "pane-retire: closed t9 idle-agent" "batch-guard: a pane close was not logged"
-  assert_contains "$(cat "$dir/stdout")" "closed 1 idle pane(s)" "batch-guard: a pane close did not wake"
-  pass "no plan starts while a batch lives, and a finished batch reports once"
+  assert_equals 3 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "failure-limit: a changed brief was not tried again"
+  assert_absent "$dir/home/state/lane-fill.claims/t1" "failure-limit: the claim outlived its start"
+
+  dir=$(make_case failure-limit-env)
+  live "$dir"
+  brief "$dir" t1
+  ready_rows "$dir" t1,ship,app
+  printf '1\n' > "$dir/spawn.rc"
+  scan "$dir" FM_LANE_FILL_MAX_FAILURES=1
+  scan "$dir" FM_LANE_FILL_MAX_FAILURES=1
+  assert_equals 1 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "failure-limit-env: the limit was not configurable"
+  pass "a deferral ends the pass uncounted, and a brief is given up after its failure limit until it changes"
 }
 
-test_detached_batch_launches() {
-  local dir i
-  dir=$(make_case detached)
+test_quota_gate() {
+  local dir runway
+  for runway in exhausted_now unknown none; do
+    dir=$(make_case "quota-$runway")
+    live "$dir"
+    brief "$dir" t1
+    ready_rows "$dir" t1,ship,app
+    if [ "$runway" = none ]; then
+      jq '.quota = null' "$dir/capacity.json" > "$dir/c.tmp" && mv "$dir/c.tmp" "$dir/capacity.json"
+    else
+      jq --arg r "$runway" '.quota.runway = $r' "$dir/capacity.json" > "$dir/c.tmp" && mv "$dir/c.tmp" "$dir/capacity.json"
+    fi
+    scan "$dir"
+    scan "$dir"
+    assert_absent "$dir/spawn.args" "quota-$runway: started without usable claude quota"
+    assert_equals 1 "$(grep -c '^.* hold: ' "$dir/home/state/lane-fill.log")" "quota-$runway: the hold was not logged exactly once"
+  done
+  dir=$(make_case quota-projected)
   live "$dir"
   brief "$dir" t1
   ready_rows "$dir" t1,ship,app
-  SCAN_RC=0
-  env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" scan > "$dir/stdout" 2> "$dir/stderr" </dev/null || SCAN_RC=$?
-  expect_code 0 "$SCAN_RC" "detached: scan"
-  assert_present "$dir/home/state/.lane-fill.batch" "detached: no batch pid recorded"
+  jq '.quota.runway = "projected_exhaustion"' "$dir/capacity.json" > "$dir/c.tmp" && mv "$dir/c.tmp" "$dir/capacity.json"
+  scan "$dir"
+  assert_present "$dir/spawn.args" "quota-projected: a runway that lasts until exhaustion was refused"
+  pass "starts need a claude quota runway of through_reset or projected_exhaustion"
+}
+
+test_daily_start_cap() {
+  local dir day
+  day=$(date -u +%Y-%m-%d)
+  dir=$(make_case daily-cap)
+  live "$dir"
+  capacity "$dir" true 3 2
+  brief "$dir" t1
+  brief "$dir" t2
+  brief "$dir" t3
+  printf '%s old1\n%s old2\n%s old3\n' "$day" "$day" "$day" > "$dir/home/state/.lane-fill.starts"
+  printf '2020-01-01 ancient\n' >> "$dir/home/state/.lane-fill.starts"
+  ready_rows "$dir" t1,ship,app t2,ship,app t3,ship,app
+  scan "$dir"
+  assert_equals "t1" "$(cut -d' ' -f1 "$dir/spawn.args")" "daily-cap: starts went past twice the lane target of 2"
+  assert_not_contains "$(cat "$dir/home/state/.lane-fill.starts")" "2020-01-01" "daily-cap: an old day was kept"
+  scan "$dir"
+  assert_equals 1 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "daily-cap: started past the cap"
+  assert_contains "$(log_of "$dir")" "hold: daily start cap reached (4 of 4)" "daily-cap: the cap was not logged"
+  scan "$dir" FM_LANE_FILL_DAILY_CAP=6
+  assert_equals 3 "$(wc -l < "$dir/spawn.args" | tr -d ' ')" "daily-cap: the override did not raise the cap"
+  pass "starts per UTC day stay under twice the lane target unless overridden"
+}
+
+test_claim_held_by_a_live_holder() {
+  local dir pid
+  dir=$(make_case claim)
+  live "$dir"
+  brief "$dir" t1
+  brief "$dir" t2
+  ready_rows "$dir" t1,ship,app t2,ship,app
+  sleep 30 &
+  pid=$!
+  mkdir -p "$dir/home/state/lane-fill.claims/t1"
+  printf '%s\n' "$pid" > "$dir/home/state/lane-fill.claims/t1/pid"
+  mkdir -p "$dir/home/state/lane-fill.claims/t2"
+  printf '%s\n' 999999 > "$dir/home/state/lane-fill.claims/t2/pid"
+  scan "$dir"
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  assert_equals "t2" "$(cut -d' ' -f1 "$dir/spawn.args")" "claim: a live claim was ignored or a dead one was not taken over"
+  assert_contains "$(log_of "$dir")" "skip t1: another dispatcher holds its claim" "claim: the held claim was not logged"
+  pass "a start takes the task's claim first; a live claim is respected and a dead one taken over"
+}
+
+test_loop_and_ensure() {
+  local dir i pid
+  dir=$(make_case loop)
+  live "$dir"
+  brief "$dir" t1
+  ready_rows "$dir" t1,ship,app
+  printf 'closed t9 idle-agent\n' > "$dir/retire.out"
+  env "FM_HOME=$dir/home" FM_LANE_FILL_INTERVAL=1 bash "$dir/bin/fm-lane-fill.sh" ensure > "$dir/stdout" 2>&1 </dev/null
   for i in $(seq 1 50); do
-    [ ! -f "$dir/spawn.args" ] || break
+    [ ! -s "$dir/home/state/.lane-fill.report" ] || break
     sleep 0.1
   done
+  pid=$(cat "$dir/home/state/.lane-fill.loop" 2>/dev/null)
+  assert_present "$dir/home/state/.lane-fill.loop" "loop: ensure did not start the dispatcher"
   assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" "$(spawns_of "$dir")" \
-    "detached: the batch did not launch the planned task"
-  pass "a live scan hands its plan to one detached batch"
+    "loop: the dispatcher did not start the ready task"
+  env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" ensure > "$dir/stdout" 2>&1 </dev/null
+  assert_contains "$(cat "$dir/stdout")" "lane-fill: started 1, failed 0, closed 1 idle pane(s)" "loop: ensure did not relay the summary"
+  assert_equals "$pid" "$(cat "$dir/home/state/.lane-fill.loop")" "loop: ensure started a second dispatcher"
+  env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" ensure > "$dir/stdout" 2>&1 </dev/null
+  assert_equals "" "$(cat "$dir/stdout")" "loop: the summary was relayed twice"
+  rm "$dir/home/config/lane-fill"
+  for i in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null
+    fail "loop: the dispatcher kept running after config/lane-fill was removed"
+  fi
+  assert_absent "$dir/home/state/.lane-fill.loop" "loop: the pid file outlived the dispatcher"
+  pass "ensure starts one 60-second dispatcher, relays its summary once, and the loop stops when switched off"
 }
 
 test_arm_and_disarm() {
@@ -319,7 +394,7 @@ test_arm_and_disarm() {
   env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" arm > "$dir/stdout" 2> "$dir/stderr" </dev/null || SCAN_RC=$?
   expect_code 0 "$SCAN_RC" "arm: $(cat "$dir/stderr")"
   assert_present "$dir/home/state/lane-fill.check.sh" "arm: no shim"
-  assert_contains "$(cat "$dir/home/state/lane-fill.check.sh")" "fm-lane-fill.sh scan" "arm: shim does not run the scan"
+  assert_contains "$(cat "$dir/home/state/lane-fill.check.sh")" "fm-lane-fill.sh ensure" "arm: shim does not keep the dispatcher running"
   env "FM_HOME=$dir/home" bash "$dir/bin/fm-lane-fill.sh" disarm > /dev/null 2>&1 </dev/null
   assert_absent "$dir/home/state/lane-fill.check.sh" "disarm: shim left behind"
   pass "arm needs the config and registers the shim; disarm removes it"
@@ -329,8 +404,10 @@ test_off_and_invalid_config
 test_dry_run_logs_once_and_launches_nothing
 test_live_fills_only_named_merge_bound_ships_up_to_capacity
 test_capacity_gates
-test_deferral_stops_and_refusal_is_not_retried
+test_deferral_and_failure_limit
 test_dispatch_resolution
-test_live_batch_guard_and_report
-test_detached_batch_launches
+test_quota_gate
+test_daily_start_cap
+test_claim_held_by_a_live_holder
+test_loop_and_ensure
 test_arm_and_disarm
