@@ -17,7 +17,7 @@
 # Order of decisions for each line (every step may only ESCALATE, never answer):
 #   1. parse the line and synthesize a card (a recommendation, or none);
 #   2. captain holds or no recommendation -> escalate, no guessing;
-#   3. the guard rules below (the gaps the backtest found) -> escalate;
+#   3. the selected-action escalation classes below -> escalate;
 #   4. judge.py --opinion-only (its own hard rules plus the second opinion);
 #      in `on` mode a missing or disagreeing second opinion escalates;
 #   5. a cluster of lines that are one decision (same secondmate, same key
