@@ -1173,10 +1173,27 @@ fm_backend_rex_id_atom_valid() {  # <kind> <id>
 # dir, an unindexed target, or a meta rewritten or removed since the build -
 # falls back to the full scan, so the index can only make a lookup cheaper,
 # never different from a scan of a home that has not changed since the build.
+# An earlier-sorting meta is trusted only when its ctime is strictly older than
+# the build stamp's: any write, create, or rename into place sets ctime to the
+# current time, touch cannot set it back, and a ctime equal to the stamp's (one
+# coarse timestamp tick) is uncertain and scans.
 FM_BACKEND_META_INDEX=()
 FM_BACKEND_META_INDEX_STATE=''
 FM_BACKEND_META_INDEX_HIT=''
 FM_BACKEND_META_INDEX_STAMP=''
+FM_BACKEND_META_INDEX_STAMP_CTIME=''
+
+# fm_backend_ctimes_ns: prints the ctime of each <path> as integer nanoseconds,
+# one per line, from one stat exec; fails when any path cannot be read.
+fm_backend_ctimes_ns() {  # <path>...
+  local out
+  if [ "$(uname 2>/dev/null)" = Darwin ]; then
+    out=$(LC_ALL=C /usr/bin/stat -f '%.9Fc' "$@" 2>/dev/null) || return 1
+  else
+    out=$(LC_ALL=C stat -c '%.9Z' "$@" 2>/dev/null) || return 1
+  fi
+  printf '%s\n' "${out//./}"
+}
 
 # fm_meta_last_target_fields: sets FM_META_LAST_WINDOW and FM_META_LAST_TERMINAL
 # to the last window= and terminal= (else t3_thread_id=) values of <meta-file>, in one read,
@@ -1212,6 +1229,10 @@ fm_backend_meta_index_build() {  # <state-dir>
   # The stamp predates the scan, so any meta written after it reads as newer.
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
   FM_BACKEND_META_INDEX_STAMP=$(mktemp "${TMPDIR:-/tmp}/fm-meta-index.XXXXXX" 2>/dev/null) || FM_BACKEND_META_INDEX_STAMP=''
+  FM_BACKEND_META_INDEX_STAMP_CTIME=''
+  [ -z "$FM_BACKEND_META_INDEX_STAMP" ] \
+    || FM_BACKEND_META_INDEX_STAMP_CTIME=$(fm_backend_ctimes_ns "$FM_BACKEND_META_INDEX_STAMP") \
+    || FM_BACKEND_META_INDEX_STAMP_CTIME=''
   for meta in "$state"/*.meta; do
     [ -e "$meta" ] || continue
     fm_meta_last_target_fields "$meta" || continue
@@ -1228,6 +1249,7 @@ fm_backend_meta_index_build() {  # <state-dir>
 fm_backend_meta_index_clear() {
   [ -z "$FM_BACKEND_META_INDEX_STAMP" ] || rm -f "$FM_BACKEND_META_INDEX_STAMP"
   FM_BACKEND_META_INDEX_STAMP=''
+  FM_BACKEND_META_INDEX_STAMP_CTIME=''
   FM_BACKEND_META_INDEX=()
   FM_BACKEND_META_INDEX_STATE=''
 }
@@ -1240,7 +1262,8 @@ fm_backend_meta_index_clear() {
 # for a thread id that terminal= shadows answers too and the hit is re-read
 # against window, terminal-or-thread, or thread, the rule window_to_task scans by.
 fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
-  local target=$1 state=$2 mode=${3:-} tab=$'\t' entry rest meta='' kind
+  local target=$1 state=$2 mode=${3:-} tab=$'\t' entry rest meta='' kind ctimes ctime
+  local -a earlier=()
   FM_BACKEND_META_INDEX_HIT=''
   [ -n "$target" ] && [ -n "$FM_BACKEND_META_INDEX_STATE" ] || return 1
   [ "$FM_BACKEND_META_INDEX_STATE" = "$state" ] || return 1
@@ -1258,13 +1281,22 @@ fm_backend_meta_index_lookup() {  # <target> <state-dir> [any]
     break
   done
   [ -n "$meta" ] || return 1
-  # A scan returns the first matching meta, so an earlier meta created or
-  # rewritten since the build could beat the cached one: scan instead.
-  [ -n "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+  # A scan returns the first matching meta, so an earlier meta created,
+  # rewritten, or renamed into place since the build could beat the cached one:
+  # scan unless every earlier meta's ctime is strictly older than the stamp's.
+  [ -n "$FM_BACKEND_META_INDEX_STAMP_CTIME" ] || return 1
   for entry in "$state"/*.meta; do
     [ "$entry" != "$meta" ] || break
-    [ ! "$entry" -nt "$FM_BACKEND_META_INDEX_STAMP" ] || return 1
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    earlier+=("$entry")
   done
+  if [ "${#earlier[@]}" -gt 0 ]; then
+    ctimes=$(fm_backend_ctimes_ns "${earlier[@]}") || return 1
+    for ctime in $ctimes; do
+      case "$ctime" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$ctime" -lt "$FM_BACKEND_META_INDEX_STAMP_CTIME" ] || return 1
+    done
+  fi
   fm_meta_last_target_fields "$meta" || return 1
   [ "$FM_META_LAST_WINDOW" = "$target" ] || [ "$FM_META_LAST_TERMINAL" = "$target" ] \
     || { [ "$mode" = any ] && [ "$FM_META_LAST_THREAD" = "$target" ]; } || return 1

@@ -139,13 +139,15 @@ test_index_hit_reads_no_other_meta() {
   fm_write_meta "$state/november.meta" window=sess:w8:p8 terminal=term-november
   fm_write_meta "$state/oscar.meta" window=sess:w9:p9 t3_thread_id=thread-oscar
   fm_write_meta "$state/papa.meta" window=sess:w10:p10 terminal=term-papa t3_thread_id=thread-papa
-  fm_backend_meta_index_build "$state"
   # A FIFO meta that sorts first blocks any scan that opens it, so a lookup
-  # that finishes proves it never walked the other records.
+  # that finishes proves it never walked the other records. It exists before
+  # the build, and a second passes so its ctime is strictly older than the
+  # build stamp's, so the lookup trusts it without opening it; the build itself
+  # skips it because it is not a regular file.
   fifo="$state/0-block.meta"
   mkfifo "$fifo" || fail "could not create the blocking meta"
-  # Older than the build, so the lookup trusts it by mtime without opening it.
-  touch -t 200001010000 "$fifo"
+  sleep 1
+  fm_backend_meta_index_build "$state"
 
   ( fm_backend_meta_for_window sess:w5:p5 "$state" > "$out" ) &
   pid=$!
@@ -190,6 +192,40 @@ test_index_yields_to_earlier_changed_meta() {
   pass "an earlier meta created after the build wins over the cached hit"
 }
 
+# An earlier meta whose mtime predates the build can still be new to the index:
+# a record written to a temporary path before the build and renamed into place
+# after it, or rewritten within the build stamp's timestamp tick. Neither may
+# leave the cached later meta winning.
+test_index_yields_to_earlier_meta_with_old_mtime() {
+  local state="$TMP_ROOT/earlier-old/state" tmp
+  mkdir -p "$state"
+  tmp="$state/.alpha.meta.tmp"
+  printf 'window=sess:w2:p2\n' > "$tmp"
+  touch -t 200001010000 "$tmp"
+  fm_write_meta "$state/bravo.meta" window=sess:w2:p2
+  fm_backend_meta_index_build "$state"
+  mv "$tmp" "$state/alpha.meta"
+  [ "$(window_to_task sess:w2:p2 "$state")" = alpha ] \
+    || fail "a renamed-in earlier meta with an old mtime lost to the cached later meta"
+  [ "$(basename "$(fm_backend_meta_for_window sess:w2:p2 "$state")" .meta)" = alpha ] \
+    || fail "fm_backend_meta_for_window kept the cached later meta after a rename into place"
+  fm_backend_meta_index_clear
+
+  # Same tick: rewrite an existing earlier meta to name the target, then pin its
+  # mtime to the stamp's so no -nt comparison could see the change.
+  state="$TMP_ROOT/earlier-tick/state"
+  mkdir -p "$state"
+  fm_write_meta "$state/alpha.meta" window=sess:other:p0
+  fm_write_meta "$state/bravo.meta" window=sess:w3:p3
+  fm_backend_meta_index_build "$state"
+  fm_write_meta "$state/alpha.meta" window=sess:w3:p3
+  touch -r "$FM_BACKEND_META_INDEX_STAMP" "$state/alpha.meta"
+  [ "$(window_to_task sess:w3:p3 "$state")" = alpha ] \
+    || fail "an earlier meta rewritten with the stamp's mtime lost to the cached later meta"
+  fm_backend_meta_index_clear
+  pass "an earlier meta renamed in or rewritten at the stamp's mtime still wins over the cached hit"
+}
+
 # A wake-and-rearm cycle builds the index, so the watcher's exit must drop the
 # stamp it created or every wake leaves one fm-meta-index.* file in TMPDIR.
 test_watcher_exit_removes_index_stamp() {
@@ -212,6 +248,7 @@ test_watcher_exit_removes_index_stamp() {
 
 test_index_matches_scan
 test_index_yields_to_earlier_changed_meta
+test_index_yields_to_earlier_meta_with_old_mtime
 test_index_falls_back_when_home_changes
 test_index_hit_reads_no_other_meta
 test_watcher_exit_removes_index_stamp
