@@ -1867,9 +1867,10 @@ test_github_enterprise_hosts() {
 # exits on a later check's wake without the poll's result.
 run_watcher_bounded() {
   local home=$1 fakebin=$2 check_interval=${FM_TEST_CHECK_INTERVAL:-0} watch_root=${FM_TEST_WATCH_ROOT:-$ROOT}
-  local watch=${FM_TEST_WATCH_SCRIPT:-$WATCH} check_timeout_env=(-u FM_CHECK_TIMEOUT) home_env=("FM_HOME=$home") case_dir
+  local watch=${FM_TEST_WATCH_SCRIPT:-$WATCH} check_timeout_env=(-u FM_CHECK_TIMEOUT) check_kill_after_env=(-u FM_CHECK_KILL_AFTER) home_env=("FM_HOME=$home") case_dir
   case_dir=$(dirname "$home")
   [ -z "${FM_TEST_CHECK_TIMEOUT:-}" ] || check_timeout_env=("FM_CHECK_TIMEOUT=$FM_TEST_CHECK_TIMEOUT")
+  [ -z "${FM_TEST_CHECK_KILL_AFTER:-}" ] || check_kill_after_env=("FM_CHECK_KILL_AFTER=$FM_TEST_CHECK_KILL_AFTER")
   # FM_TEST_WATCH_HOME_VIA_ROOT=1 reaches the home only through FM_ROOT_OVERRIDE, with FM_HOME unset.
   if [ "${FM_TEST_WATCH_HOME_VIA_ROOT:-0}" = 1 ]; then
     home_env=()
@@ -1877,7 +1878,7 @@ run_watcher_bounded() {
   fi
   shift 2
   perl -MPOSIX=WNOHANG -MTime::HiRes=time,sleep -e 'my $pause=shift; my $left=shift; my $stop=shift; my $pid=fork; die unless defined $pid; if (!$pid) { exec @ARGV } my $last=time; while (waitpid($pid, WNOHANG) == 0) { my $now=time; my $spent=$now - $last; $last=$now; unless (length $pause && -e $pause) { $left -= $spent; $left = 1 if length $stop && -e $stop && $left > 1; $stop = "" if length $stop && -e $stop } if ($left <= 0) { kill "TERM", $pid; waitpid $pid, 0; exit 124 } sleep 0.02 } exit($? >> 8)' \
-    "${FM_TEST_WATCH_BOUND_PAUSE:-}" "${FM_TEST_WATCH_BOUND:-60}" "${FM_TEST_WATCH_STOP_WHEN:-}" env -u FM_HOME "${check_timeout_env[@]}" \
+    "${FM_TEST_WATCH_BOUND_PAUSE:-}" "${FM_TEST_WATCH_BOUND:-60}" "${FM_TEST_WATCH_STOP_WHEN:-}" env -u FM_HOME "${check_timeout_env[@]}" "${check_kill_after_env[@]}" \
       ${home_env[@]+"${home_env[@]}"} FM_ROOT_OVERRIDE="$watch_root" FM_CHECK_INTERVAL="$check_interval" \
       FM_TEST_GH_LOG="$case_dir/gh.log" FM_TEST_GLAB_LOG="$case_dir/glab.log" \
       FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" FM_TEST_GERRIT_AXI_LOG="$case_dir/gerrit-axi.log" \
@@ -3069,7 +3070,7 @@ SH
 # TERM leaves the installed timeout waiting for the whole check, which held a
 # watcher sweep for the check's own lifetime.
 test_term_ignoring_custom_check_is_still_cut() {
-  local backend dir state rc force_fallback started elapsed
+  local backend dir state rc force_fallback started elapsed kill_after=4
   for backend in installed-timeout fallback-timeout; do
     dir=$(make_case "term-ignoring-custom-check-$backend")
     state="$dir/home/state"
@@ -3087,11 +3088,14 @@ SH
 
     rc=0
     started=$SECONDS
-    FM_TEST_CHECK_TIMEOUT=1 FM_CHECK_FORCE_FALLBACK="$force_fallback" FM_TEST_WATCH_BOUND=25 \
+    FM_TEST_CHECK_TIMEOUT=1 FM_TEST_CHECK_KILL_AFTER="$kill_after" \
+      FM_CHECK_FORCE_FALLBACK="$force_fallback" FM_TEST_WATCH_BOUND=25 \
       run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" || rc=$?
     elapsed=$((SECONDS - started))
     [ "$rc" -eq 0 ] || fail "$backend watcher did not stop on the TERM-ignoring check (rc=$rc, ${elapsed}s): $(cat "$dir/watch.err")"
     [ "$elapsed" -lt 15 ] || fail "$backend watcher waited ${elapsed}s on a check bounded at 1s"
+    [ "$elapsed" -ge "$kill_after" ] \
+      || fail "$backend watcher skipped the configured ${kill_after}s TERM-to-KILL grace (${elapsed}s total)"
     grep -qxF "check: $state/custom.check.sh: finding before the cut timed out after 1s" "$dir/watch.out" \
       || fail "$backend watcher did not report the TERM-ignoring check as cut: $(cat "$dir/watch.out")"
     ! grep -qF 'finding after the cut' "$dir/watch.out" || fail "$backend watcher let the check run past its timeout"
