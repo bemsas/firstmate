@@ -131,7 +131,7 @@ test_dry_run_logs_once_and_launches_nothing() {
   ready_rows "$dir" t1,ship,app
   scan "$dir"
   scan "$dir"
-  assert_contains "$(log_of "$dir")" "would start t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" \
+  assert_contains "$(log_of "$dir")" "would start t1 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --harness claude" \
     "dry-run: planned launch not logged"
   assert_equals 1 "$(grep -c 'would start t1' "$dir/home/state/lane-fill.log")" "dry-run: the plan was logged every pass"
   assert_absent "$dir/spawn.args" "dry-run: a worker was launched"
@@ -158,8 +158,8 @@ test_live_fills_only_named_merge_bound_ships_up_to_capacity() {
     noproject,ship,missing t1,ship,app t2,ship,other t3,ship,app
   scan "$dir"
   expect_code 0 "$SCAN_RC" "live: scan"
-  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --base-branch dev --harness claude
-t2 $dir/home/projects/other --mode no-mistakes --yolo off --harness claude" "$(spawns_of "$dir")" \
+  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --base-branch dev --harness claude
+t2 $dir/home/projects/other --mode no-mistakes --yolo off --upstream-consent=github.com/o/r --harness claude" "$(spawns_of "$dir")" \
     "live: wrong launches (only named merge-bound ships, in order, up to 2 free lanes)"
   assert_contains "$(log_of "$dir")" "skip nobrief-skip: no prepared brief" "live: missing brief not named"
   assert_contains "$(log_of "$dir")" "skip nocontract: the brief has no merge-bound Delivery contract line" \
@@ -222,7 +222,7 @@ test_dispatch_resolution() {
     > "$dir/home/data/t2/dispatch-resolution.json"
   ready_rows "$dir" t1,ship,app t2,ship,app t3,ship,app
   scan "$dir"
-  assert_equals "t2 $dir/home/projects/app --mode direct-PR --yolo on --harness claude --model claude-opus-5-5 --effort high" \
+  assert_equals "t2 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --harness claude --model claude-opus-5-5 --effort high" \
     "$(spawns_of "$dir")" "dispatch: only a clear claude selection launches, with its model and effort"
   assert_contains "$(log_of "$dir")" "skip t1: crew dispatch is active and its resolution does not select claude" \
     "dispatch: non-claude selection not named"
@@ -230,7 +230,7 @@ test_dispatch_resolution() {
   printf '{"task":"t1","status":"clear","profile":{"harness":"claude"}}\n' > "$dir/home/data/t1/dispatch-resolution.json"
   scan "$dir"
   scan "$dir"
-  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" "$(sed -n 2p "$dir/spawn.args")" \
+  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --harness claude" "$(sed -n 2p "$dir/spawn.args")" \
     "dispatch: a skipped task did not launch once its resolution selected claude"
   assert_equals 1 "$(grep -c 'skip t3:' "$dir/home/state/lane-fill.log")" "dispatch: the same skip was logged every pass"
   pass "with crew dispatch active only a clear claude resolution launches, with its model and effort"
@@ -366,7 +366,7 @@ test_loop_and_ensure() {
   done
   pid=$(cat "$dir/home/state/.lane-fill.loop" 2>/dev/null)
   assert_present "$dir/home/state/.lane-fill.loop" "loop: ensure did not start the dispatcher"
-  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude" "$(spawns_of "$dir")" \
+  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --harness claude" "$(spawns_of "$dir")" \
     "loop: the dispatcher did not start the ready task"
   assert_equals "lane-fill: started 1, failed 0, closed 1 idle pane(s); see state/lane-fill.log" "$(cat "$dir/relayed")" \
     "loop: the summary was not relayed exactly once"
@@ -403,13 +403,37 @@ test_ship_branch_prefix() {
   printf 'Ship branch: team/other\n' >> "$dir/home/data/t4/brief.md"
   ready_rows "$dir" t1,ship,app t2,ship,app t3,ship,app t4,ship,app
   scan "$dir"
-  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude
-t2 $dir/home/projects/app --mode direct-PR --yolo on --branch-prefix=team/ --harness claude
-t3 $dir/home/projects/app --mode direct-PR --yolo on --branch-prefix= --harness claude" "$(spawns_of "$dir")" \
+  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --harness claude
+t2 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --branch-prefix=team/ --harness claude
+t3 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --branch-prefix= --harness claude" "$(spawns_of "$dir")" \
     "prefix: the brief's ship-branch prefix was not forwarded"
   assert_contains "$(log_of "$dir")" "skip t4: the brief's ship branch does not end with the task id" \
     "prefix: a mismatched ship branch was not skipped"
   pass "a brief's non-default ship-branch prefix, empty included, reaches fm-spawn"
+}
+
+test_consent_and_claude_accounts() {
+  local dir
+  dir=$(make_case consent)
+  live "$dir"
+  brief "$dir" t1
+  ready_rows "$dir" t1,ship,app
+  scan "$dir"
+  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --upstream-consent=github.com/o/r --harness claude" \
+    "$(spawns_of "$dir")" "consent: the brief's upstream-consent was not forwarded"
+
+  dir=$(make_case accounts)
+  live "$dir"
+  printf 'ordinary\n' > "$dir/home/config/claude-accounts"
+  brief "$dir" t1
+  ready_rows "$dir" t1,ship,app
+  scan "$dir"
+  scan "$dir"
+  assert_absent "$dir/spawn.args" "accounts: started without an --account choice"
+  assert_equals 1 "$(grep -c 'hold: config/claude-accounts is declared' "$dir/home/state/lane-fill.log")" \
+    "accounts: the hold was not logged exactly once"
+  assert_equals "" "$(cat "$dir/home/state/.lane-fill.failures" 2>/dev/null)" "accounts: the hold counted as failed starts"
+  pass "the brief's upstream consent reaches fm-spawn, and a declared Claude account list holds the dispatcher"
 }
 
 test_arm_and_disarm() {
@@ -442,3 +466,4 @@ test_claim_held_by_a_live_holder
 test_loop_and_ensure
 test_arm_and_disarm
 test_ship_branch_prefix
+test_consent_and_claude_accounts

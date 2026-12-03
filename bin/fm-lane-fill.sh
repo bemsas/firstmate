@@ -31,6 +31,10 @@
 #     `quota-provider claude`. It must name claude with an all-models runway of
 #     through_reset or projected_exhaustion; none, unknown, or exhausted_now
 #     starts nothing.
+#   - accounts: a home that declares config/claude-accounts starts nothing,
+#     because every Claude spawn there needs an --account chosen by the
+#     quota-array-dispatch skill's gates and ranking, which can end in a
+#     decision for firstmate or the captain.
 #   - daily cap: starts per UTC day in this home stay under twice the lane
 #     target (cap.target, or lanes.count plus verdict.free_lanes when the
 #     capacity has no fixed target); FM_LANE_FILL_DAILY_CAP overrides it.
@@ -48,6 +52,9 @@
 #     bin/fm-project-mode.sh reads, which supplies --yolo;
 #   - every Setup `Base branch: <branch>` line in the brief agrees, and that
 #     branch is passed as --base-branch;
+#   - an `upstream-consent=<scope>` token on the Delivery contract line is
+#     passed as --upstream-consent=<scope>, so the spawn's agreement check
+#     sees the same one-task consent;
 #   - a `Ship branch: <prefix><id>` line, when present, ends with the task id,
 #     and any prefix other than the default fm/ (an empty one included) is
 #     passed as --branch-prefix=<prefix>;
@@ -63,7 +70,8 @@
 # (state/.lane-fill.skipped) and checked again on every pass. Rows are taken in
 # the order tasks-axi ready prints them. The start is
 # `bin/fm-spawn.sh <id> <project> --mode <mode> --yolo <on|off>
-# [--base-branch <b>] [--branch-prefix=<p>] --harness claude [--model <m>]
+# [--upstream-consent=<c>] [--base-branch <b>] [--branch-prefix=<p>]
+# --harness claude [--model <m>]
 # [--effort <e>]` and
 # nothing else, so every refusal fm-spawn owns still applies.
 #
@@ -219,7 +227,7 @@ ready_ships() {
 # plan_one <id> <repo>: print `<id>\t<stamp>\t<project>\t<args>` for a task that
 # may start now, or log why not and return 1.
 plan_one() {
-  local id=$1 repo=$2 brief stamp mode bases base posture yolo project rec harness model effort branch prefix=
+  local id=$1 repo=$2 brief stamp mode bases base posture yolo project rec harness model effort branch prefix='' consent
   fm_pr_task_id_valid "$id" || return 1
   [ ! -e "$STATE/$id.meta" ] || return 1
   brief="$DATA/$id/brief.md"
@@ -239,6 +247,7 @@ plan_one() {
     skip "$id" "$stamp" "the brief has no merge-bound Delivery contract line"
     return 1
   fi
+  consent=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]upstream-consent=\([^ ]*\).*$/\1/p' "$brief" | head -n 1)
   bases=$(sed -n 's/^Base branch: \([^[:space:]][^[:space:]]*\)$/\1/p' "$brief" | sort -u)
   if [ "$(printf '%s' "$bases" | grep -c .)" -gt 1 ]; then
     skip "$id" "$stamp" "the brief names more than one base branch"
@@ -279,8 +288,9 @@ plan_one() {
     model=$(jq -r '.profile.model // ""' "$rec" 2>/dev/null) || model=
     effort=$(jq -r '.profile.effort // ""' "$rec" 2>/dev/null) || effort=
   fi
-  printf '%s\t%s\t%s\t--mode %s --yolo %s%s%s --harness claude%s%s\n' "$id" "$stamp" "$project" "$mode" "$yolo" \
-    "${base:+ --base-branch $base}" "$prefix" "${model:+ --model $model}" "${effort:+ --effort $effort}"
+  printf '%s\t%s\t%s\t--mode %s --yolo %s%s%s%s --harness claude%s%s\n' "$id" "$stamp" "$project" "$mode" "$yolo" \
+    "${consent:+ --upstream-consent=$consent}" "${base:+ --base-branch $base}" "$prefix" \
+    "${model:+ --model $model}" "${effort:+ --effort $effort}"
 }
 
 # claim <id>: take the task's claim atomically; a claim whose holder is gone is
@@ -385,6 +395,9 @@ pass() {
     elif [ "$runway" != through_reset ] && [ "$runway" != projected_exhaustion ]; then
       free=0
       hold "claude quota runway is ${runway:-unreadable}"
+    elif [ -e "$CONFIG_DIR/claude-accounts" ]; then
+      free=0
+      hold "config/claude-accounts is declared, so each start needs an --account that quota-array-dispatch chooses; firstmate dispatches here"
     elif [ "$used" -ge "$daily" ]; then
       free=0
       hold "daily start cap reached ($used of $daily)"
@@ -505,10 +518,16 @@ action_ensure() {
   esac
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || return 0
   if ! loop_alive; then
+    # The loop must leave the check's process group: the watcher stops what is
+    # left of that group when the check returns.
     if command -v setsid >/dev/null 2>&1; then
       setsid nohup bash "$SCRIPT_DIR/fm-lane-fill.sh" loop </dev/null >/dev/null 2>&1 &
+    elif command -v perl >/dev/null 2>&1; then
+      nohup perl -MPOSIX -e 'POSIX::setsid() != -1 or exit 126; exec @ARGV or exit 127' \
+        bash "$SCRIPT_DIR/fm-lane-fill.sh" loop </dev/null >/dev/null 2>&1 &
     else
-      nohup bash "$SCRIPT_DIR/fm-lane-fill.sh" loop </dev/null >/dev/null 2>&1 &
+      printf 'fm-lane-fill: neither setsid nor perl can detach the dispatcher here; it was not started\n' >&2
+      return 1
     fi
   fi
   print_report

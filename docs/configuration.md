@@ -1055,7 +1055,8 @@ Each pass reads its gates fresh and starts nothing unless all of them pass:
 - the home has started fewer tasks today (UTC) than twice its lane target.
 
 A task starts only when `tasks-axi ready` lists it as a ship, it has no task record yet, its `data/<id>/brief.md` carries a `Delivery contract: mode=` line, and its repo is a registered project clone whose standing posture supplies `--yolo`.
-An active crew dispatch must have resolved the task to the claude harness.
+An active crew dispatch must have resolved the task to the claude harness, and the brief's `Ship branch:` prefix and `upstream-consent=` token are passed through to the spawn.
+A home that declares `config/claude-accounts` starts nothing, because each Claude spawn there needs the account that [quota-array dispatch](../.agents/skills/quota-array-dispatch/SKILL.md) chooses.
 The dispatcher takes an atomic claim on the task before the spawn, and gives a brief up after two failed starts until the brief changes.
 Every start is an ordinary `bin/fm-spawn.sh` call with `--harness claude`, so its host gate, lane gate, and every other refusal still apply, and a deferral leaves the rest queued.
 In `live` the dispatcher also runs `bin/fm-pane-retire.sh --apply`, which owns the proof that an idle pane holds no unlanded work ([finished-worker pane retirement](#finished-worker-pane-retirement-configpane-retire)); a closed pane keeps its task record, so a fixed cap counts the lane until teardown after landing, which [`config/auto-land`](#park-on-review) performs at merge.
