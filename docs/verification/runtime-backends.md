@@ -859,13 +859,13 @@ That is the launch-prompt backstop: the same spawn's record classified `busy fm-
 
 ## Codex hook trust
 
-Verified 2026-10-21 on codex-cli 0.163.0, Linux x86_64.
+Verified 2026-12-02 on codex-cli 0.172.0, Linux x86_64.
 Worker and scout launches use `bin/fm-codex-worker.py`; its header owns the private-home files, settings and trust lifecycle.
 Secondmate and primary launches retain their existing hook-review policy.
 The worker's turn-end notification remains on the launch command.
 
 The live guard uses the installed Codex CLI and a loopback Responses fixture to drive actual tool calls without provider tokens or credentials.
-It verifies execution before and after denied calls, rejects protected writes and worktree administration, and checks private-home cleanup leaves symlink targets intact.
+It verifies execution before and after denied calls, rejects worktree administration, and checks private-home cleanup leaves symlink targets intact.
 An inert fake Git executable prevents a regression from reaching real worktree administration.
 
 ```sh
@@ -873,10 +873,10 @@ FM_CODEX_HOOK_LAYER_LIVE=1 bash bin/fm-test-run.sh tests/fm-codex-hook-layer-liv
 ```
 
 ```text
-ok - codex-cli 0.163.0: generated guard trusted; ordinary commands run before and after denied calls
-ok - codex-cli 0.163.0: vendor write and worktree administration blocked by real PreToolUse
-ok - codex-cli 0.163.0: unrelated hook untrusted; auth symlink never opened by setup; safety settings preserved
-ok - codex-cli 0.163.0: private home removed without touching auth or rule targets
+ok - codex-cli 0.172.0: generated guard trusted; ordinary commands run before and after denied calls
+ok - codex-cli 0.172.0: worktree administration blocked by real PreToolUse
+ok - codex-cli 0.172.0: unrelated hook untrusted; auth symlink never opened by setup; safety settings preserved
+ok - codex-cli 0.172.0: private home removed without touching auth or rule targets
 ```
 
 The guard runs by default when Codex is installed and reports its version on failure.
