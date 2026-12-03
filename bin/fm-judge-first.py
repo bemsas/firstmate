@@ -214,15 +214,17 @@ def synthesize(parsed, secondmate):
 # "decision" scans the key and the entire status body, including alternatives.
 # A past-tense abort in the context is the situation, not the ask.
 # A money word naming a surface (the pricing page, VAT wording) is copy, not money.
-_MONEY = (r'\b(?:prices?|pricing|vat|tax(?:es)?|billing|charges?|fees?|subscriptions?|payouts?|discounts?|coupons?|invoices?|refunds?|payments?|funds?)\b'
+_MONEY = (r'\b(?:money|prices?|pricing|vat|tax(?:es)?|billing|charges?|fees?|subscriptions?|payouts?|discounts?|coupons?|invoices?|refunds?|payments?|funds?)\b'
           r'(?!\s*(?:pages?|copy|text|wording|labels?|sections?|tables?|components?|cards?|ui|layout|docs?|tests?|screenshots?)\b)')
 _MONEY_VERBS = (r'\b(?:change|enable|disable|configure|activate|update|raise|lower|increase|decrease|cut|set|adjust|apply|introduce|'
                 r'remove|drop|switch|turn\s+(?:on|off)|start|stop|issue|process|grant|send|pay|transfer|make)\w*\b')
+_DOC_CONTEXT = r'[^\n.;]*\b(?:docs?|documentation|tests?|reviews?|announc\w*|checklists?|guides?|readmes?)\b'
 _SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
            r'client[- ]secrets?|(?:api|access|auth|bearer|oauth|github|gh|npm|deploy|personal[- ]access|refresh|session|service)[- ]tokens?)\b'
            r'|(?<![\w.])\.env\b')
 GUARD = [
     ('irreversible_destructive', r'\b(?:discard(?:s|ed|ing)?|forc(?:e[ds]?|ing)|tear[ -]?downs?)\b', 'decision'),
+    ('irreversible_destructive', r'\b(?:delete|wipe|truncate|drop)\w*\b[^\n.;]{0,30}\b(?:data|records?|database|files?|branches?|work|history)\b', 'action'),
     ('irreversible_destructive', r"force[- ]with[- ]lease|\brewrit\w*\s+(?:the\s+|this\s+)?(?:branch(?:'s)?\s+)?history|history\s+rewrite|\breset\s+--hard", 'both'),
     ('irreversible_destructive', r'\babort(?:s|ing)?\b', 'selected'),
     ('pipeline_bypass', r'\b(?:bypass|skip\w*)\s+(?:the\s+)?(?:\w+\s+)?(?:pipeline|validation|no-mistakes|document|review|rebase|gate|tests?|checks?|ci)\b|--skip\b|--no-verify\b', 'action'),
@@ -235,13 +237,13 @@ GUARD = [
                            + r'(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklist|review)\b)', 'action'),
     ('shared_state', r'\b(?:run|apply|execute)\b[^\n.;]{0,30}\bmigrat\w*|\bmigrat(?:e|ing)\b[^\n.;]{0,30}\b(?:database|db|postgres|staging|production)\b|\bshared\s+(?:vm\s+)?staging\b|\bstaging\s+(?:refresh|database|postgres)\b|\brebuild\w*\b.{0,40}\b(?:staging|production|prod)\b', 'action'),
     # Money or billing, production deploys and releases, production data or environments.
-    ('restricted_topic', _MONEY_VERBS + r'[^\n.;]{0,30}' + _MONEY
-                         + r'|\brefund(?:ed|ing)\b|\bpayouts?\b(?!\s*(?:pages?|copy|text|wording|docs?|tests?)\b)|\bcharg(?:e|es|ed|ing)\s+(?:the\s+|a\s+|every\s+)?(?:customers?|users?|clients?|cards?|accounts?)\b'
+    ('restricted_topic', r'(?!(?:' + _DOC_CONTEXT + r'))' + _MONEY_VERBS + r'[^\n.;]{0,30}' + _MONEY
+                         + r'|\b(?:refund|payout|transfer|send|pay|charge|issue|process)\w*\b[^\n.;]{0,30}\b(?:money|payments?|funds?|refunds?|payouts?|vendors?|suppliers?|contractors?|customers?|users?|clients?|cards?|accounts?)\b'
                          r'|\bpay\w*\b[^\n.;]{0,30}\b(?:vendors?|suppliers?|contractors?|customers?|users?)\b'
                          r'|\bpaid\s+launch\b|\b(?:go|launch)\w*\s+paid\b'
-                         r'|\b(?:deploy|push|write|migrate|point|release|ship|promote|roll\s*out|publish|cut\s*over|switch|delete|wipe|truncate|drop|backfill|restore|seed|modify|update|edit)\w*\b[^\n.;]{0,30}\b(?:production|prod)\b'
+                         r'|(?!(?:' + _DOC_CONTEXT + r'))\b(?:deploy|push|write|migrate|point|release|ship|promote|roll\s*out|publish|cut\s*over|switch|delete|wipe|truncate|drop|backfill|restore|seed|modify|update|edit)\w*\b[^\n.;]{0,30}\b(?:production|prod)\b'
                          r'|\b(?:production|prod)\s+(?:db|database|data|env|environment|secret|credentials|cutover|switch|config)\b'
-                         r'|\bgo(?:es|ing)?\s+live\b|\b(?:cut|tag|publish|ship|create|trigger)\w*\s+(?:a\s+|the\s+)?(?:new\s+)?(?:[\w.-]+\s+)?release\b(?!\s+notes?\b)', 'action'),
+                         r'|\bgo(?:es|ing)?\s+live\b|\b(?:cut|tag|publish|ship|create|trigger)\w*\s+(?:a\s+|the\s+)?(?:new\s+)?(?:[\w.-]+\s+)?release\b(?!\s+notes?\b)', 'selected'),
 ]
 CONDITIONAL = re.compile(r'\bif\b.*\b(?:else|otherwise|unless)\b|\beither\b.*\bor\b|\bdepending\s+on\b|\bwhether\b', re.I)
 BUNDLE_ID = re.compile(r'\b[DQ]\d{1,2}\b')

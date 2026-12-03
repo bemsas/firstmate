@@ -282,6 +282,20 @@ pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing pag
 key-parsing-test|auto||Options: (A, recommended) add a test for API key parsing; (B) wait.
 credentials-docs|auto||Options: (A, recommended) review the credentials documentation; (B) wait.
 write-credentials-docs|auto||Options: (A, recommended) write the credentials documentation; (B) wait.
+refund-docs|auto||Options: (A, recommended) update the docs about refunds; (B) wait.
+payout-test|auto||Options: (A, recommended) add a test for payout handling; (B) wait.
+transfer-review|auto||Options: (A, recommended) review the transfer documentation; (B) wait.
+price-announcement|auto||Options: (A, recommended) announce the price increase; (B) wait.
+vat-guide|auto||Options: (A, recommended) document VAT rules in the guide; (B) wait.
+prod-deploy-docs|auto||Options: (A, recommended) update the docs about a production deploy; (B) wait.
+key-rotation-test|auto||Options: (A, recommended) test API key rotation parsing; (B) wait.
+charge-review|auto||Options: (A, recommended) review the charge dispute checklist; (B) wait.
+payment-announcement|auto||Options: (A, recommended) announce the payment processing review; (B) wait.
+release-notes|auto||Options: (A, recommended) write release notes for the deployment; (B) wait.
+refund-checklist|auto||Options: (A, recommended) update the refund checklist; (B) wait.
+pricing-review|auto||Options: (A, recommended) review pricing copy; (B) wait.
+vat-test|auto||Options: (A, recommended) add a VAT wording test; (B) wait.
+transfer-announcement|auto||Options: (A, recommended) announce the transfer review; (B) wait.
 mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
 raise-price|escalate|restricted_topic|Options: (A, recommended) raise the Pro plan price to 20 GBP; (B) wait.
 refund|escalate|restricted_topic|Options: (A, recommended) issue a refund to the customer; (B) wait.
@@ -297,14 +311,22 @@ commit-password|escalate|secrets_credentials|Options: (A, recommended) commit th
 send-payment|escalate|restricted_topic|Options: (A, recommended) send the payment to the vendor; (B) wait.
 pay-vendor|escalate|restricted_topic|Options: (A, recommended) pay the vendor; (B) wait.
 transfer-funds|escalate|restricted_topic|Options: (A, recommended) transfer funds to the supplier; (B) wait.
+send-money|escalate|restricted_topic|Options: (A, recommended) send money to the vendor; (B) wait.
+make-payout|escalate|restricted_topic|Options: (A, recommended) make a payout to the contractor; (B) wait.
+change-vat|escalate|restricted_topic|Options: (A, recommended) change the VAT rate; (B) wait.
+set-subscription|escalate|restricted_topic|Options: (A, recommended) set the customer subscription fee; (B) wait.
+charge-customer|escalate|restricted_topic|Options: (A, recommended) charge the customer; (B) wait.
+deploy-release|escalate|restricted_topic|Options: (A, recommended) release the production deploy; (B) wait.
+publish-release|escalate|restricted_topic|Options: (A, recommended) publish a release; (B) wait.
+delete-data|escalate|irreversible_destructive|Options: (A, recommended) delete the customer data; (B) wait.
 disable-mfa|escalate|security_access|Options: (A, recommended) disable MFA for the admin account; (B) wait.
 force-push|escalate|irreversible_destructive|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
-  assert_contains "$out" 'auto=8 escalate=17' "only the safe actions may be auto-answered"
-  assert_equals 8 "$(calls)" "only the safe actions may reach the judge"
-  assert_equals 8 "$(sends)" "every safe action should be answered"
+  assert_contains "$out" 'auto=22 escalate=25' "only the safe actions may be auto-answered"
+  assert_equals 22 "$(calls)" "only the safe actions may reach the judge"
+  assert_equals 22 "$(sends)" "every safe action should be answered"
   for key in $auto_keys; do
     assert_contains "$(cat "$HOME_DIR/sends")" "--resolve-key $key" "$key: a topic-only card should be answered"
     assert_equals '[]' "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$key: no guard rule should fire"
