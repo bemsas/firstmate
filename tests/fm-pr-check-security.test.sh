@@ -1867,9 +1867,20 @@ test_github_enterprise_hosts() {
 # exits on a later check's wake without the poll's result.
 run_watcher_bounded() {
   local home=$1 fakebin=$2 check_interval=${FM_TEST_CHECK_INTERVAL:-0} watch_root=${FM_TEST_WATCH_ROOT:-$ROOT}
-  local watch=${FM_TEST_WATCH_SCRIPT:-$WATCH} check_timeout_env=(-u FM_CHECK_TIMEOUT) home_env=("FM_HOME=$home") case_dir
+  local watch=${FM_TEST_WATCH_SCRIPT:-$WATCH} home_env=("FM_HOME=$home") case_dir
+  # env reads options only until its first NAME=VALUE, so every -u comes first.
+  local -a check_unset_env=() check_set_env=()
   case_dir=$(dirname "$home")
-  [ -z "${FM_TEST_CHECK_TIMEOUT:-}" ] || check_timeout_env=("FM_CHECK_TIMEOUT=$FM_TEST_CHECK_TIMEOUT")
+  if [ -n "${FM_TEST_CHECK_TIMEOUT:-}" ]; then
+    check_set_env+=("FM_CHECK_TIMEOUT=$FM_TEST_CHECK_TIMEOUT")
+  else
+    check_unset_env+=(-u FM_CHECK_TIMEOUT)
+  fi
+  if [ -n "${FM_TEST_CHECK_KILL_AFTER:-}" ]; then
+    check_set_env+=("FM_CHECK_KILL_AFTER=$FM_TEST_CHECK_KILL_AFTER")
+  else
+    check_unset_env+=(-u FM_CHECK_KILL_AFTER)
+  fi
   # FM_TEST_WATCH_HOME_VIA_ROOT=1 reaches the home only through FM_ROOT_OVERRIDE, with FM_HOME unset.
   if [ "${FM_TEST_WATCH_HOME_VIA_ROOT:-0}" = 1 ]; then
     home_env=()
@@ -1877,7 +1888,7 @@ run_watcher_bounded() {
   fi
   shift 2
   perl -MPOSIX=WNOHANG -MTime::HiRes=time,sleep -e 'my $pause=shift; my $left=shift; my $stop=shift; my $pid=fork; die unless defined $pid; if (!$pid) { exec @ARGV } my $last=time; while (waitpid($pid, WNOHANG) == 0) { my $now=time; my $spent=$now - $last; $last=$now; unless (length $pause && -e $pause) { $left -= $spent; $left = 1 if length $stop && -e $stop && $left > 1; $stop = "" if length $stop && -e $stop } if ($left <= 0) { kill "TERM", $pid; waitpid $pid, 0; exit 124 } sleep 0.02 } exit($? >> 8)' \
-    "${FM_TEST_WATCH_BOUND_PAUSE:-}" "${FM_TEST_WATCH_BOUND:-60}" "${FM_TEST_WATCH_STOP_WHEN:-}" env -u FM_HOME "${check_timeout_env[@]}" \
+    "${FM_TEST_WATCH_BOUND_PAUSE:-}" "${FM_TEST_WATCH_BOUND:-60}" "${FM_TEST_WATCH_STOP_WHEN:-}" env -u FM_HOME ${check_unset_env[@]+"${check_unset_env[@]}"} ${check_set_env[@]+"${check_set_env[@]}"} \
       ${home_env[@]+"${home_env[@]}"} FM_ROOT_OVERRIDE="$watch_root" FM_CHECK_INTERVAL="$check_interval" \
       FM_TEST_GH_LOG="$case_dir/gh.log" FM_TEST_GLAB_LOG="$case_dir/glab.log" \
       FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" FM_TEST_GERRIT_AXI_LOG="$case_dir/gerrit-axi.log" \
@@ -2916,6 +2927,7 @@ test_custom_snapshot_cleanup_on_signal() {
   chmod 0700 "$state/custom.check.sh"
   cat > "$dir/fakebin/timeout" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" != -k ] || shift 2
 shift
 "$@" &
 child=$!
@@ -3001,6 +3013,7 @@ SH
     if [ "$backend" = installed-timeout ]; then
       cat > "$fakebin/timeout" <<'SH'
 #!/usr/bin/env bash
+[ "${1:-}" != -k ] || shift 2
 shift
 exec "$@"
 SH
@@ -3061,6 +3074,65 @@ SH
     ! grep -qF 'finding after the cut' "$dir/watch.out" || fail "$backend watcher let the check run past its timeout"
   done
   pass "a timed-out custom check surfaces its timeout and earlier output on installed and fallback timeout paths"
+}
+
+# A check whose processes ignore TERM must still be cut near its bound: a plain
+# TERM leaves the installed timeout waiting for the whole check, which held a
+# watcher sweep for the check's own lifetime.
+test_term_ignoring_custom_check_is_still_cut() {
+  local backend dir state rc force_fallback started elapsed kill_after=4 child_pid term_at finished grace
+  for backend in installed-timeout fallback-timeout; do
+    dir=$(make_case "term-ignoring-custom-check-$backend")
+    state="$dir/home/state"
+    cat > "$state/custom.check.sh" <<'SH'
+#!/usr/bin/env bash
+# Survive TERM, but record when it arrived, so the test can time the grace
+# between the cut's TERM and its KILL apart from watcher startup.
+trap 'perl -MTime::HiRes=time -e "printf q(%.3f), time" > "$FM_TEST_TERM_AT"' TERM
+printf 'finding before the cut\n'
+# The child ignores TERM, so only the kill reaches it.
+(trap '' TERM; exec sleep 30) &
+child=$!
+printf '%s\n' "$child" > "$FM_TEST_DESCENDANT_PID"
+while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+printf 'finding after the cut\n'
+SH
+    chmod 0700 "$state/custom.check.sh"
+    FM_HOME="$dir/home" "$REGISTER" custom >/dev/null || fail "could not register $backend TERM-ignoring check"
+    force_fallback=0
+    [ "$backend" = installed-timeout ] || force_fallback=1
+
+    rc=0
+    started=$SECONDS
+    FM_TEST_CHECK_TIMEOUT=1 FM_TEST_CHECK_KILL_AFTER="$kill_after" \
+      FM_CHECK_FORCE_FALLBACK="$force_fallback" FM_TEST_WATCH_BOUND=25 \
+      FM_TEST_DESCENDANT_PID="$dir/descendant.pid" FM_TEST_TERM_AT="$dir/term-at" \
+      run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" || rc=$?
+    elapsed=$((SECONDS - started))
+    finished=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+    [ "$rc" -eq 0 ] || fail "$backend watcher did not stop on the TERM-ignoring check (rc=$rc, ${elapsed}s): $(cat "$dir/watch.err")"
+    [ "$elapsed" -lt 15 ] || fail "$backend watcher waited ${elapsed}s on a check bounded at 1s"
+    [ "$elapsed" -ge "$kill_after" ] \
+      || fail "$backend watcher skipped the configured ${kill_after}s TERM-to-KILL grace (${elapsed}s total)"
+    grep -qxF "check: $state/custom.check.sh: finding before the cut timed out after 1s" "$dir/watch.out" \
+      || fail "$backend watcher did not report the TERM-ignoring check as cut: $(cat "$dir/watch.out")"
+    ! grep -qF 'finding after the cut' "$dir/watch.out" || fail "$backend watcher let the check run past its timeout"
+    term_at=$(cat "$dir/term-at" 2>/dev/null || true)
+    [ -n "$term_at" ] || fail "$backend watcher never sent the cut check TERM"
+    # The configured grace runs from TERM to KILL; the watcher returns right
+    # after KILL, so this interval must sit near kill_after and not near the
+    # 5s default.
+    grace=$(awk -v a="$term_at" -v b="$finished" 'BEGIN { printf "%.3f", b - a }')
+    awk -v g="$grace" -v k="$kill_after" 'BEGIN { exit !(g >= k - 0.5 && g < k + 0.9) }' \
+      || fail "$backend watcher held the TERM-ignoring check ${grace}s after TERM, not the configured ${kill_after}s grace"
+    child_pid=$(cat "$dir/descendant.pid" 2>/dev/null || true)
+    [ -n "$child_pid" ] || fail "$backend check never recorded its TERM-ignoring child"
+    if process_is_live_non_zombie "$child_pid"; then
+      kill -KILL "$child_pid" 2>/dev/null || true
+      fail "$backend watcher left the cut check's TERM-ignoring child alive"
+    fi
+  done
+  pass "a check that ignores TERM is still cut near its bound, child included, on installed and fallback timeout paths"
 }
 
 test_teardown_removes_poll_artifacts() {
@@ -5748,4 +5820,5 @@ test_bootstrap_leaves_unauthenticated_checks
 test_custom_snapshot_cleanup_on_signal
 test_returned_custom_check_descendants_are_drained
 test_timed_out_custom_check_surfaces_with_partial_output
+test_term_ignoring_custom_check_is_still_cut
 test_teardown_removes_poll_artifacts

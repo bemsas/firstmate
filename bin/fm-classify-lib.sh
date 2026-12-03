@@ -946,6 +946,18 @@ _fm_decision_fold_emit() {  # <value> [<out-var>]
 # An optional <out-var> receives the folded set without forking, so a whole-file
 # fold costs no process per status line; it must not be named like a local here.
 # A caller that wants the out-var without the timed view passes '' as [timed].
+# A fold over a long status log forks per line and, with a cold cursor, can
+# outlast the watcher's grace. Every 64th line it gives a watcher caller's
+# rate-limited checkpoint (bin/fm-watch.sh) the chance to refresh the liveness
+# beacon; other callers define no checkpoint and pay one builtin lookup. Call it
+# from the loop itself, never from a per-line $(...), so the checkpoint's clock
+# survives between calls.
+_fm_fold_beat() {  # <line-count>
+  [ $(($1 % 64)) -eq 0 ] || return 0
+  command -v watcher_checkpoint >/dev/null 2>&1 || return 0
+  watcher_checkpoint || true
+}
+
 _fm_decision_fold_line() {  # <open-set> <status-line> <resolve-verb> <held-verb> <kind> [timed] [<out-var>]
   local open=$1 line=$2 resolve=$3 held=$4 kind=$5 timed=${6:-} out=${7-}
   local verb key note unstamped epoch stated until old_key old_verb old_epoch old_note
@@ -1039,12 +1051,14 @@ EOF
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
 status_open_decisions() {  # <status-file> [<kind>] [raw]
-  local f=$1 kind=${2:-} view=${3:-} line resolve held open='' folded verb
+  local f=$1 kind=${2:-} view=${3:-} line resolve held open='' folded verb number=0
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f" "$kind")
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
+    number=$((number + 1))
+    _fm_fold_beat "$number"
     status_line_verb "$line" verb
     case "$verb" in
       needs-decision|blocked|done|failed|"$resolve"|"$held")
@@ -1253,7 +1267,9 @@ status_scan_parent_channel_exclude() {  # <state>
     # shellcheck source=bin/fm-parent-channel-lib.sh
     . "$_FM_CLASSIFY_LIB_DIR/fm-parent-channel-lib.sh"
   fi
-  exclude=$(fm_parent_channel_outbound_status "$(dirname "$state")" "$state") || return 0
+  local home
+  if command -v fm_dirname_to >/dev/null 2>&1; then fm_dirname_to home "$state"; else home=$(dirname "$state"); fi
+  exclude=$(fm_parent_channel_outbound_status "$home" "$state") || return 0
   printf '%s\n' "$exclude"
 }
 
@@ -1543,7 +1559,7 @@ _fm_status_read_span_certified() {  # <status-file> <start-offset> <byte-length>
 status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [timed]
   local f=$1 captured_end=${2:-} cf offset ident open='' trusted_open='' cursor_data first rest offset_line ident_line
   local version='' size actual_size cur_ident resolve held chunk_file chunk_size line cursor_dirty=0
-  local target_cursor kind fold_version timed=${3:-} fragment_size reported
+  local target_cursor kind fold_version timed=${3:-} fragment_size reported folded_lines=0
   case "$timed" in ''|timed) ;; *) return 2 ;; esac
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1654,7 +1670,10 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       ''|*[!0-9]*) rm -f "$chunk_file"; printf '%s' "$trusted_open"; return 0 ;;
     esac
     line=
+    folded_lines=0
     while IFS= read -r line; do
+      folded_lines=$((folded_lines + 1))
+      _fm_fold_beat "$folded_lines"
       open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind" "$timed")
       line=
     done < "$chunk_file"
@@ -1960,9 +1979,60 @@ _status_observed_path_state() {
   fi
 }
 
+# One Darwin stat for the path state, size, and identity fields that
+# status_observed_signature otherwise reads with a stat per field. It yields the
+# same values and the same per-field error words as those separate reads, and
+# returns 1 only where a reader override or a non-Darwin host keeps them.
+_status_observed_darwin_fields() {  # <file>; sets path_state size ident
+  local out epoch birth
+  [ "$_FM_CLASSIFY_UNAME_S" = Darwin ] || return 1
+  [ -z "${FM_STATUS_SIZE_READER:-}${FM_STATUS_IDENTITY_READER:-}" ] || return 1
+  if ! out=$(LC_ALL=C /usr/bin/stat -f '%HT:%p|%z|%d:%i|%B|%FB' "$1" 2>/dev/null); then
+    path_state=stat-error size=size-error ident=identity-error
+    return 0
+  fi
+  path_state=${out%%|*}; out=${out#*|}
+  size=${out%%|*}; out=${out#*|}
+  ident=${out%%|*}; out=${out#*|}
+  epoch=${out%%|*}; birth=${out#*|}
+  [ "$epoch" != 0 ] || birth=''
+  size=${size//[[:space:]]/}
+  case "$size" in ''|*[!0-9]*) size='size-error' ;; esac
+  case "$ident$birth" in
+    *$'\t'*|*$'\n'*|'') ident=identity-error ;;
+    *) if [ -n "$birth" ]; then ident="strong:$ident:$birth"; else ident="weak:$ident"; fi ;;
+  esac
+}
+
+# Hex of the NUL-joined signature fields, byte-identical to
+# printf '%s\0...' | od -An -v -tx1 | tr -d ' \n' but encoded with builtins
+# whenever every field is plain ASCII from the set below; any other byte keeps
+# the od encoding.
+_status_observed_encode() {  # <field>...
+  local field out='' sep='' i h
+  for field in "$@"; do
+    case "$field" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789' :._/@+,=-']*)
+        printf '%s\0%s\0%s\0%s\0%s\0%s' "$@" | LC_ALL=C od -An -v -tx1 | tr -d ' \n'
+        return
+        ;;
+    esac
+  done
+  for field in "$@"; do
+    out=$out$sep; sep=00; i=0
+    while [ "$i" -lt "${#field}" ]; do
+      printf -v h '%02x' "'${field:i:1}"
+      out=$out$h; i=$((i + 1))
+    done
+  done
+  printf '%s' "$out"
+}
+
 status_observed_signature() {
   local f=$1 size=${2-} ident=${3-} path_state link_target=- access kind encoded
-  path_state=$(_status_observed_path_state "$f") || path_state=stat-error
+  if [ -n "$size$ident" ] || ! _status_observed_darwin_fields "$f"; then
+    path_state=$(_status_observed_path_state "$f") || path_state=stat-error
+  fi
   if [ -L "$f" ]; then
     link_target=$(readlink "$f" 2>/dev/null) || link_target=readlink-error
     kind=symlink
@@ -1985,15 +2055,15 @@ status_observed_signature() {
     [ -n "$ident" ] || ident=identity-error
   fi
   if [ -r "$f" ]; then access=readable; else access=unreadable; fi
-  encoded=$(printf '%s\0%s\0%s\0%s\0%s\0%s' \
-    "$size" "$ident" "$path_state" "$link_target" "$access" "$kind" \
-    | LC_ALL=C od -An -v -tx1 | tr -d ' \n') || return 1
+  encoded=$(_status_observed_encode \
+    "$size" "$ident" "$path_state" "$link_target" "$access" "$kind") || return 1
   printf 'r1:%s' "$encoded"
 }
 
 status_presentation_marker_reported_matches() {
   local raw
-  raw=$(cat "$1" 2>/dev/null) || return 1
+  # Read like cat, without forking it on every poll: a directory still fails.
+  [ ! -d "$1" ] && { raw=$(<"$1"); } 2>/dev/null || return 1
   status_presentation_marker_parse "$raw" || return 1
   [ "$STATUS_PRESENTATION_REPORTED" = "$2" ]
 }
@@ -2489,6 +2559,17 @@ status_open_activities() {  # <status-file-or-dash>
 window_to_task() {
   local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t3_thread t line
   if [ -n "$state" ]; then
+    # A caller-built window->meta index (bin/fm-backend.sh) answers without
+    # rescanning every meta. Its hit is re-read against the same window,
+    # terminal, or thread rule the scan below applies, and a miss or a stale
+    # hit falls through to that scan, so the answer is the scan's.
+    if command -v fm_backend_meta_index_lookup >/dev/null 2>&1 \
+      && fm_backend_meta_index_lookup "$w" "$state" any; then
+      t=${FM_BACKEND_META_INDEX_HIT##*/}
+      t=${t%.meta}
+      printf '%s' "$t"
+      return 0
+    fi
     for meta in "$state"/*.meta; do
       [ -e "$meta" ] || continue
       # The last endpoint values, read in one pass without the
@@ -2687,6 +2768,7 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
+    _fm_fold_beat "$number"
     after=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
     [ -n "$after" ] || origins=''
     key=$(_fm_decision_key "$line") || { open=$after; continue; }
@@ -2746,6 +2828,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
   # shellcheck disable=SC2094 # The loop and the origin fold below only read the span scratch.
   while IFS= read -r line || [ -n "$line" ]; do
     line_number=$((line_number + 1))
+    _fm_fold_beat "$line_number"
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     if status_is_captain_held "$line"; then
       # A transfer closes the status-log decision and remains non-actionable to
@@ -3113,6 +3196,9 @@ signal_crew_provably_working() {  # <file> ...
         ;;
     esac
     case " $seen " in *" $task "*) continue ;; esac
+    if [ -n "$seen" ] && command -v watcher_checkpoint >/dev/null 2>&1; then
+      watcher_checkpoint || return 1
+    fi
     seen="$seen $task"
     crew_is_provably_working "$task" || return 1
   done

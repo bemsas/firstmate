@@ -609,17 +609,26 @@ fm_pending_reply_line_resolves() {  # <line> <corr_id>
   fm_pending_reply_text_has_corr "$line" "$corr"
 }
 
-# Scan a status file for a correlated resolve. Prints the matching line or empty.
+# Print the first correlated resolve line, or nothing on a clean miss.
+# Return nonzero on a failed read so the caller can retry the same signature.
 fm_pending_reply_find_resolve_line() {  # <status-file> <corr_id>
-  local status_file=$1 corr=$2 line
-  [ -f "$status_file" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    [ -n "$line" ] || continue
-    if fm_pending_reply_line_resolves "$line" "$corr"; then
-      printf '%s' "$line"
-      return 0
-    fi
-  done < "$status_file"
+  local status_file=$1 corr=$2 candidates line
+  [ -f "$status_file" ] && [ -n "$corr" ] || return 0
+  # Search the log in one process. The Bash matcher still owns token
+  # boundaries and exclusions, but only runs on lines containing the token.
+  if candidates=$(LC_ALL=C grep -aF -- "$(fm_pending_reply_corr_token "$corr")" "$status_file"); then
+    # A here-string can need a temporary file. Use a pipe, and keep an
+    # expected early close quiet even when the caller ignores SIGPIPE.
+    while IFS= read -r line; do
+      if fm_pending_reply_line_resolves "$line" "$corr"; then
+        printf '%s' "$line"
+        return 0
+      fi
+    done < <(printf '%s\n' "$candidates" 2>/dev/null)
+  else
+    # grep distinguishes a clean miss (1) from an incomplete scan.
+    [ "$?" -eq 1 ] || return 1
+  fi
   return 0
 }
 
@@ -661,7 +670,8 @@ fm_pending_reply_resolve_via_of_line() {  # <line>
 }
 
 # Idempotently resolve an expectation from a correlated parent report.
-# Returns 0 when the record is resolved after the call (already or newly).
+# Returns 0 when the record is resolved after the call (already or newly), 2
+# when the parent status could not be read in full, and 1 otherwise.
 fm_pending_reply_try_resolve() {  # <state-dir> <corr_id> [status-file-override]
   # Serialized per correlation so a resolution and an escalation cannot interleave.
   # bin/fm-wake-lib.sh owns the lock primitives but assigns its own globals when
@@ -712,11 +722,13 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
   if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ]; then
     signature=$(fm_pending_reply_file_signature "$status_file")
     previous=$(fm_pending_reply_get "$rec" parent_status_scan_signature)
-    [ "$signature" != "$previous" ] || return 1
+    [ "$signature" = unreadable ] || [ "$signature" != "$previous" ] || return 1
   fi
-  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr")
+  # 2, not 1, for a failed read: a caller that reposts or escalates on a miss
+  # must not act on a scan that could not see the whole log.
+  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr") || return 2
   if [ -z "$line" ]; then
-    if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ]; then
+    if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ] && [ "$signature" != unreadable ]; then
       fm_pending_reply_set "$rec" parent_status_scan_signature "$signature" || return 1
     fi
     return 1
@@ -965,7 +977,7 @@ fm_pending_reply_recovery_message() {  # <record-path>
 fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed delivered attempted grace now age task_id msg parent_home send_status=0
-  local sender_pid sender_identity status_file lock
+  local sender_pid sender_identity status_file lock resolve_rc
   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
@@ -1014,7 +1026,11 @@ fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
   # The phase is re-read after the resolve attempt, whatever it returned: a
   # resolve that failed on a later field write has still committed resolved.
   fm_lock_acquire_wait "$lock" || return 1
-  if _fm_pending_reply_try_resolve_locked "$state" "$corr" "$status_file" \
+  # Only a clean miss (1) sends: a resolved request (0) needs no repost, and a
+  # failed status read (2) leaves it for the next tick without an attempt.
+  resolve_rc=0
+  _fm_pending_reply_try_resolve_locked "$state" "$corr" "$status_file" || resolve_rc=$?
+  if [ "$resolve_rc" -ne 1 ] \
     || [ "$(fm_pending_reply_get "$rec" phase)" != awaiting_report ] \
     || ! fm_pending_reply_set "$rec" recovery_sender_pid "$sender_pid" \
     || ! fm_pending_reply_set "$rec" recovery_sender_identity "$sender_identity" \
@@ -1283,7 +1299,7 @@ fm_pending_reply_maybe_escalate() {  # <state-dir> <corr_id>
 _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed now payload parent_status line kind first display
-  local delivered task_id meta sm_home remote_host grace age key new_episode
+  local delivered task_id meta sm_home remote_host grace age key new_episode resolve_rc
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   phase=$(fm_pending_reply_get "$rec" phase)
@@ -1325,9 +1341,11 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   parent_status=$(fm_pending_reply_get "$rec" parent_status)
   # One fresh, uncached read immediately before firing: a correlated report can
   # land in the instant between the last resolve attempt and this call.
-  if _fm_pending_reply_try_resolve_locked "$state" "$corr" "$parent_status"; then
-    return 0
-  fi
+  resolve_rc=0
+  _fm_pending_reply_try_resolve_locked "$state" "$corr" "$parent_status" || resolve_rc=$?
+  [ "$resolve_rc" -ne 0 ] || return 0
+  # A failed status read cannot prove the report missing: retry next tick.
+  [ "$resolve_rc" -ne 2 ] || return 1
   # A resolve that failed on a later field write has still committed resolved.
   [ "$(fm_pending_reply_get "$rec" phase)" = "$phase" ] || return 1
   case "$phase" in
@@ -1446,7 +1464,7 @@ fm_pending_reply_restatement_copy_same_basename() {  # <state-dir> <corr_id> <se
   stranded="$sm_home/state/${task_id}.status"
   [ -f "$stranded" ] && [ ! -L "$stranded" ] || return 1
   [ "$stranded" != "$parent_status" ] || return 1
-  line=$(fm_pending_reply_find_resolve_line "$stranded" "$corr")
+  line=$(fm_pending_reply_find_resolve_line "$stranded" "$corr") || return 1
   [ -n "$line" ] || return 1
   # Deliberately undirected: bin/fm-parent-channel-lib.sh is expanded once at
   # the fm_pending_reply_detect_wrong_home site; each directed site would
@@ -1561,8 +1579,11 @@ _fm_pending_reply_select_needing_work() {  # <record-path>...
 # selected in one pass first (_fm_pending_reply_select_needing_work), so a
 # settled record costs no lock and no fork, and the per-record path below runs,
 # unchanged, only for the records that selection returns.
-fm_pending_reply_tick() {  # <state-dir>
-  local state=$1 dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
+# The optional checkpoint command runs before each selected record, so a caller
+# whose liveness signal must keep advancing (the watcher's beacon) is not held
+# for the sum of every record's remote observation.
+fm_pending_reply_tick() {  # <state-dir> [checkpoint-command]
+  local state=$1 checkpoint=${2:-} dir rec corr task_id phase delivered meta backend target label busy sm_home harness remote_host
   local observation observation_task found i
   local -a observation_tasks=() observation_values=() records=() selected=()
   dir=$(fm_pending_reply_dir "$state")
@@ -1583,6 +1604,7 @@ fm_pending_reply_tick() {  # <state-dir>
     selected+=("$rec")
   done < <(_fm_pending_reply_select_needing_work ${records[@]+"${records[@]}"})
   for rec in ${selected[@]+"${selected[@]}"}; do
+    [ -z "$checkpoint" ] || "$checkpoint"
     corr=$(fm_pending_reply_get "$rec" corr_id)
     [ -n "$corr" ] || corr=$(basename "$rec")
     task_id=$(fm_pending_reply_get "$rec" task_id)
