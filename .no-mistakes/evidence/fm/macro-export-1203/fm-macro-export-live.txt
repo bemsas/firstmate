@@ -1,0 +1,9 @@
+1..7
+ok - a missing config/macro-mirror exports nothing and never reads the backlog
+ok - an empty or comment-only config/macro-mirror exports nothing
+ok - only allowlisted projects are exported, with id, title, project, and state
+ok - held items carry the hold question, options, kind, and captain flag
+ok - an export leaves the home byte-for-byte unchanged
+ok - the exporter refuses unknown arguments
+ok - network-isolated export matches normal JSON
+FM_TEST_COMPLETE
