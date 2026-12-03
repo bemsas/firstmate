@@ -217,7 +217,7 @@ ESCALATION_CLASSES = [
     ('discards', r'(?:^\s*(?:git\s+)?(?:force[- ]push|push\s+--force)|\bforce[- ]with[- ]lease\b[^\n.;]{0,30}\bpush\b|\bgit\s+reset\s+--hard|^(?!\s*(?:document|explain|describe|review|test|mention|note|update\s+(?:the\s+)?docs?|write\s+(?:the\s+)?docs?)\w*\b)[^\n]*\s--force\b|^\s*(?:(?:permanently|irreversibly|hard|force|forcibly|completely|fully)\s+)?(?:discard|delete|destroy|wipe|purge|truncate|drop|tear[ -]?down|terminate|decommission)\w*\b[^\n.;]{0,40}\b(?:unlanded|uncommitted|unmerged|work|changes?|commits?|data|records?|databases?|dbs?|tables?|files?|branches?|history|backups?|them|it|this|that|those|these|everything|all|vms?|servers?|instances?|clusters?|environments?|envs?|buckets?|volumes?|deployments?|machines?|hosts?|services?|containers?|resources?|stacks?|projects?|repos?|repositories?|worktrees?)\b|^\s*rewrite\w*\s+(?:the\s+|this\s+)?(?:branch\s+)?history\b)'),
     ('system_changes', r'^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:firstmate|this)\s+)?(?:repo(?:sitory)?\s+)(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b|^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b[^\n.;]{0,40}\b(?:firstmate|this\s+repo(?:sitory)?)\b'),
     ('venipak', r'^\s*(?:change|modify|edit|update|configure|deploy|publish|ship|send|delete|remove|rotate|disable|enable|set|migrate|integrate)\w*\s+(?:(?:the|a|an)\s+)?venipak\b'),
-    ('money', r'^\s*(?:(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit|reimburs)\w*\b[^\n.;]{0,40}(?:[$£€]\s?\d|\b\d[\d,.]*\s*(?:usd|gbp|eur|dollars?|pounds?|euros?|quid)\b)|(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|orders?|invoices?|payouts?|charges?|accounts?|cards?|vendors?|suppliers?|contractors?|customers?|users?|clients?|balances?|fees?)\b|(?:send|issue|process|make|collect)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|payouts?|charges?|invoices?|fees?|balances?)\b' + _NOT_ARTIFACT + r'|(?:change|update|set|raise|lower|increase|decrease|cut|adjust|enable|disable|configure|activate|apply|introduce|remove|drop|switch|turn\s+(?:on|off))\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|plan|pro|monthly|annual|subscription|billing)\s+|pro\s+plan\s+)?(?:prices?|pricing|vat|tax(?:es)?|billing|subscriptions?|fees?|discounts?|coupons?|invoices?|charges?|payment\s+settings|payout\s+settings)\b)'),
+    ('money', r'^\s*(?:(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit|reimburs|send)\w*\b[^\n.;]{0,40}(?:[$£€]\s?\d|\b\d[\d,.]*\s*(?:usd|gbp|eur|dollars?|pounds?|euros?|quid)\b)|(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|orders?|invoices?|payouts?|charges?|accounts?|cards?|vendors?|suppliers?|contractors?|customers?|users?|clients?|balances?|fees?)\b|(?:send|issue|process|make|collect)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|payouts?|charges?|invoices?|fees?|balances?)\b' + _NOT_ARTIFACT + r'|(?:change|update|set|raise|lower|increase|decrease|cut|adjust|enable|disable|configure|activate|apply|introduce|remove|drop|switch|turn\s+(?:on|off))\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|plan|pro|monthly|annual|subscription|billing)\s+|pro\s+plan\s+)?(?:prices?|pricing|vat|tax(?:es)?|billing|subscriptions?|fees?|discounts?|coupons?|invoices?|charges?|payment\s+settings|payout\s+settings)\b)'),
 ]
 GUARD = [
     ('pipeline_bypass', r'\b(?:bypass|skip\w*)\s+(?:the\s+)?(?:\w+\s+)?(?:pipeline|validation|no-mistakes|document|review|rebase|gate|tests?|checks?|ci)\b|--skip\b|--no-verify\b', 'action'),
@@ -232,7 +232,6 @@ BUNDLE_RANGE = re.compile(r'\b[DQ]\d{1,2}\s*[-–]\s*[DQ]?\d{1,2}\b')
 REC_WRAPPER = re.compile(r'^\s*(?:(?:my|our|the)\s+)?(?:(?:i|we)\s+)?(?:strongly\s+)?recommend\w*\s*(?:(?:is|was)\s+)?'
                          r'(?:that\s+)?(?:(?:we|you|the\s+captain|firstmate)\s+)?(?:to\s+)?[:\-]?\s*', re.I)
 CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b)\s*', re.I)
-SAFE_ACTION = re.compile(r'^\s*(?:document\w*|describ(?:e|es|ed|ing)|explain\w*|review\w*|test\w*|announc(?:e|es|ed|ing)(?!\s+(?:(?:the|a|an)\s+)?(?:public|customer|external|press)\b)|mention\w*|note\w*)\b|^\s*(?:updat(?:e|es|ed|ing)|writ(?:e|es|ing)|edit\w*)\s+(?:(?:the|our|a|an)\s+)?(?:docs?|documentation|guides?|readmes?|checklists?|notes?|copy)\b', re.I)
 
 
 def action_clauses(selected):
@@ -242,29 +241,13 @@ def action_clauses(selected):
     return list(dict.fromkeys(clauses))
 
 
-# Subject-introducing phrases in a safe clause describe its topic rather than
-# adding another action; other embedded actions remain eligible for matching.
-SAFE_TOPIC = re.compile(r'\b(?:about|regarding|re|on|of|around|covering|concerning|describing|explaining)\b', re.I)
-EXPLAINS = re.compile(r'\b(?:how|what|when|why|where|whether|which)\s+to\s+', re.I)
-SAFE_RESUME = re.compile(r'\b(?:despite|without|instead\s+of|rather\s+than|while|when|if|unless|during|through|for|in\s+order\s+to|so\s+that|as\s+well\s+as|to|by|with|using|via|so|before|after|until|once|then)\s+', re.I)
-
-
+# A class matches its terms anywhere in a clause: every word-boundary suffix is
+# a candidate action start, with no topic or preposition exceptions, so a risky
+# action embedded after any connector escalates. Over-escalation is the chosen
+# fail-safe direction.
 def class_targets(clauses):
-    """Match every embedded action suffix, except topic-only tails of safe clauses."""
-    targets = []
-    for clause in clauses:
-        safe = SAFE_ACTION.match(clause)
-        topic_start = SAFE_TOPIC.search(clause).start() if safe and SAFE_TOPIC.search(clause) else len(clause)
-        explanatory = EXPLAINS.search(clause)
-        stop = explanatory.start() if safe and explanatory else topic_start
-        if safe:
-            for match in SAFE_RESUME.finditer(clause[:stop]):
-                if SAFE_ACTION.match(clause[match.end():]):
-                    continue
-                targets.extend((clause[match.start():], clause[match.end():]))
-        else:
-            targets += [clause[m.start():] for m in re.finditer(r'\b\w', clause)]
-    return targets
+    """Every word-boundary suffix of every clause of the selected action."""
+    return [clause[m.start():] for clause in clauses for m in re.finditer(r'\b\w', clause)]
 
 
 def guard_rules(synth):
