@@ -217,8 +217,14 @@ test_slow_pending_reply_tick_keeps_beacon_fresh() {
   pass "slow pending-reply records keep the real watcher beacon fresh"
 }
 
+# A long status log arriving mid-run is classified in one pass: the signal span
+# walk and the open-decision fold both read every line. The case times that pass
+# from the append to the watcher's wake on the log, which only lands once
+# classification has finished, and requires the pass to outlast the grace so the
+# beacon could not stay fresh from cycle tops alone.
+STATUS_FOLD_LINES=${FM_TEST_STATUS_FOLD_LINES:-5000}
 test_slow_status_fold_keeps_beacon_fresh() {
-  local dir state lines beat first tries
+  local dir state beat first tries started finished m age max_age=0 down=0 woke
   dir=$(make_case slow-status-fold)
   state="$dir/state"
   printf 'window=sb:fm-w1\nkind=ship\n' > "$state/w1.meta"
@@ -239,14 +245,40 @@ test_slow_status_fold_keeps_beacon_fresh() {
     tries=$((tries + 1))
   done
   [ -n "$first" ] || { stop_case; fail "watcher never wrote an initial beacon for status-fold case"; }
-  awk 'BEGIN { for (i = 1; i <= 4000; i++) printf "needs-decision [key=k%d]: question %d\n", i, i }' > "$state/w1.status"
-  observe "$dir" 12 || { stop_case; fail "watcher exited during long status fold: $(cat "$dir/watch.out")"; }
-  lines=$(wc -l < "$state/w1.status" | tr -d ' ')
+  # Ordinary progress lines, then one keyed decision: the decision makes the
+  # span actionable and sends the whole span through the open-decision fold.
+  awk -v n="$STATUS_FOLD_LINES" 'BEGIN {
+    for (i = 1; i <= n; i++) printf "working: step %d of the long fixture\n", i
+    printf "needs-decision [key=fold-proof]: choose after the long run\n"
+  }' >> "$state/w1.status"
+  started=$SECONDS
+  finished=
+  while [ $((SECONDS - started)) -lt 240 ]; do
+    if ! kill -0 "$CASE_PID" 2>/dev/null; then
+      finished=$SECONDS
+      break
+    fi
+    m=$(file_mtime "$beat")
+    if [ -n "$m" ]; then
+      age=$(( $(date +%s) - m ))
+      [ "$age" -le "$max_age" ] || max_age=$age
+      [ "$(guard_verdict "$dir")" != down ] || down=1
+    fi
+    sleep 1
+  done
   stop_case
-  [ "$lines" -ge 4000 ] || fail "long status fixture was incomplete ($lines lines)"
-  [ "$OBSERVED_MAX_AGE" -lt "$GRACE" ] || fail "status fold beacon aged ${OBSERVED_MAX_AGE}s"
-  [ "$OBSERVED_DOWN" -eq 0 ] || fail "guard reported watcher down during status fold"
-  pass "long status fold keeps the real watcher beacon fresh"
+  [ -n "$finished" ] || fail "the watcher never finished classifying the long status log within 240s"
+  woke=$(cat "$dir/watch.out")
+  case "$woke" in
+    *"$state/w1.status"*) ;;
+    *) fail "the watcher exited without waking on the long status log: $woke" ;;
+  esac
+  [ $((finished - started)) -gt "$GRACE" ] \
+    || fail "classification took $((finished - started))s, not past the ${GRACE}s grace, so it proves nothing; raise FM_TEST_STATUS_FOLD_LINES"
+  [ "$max_age" -lt "$GRACE" ] \
+    || fail "the beacon aged ${max_age}s (grace ${GRACE}s) during a $((finished - started))s status classification"
+  [ "$down" -eq 0 ] || fail "the guard reported the watcher down during a $((finished - started))s status classification"
+  pass "a $((finished - started))s status classification keeps the real watcher beacon fresh (max age ${max_age}s)"
 }
 
 # Zero uses the default interval, so this short cycle keeps the cycle-top
