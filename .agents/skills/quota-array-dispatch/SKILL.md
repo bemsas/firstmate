@@ -101,9 +101,12 @@ A Pi-hosted family may authenticate through the vendor's own store with no `pi:`
 Uncertainty and ineligibility are different findings:
 
 - No model-level window, no matching auth source, an unmeasurable or `unknown` scope, or a surface quota-axi does not model at all is disclosed uncertainty.
-  Keep the candidate eligible, state the unknown, and prefer known viable evidence when otherwise comparable.
+  Keep the candidate eligible, state the unknown, and treat it as a last resort: choose it only when no candidate with known viable quota remains eligible.
+- An unmeasured provider, or a `stale` provider with any unknown bounding row, may still carry the vendor's own last reading in `quota-axi --json` `windows`.
+  Read the windows that bound the candidate's scope and quote the lowest `percentRemaining` with the candidate.
+  That reading at 0%, or below an explicit captain floor for the candidate, is concrete contradictory evidence and blocks it; `bin/fm-dispatch-resolve.sh` applies the same gate.
 - An expired credential is a short-lived session token the owning vendor renews on next use, not a sign-out.
-- Only concrete contradictory evidence blocks: an authoritative catalog proving the model unsupported, or proof that the credential the candidate actually selects is unusable.
+- Only concrete contradictory evidence blocks: an authoritative catalog proving the model unsupported, proof that the credential the candidate actually selects is unusable, or a stale vendor reading at 0% or below the candidate's explicit floor.
 - Reserve login wording for that proven-unusable case, and name the harness, model, surface, and evidence.
 
 When a credential's local classification is the only thing standing between a candidate and a block, get ground truth before blocking.
@@ -147,7 +150,7 @@ A higher known scalar is better: positive means paid allowance is on track to re
 Rank only from comparable known scalars.
 Never treat absent, `unknown`, or unmeasurable `spendPriority` as zero or as healthy; `0` means exact utilization, a different claim from unknown.
 An unknown `spendPriority` keeps the candidate eligible with disclosed uncertainty.
-Prefer known viable evidence when otherwise comparable.
+A candidate with unknown quota is a last resort: choose it only when no candidate with known viable quota remains eligible.
 After the permitted TOON-to-JSON fallback, escalate to Firstmate instead of routing if no candidate can be ranked or runway uncertainty prevents proving the feasibility floor for any candidate that could be selected.
 Never resolve that terminal uncertainty by treating unknown as healthy or by choosing arbitrarily.
 Show the scalar or the literal `unknown` in the rationale; do not hide it in a score.
@@ -166,12 +169,11 @@ Never conclude with an unexplained "best quota" label.
 
 ## Array resolution contract (from AGENTS.md section 4)
 
-Firstmate alone resolves a matched profile array: begin with `quota-axi`'s default TOON at that intake, using the skill's narrow TOON-then-`--json` fallback only for genuine ambiguity, evaluate every configured candidate against that current output, and choose under the skill's `preferred_provider` procedure with inspectable `spendPriority` as the one quota-perspective ranker after its eligibility, reasoning-class, and runway-feasibility gates.
-Account for every candidate with the catalog evidence, provider relationship, applicable quota and authentication facts, remaining uncertainty, fit and reasoning class, and the spendPriority and runway evidence used in selection; never omit a candidate, guess, fall back silently, or call the result quota-informed without them.
-Establish model support and provider family from that harness's own authoritative catalog, then apply the [account and scope matching rules in `quota-array-dispatch`](#1-eligibility).
+Firstmate alone resolves a matched profile array under the eligibility, reasoning-class, runway-feasibility, and ranking procedure above.
+Account for every candidate with the evidence those sections require; never omit a candidate, guess, fall back silently, or call the result quota-informed without that evidence.
 When the home's `config/crew-dispatch.json` declares `"shared_quota": true`, make no quota-axi call and apply no quota gate or ranking: choose by the matched rule's declared profile order and reasoning class (`preferred_provider` still narrows the pool; declared order then picks within it), accounting for every candidate with quota ranking off by home declaration (schema: `docs/configuration.md` "Crew dispatch profiles").
-Missing model-level quota, a missing authentication source, unmeasurable headroom, or unmodeled authentication is disclosed uncertainty that keeps a candidate eligible, never a credential or login escalation.
-Only concrete contradictory evidence blocks a candidate, such as an authoritative catalog proving the model unsupported or proof that the credential selected for that surface is unusable; never infer a credential store, provider family, or quota mapping from a harness, model, or source name, and never launch another harness's CLI to judge a candidate.
+Missing model-level quota, a missing authentication source, unmeasurable headroom, or unmodeled authentication is disclosed uncertainty; apply the last-resort rule above, never a credential or login escalation.
+Apply the blocking evidence listed under [uncertainty and ineligibility](#1-eligibility); never infer a credential store, provider family, or quota mapping from a harness, model, or source name, and never launch another harness's CLI to judge a candidate.
 When every candidate is tight, preserve the captain's strongest-reasoning class rather than silently downgrading it solely to conserve quota; stop and report the tight choice if that class cannot proceed.
 Break genuine evidence ties without array-order or harness bias.
 `quota-axi` owns how model or product windows relate to bounding account windows and remains data-only.
