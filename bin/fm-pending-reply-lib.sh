@@ -670,7 +670,8 @@ fm_pending_reply_resolve_via_of_line() {  # <line>
 }
 
 # Idempotently resolve an expectation from a correlated parent report.
-# Returns 0 when the record is resolved after the call (already or newly).
+# Returns 0 when the record is resolved after the call (already or newly), 2
+# when the parent status could not be read in full, and 1 otherwise.
 fm_pending_reply_try_resolve() {  # <state-dir> <corr_id> [status-file-override]
   # Serialized per correlation so a resolution and an escalation cannot interleave.
   # bin/fm-wake-lib.sh owns the lock primitives but assigns its own globals when
@@ -723,7 +724,9 @@ _fm_pending_reply_try_resolve_locked() {  # <state-dir> <corr_id> [status-file-o
     previous=$(fm_pending_reply_get "$rec" parent_status_scan_signature)
     [ "$signature" = unreadable ] || [ "$signature" != "$previous" ] || return 1
   fi
-  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr") || return 1
+  # 2, not 1, for a failed read: a caller that reposts or escalates on a miss
+  # must not act on a scan that could not see the whole log.
+  line=$(fm_pending_reply_find_resolve_line "$status_file" "$corr") || return 2
   if [ -z "$line" ]; then
     if [ -z "$status_override" ] && [ "$unconfirmed" = 0 ] && [ "$signature" != unreadable ]; then
       fm_pending_reply_set "$rec" parent_status_scan_signature "$signature" || return 1
@@ -974,7 +977,7 @@ fm_pending_reply_recovery_message() {  # <record-path>
 fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed delivered attempted grace now age task_id msg parent_home send_status=0
-  local sender_pid sender_identity status_file lock
+  local sender_pid sender_identity status_file lock resolve_rc
   local STATE FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
@@ -1023,7 +1026,11 @@ fm_pending_reply_send_recovery() {  # <state-dir> <corr_id>
   # The phase is re-read after the resolve attempt, whatever it returned: a
   # resolve that failed on a later field write has still committed resolved.
   fm_lock_acquire_wait "$lock" || return 1
-  if _fm_pending_reply_try_resolve_locked "$state" "$corr" "$status_file" \
+  # Only a clean miss (1) sends: a resolved request (0) needs no repost, and a
+  # failed status read (2) leaves it for the next tick without an attempt.
+  resolve_rc=0
+  _fm_pending_reply_try_resolve_locked "$state" "$corr" "$status_file" || resolve_rc=$?
+  if [ "$resolve_rc" -ne 1 ] \
     || [ "$(fm_pending_reply_get "$rec" phase)" != awaiting_report ] \
     || ! fm_pending_reply_set "$rec" recovery_sender_pid "$sender_pid" \
     || ! fm_pending_reply_set "$rec" recovery_sender_identity "$sender_identity" \
@@ -1292,7 +1299,7 @@ fm_pending_reply_maybe_escalate() {  # <state-dir> <corr_id>
 _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed now payload parent_status line kind first display
-  local delivered task_id meta sm_home remote_host grace age key new_episode
+  local delivered task_id meta sm_home remote_host grace age key new_episode resolve_rc
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   phase=$(fm_pending_reply_get "$rec" phase)
@@ -1334,9 +1341,11 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   parent_status=$(fm_pending_reply_get "$rec" parent_status)
   # One fresh, uncached read immediately before firing: a correlated report can
   # land in the instant between the last resolve attempt and this call.
-  if _fm_pending_reply_try_resolve_locked "$state" "$corr" "$parent_status"; then
-    return 0
-  fi
+  resolve_rc=0
+  _fm_pending_reply_try_resolve_locked "$state" "$corr" "$parent_status" || resolve_rc=$?
+  [ "$resolve_rc" -ne 0 ] || return 0
+  # A failed status read cannot prove the report missing: retry next tick.
+  [ "$resolve_rc" -ne 2 ] || return 1
   # A resolve that failed on a later field write has still committed resolved.
   [ "$(fm_pending_reply_get "$rec" phase)" = "$phase" ] || return 1
   case "$phase" in

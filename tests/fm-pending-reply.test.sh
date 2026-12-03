@@ -1436,6 +1436,84 @@ test_failed_status_read_leaves_same_file_retryable() {
   pass "a failed status read leaves the same file eligible for retry"
 }
 
+# A status read that fails partway cannot prove the report missing, so it must
+# neither repost nor escalate; the same request settles once a read succeeds.
+test_failed_status_read_neither_reposts_nor_escalates() (
+  local home state status rec corr hook_log
+  home=$(setup_parent failed-read-no-repost)
+  state="$home/state"
+  status="$state/hibit.status"
+  hook_log="$TMP_ROOT/failed-read-hook.log"
+  : > "$hook_log"
+  : > "$status"
+  # Invoked indirectly through FM_PENDING_REPLY_SEND_HOOK.
+  # shellcheck disable=SC2329
+  recovery_hook() {
+    printf '%s\t%s\n' "$1" "$2" >> "$hook_log"
+  }
+  export -f recovery_hook
+  export FM_PENDING_REPLY_SEND_HOOK=recovery_hook
+  failing_status_grep() {
+    # Inject an I/O failure after the matching line reached stdout.
+    # shellcheck disable=SC2329
+    grep() {
+      if [ "${*: -1}" = "$status" ]; then
+        command grep "$@"
+        return 2
+      fi
+      command grep "$@"
+    }
+  }
+
+  # Recovery: the turn completed and grace elapsed, and the reply is in the log.
+  export FM_PENDING_REPLY_NOW=2000
+  corr=$(fm_pending_reply_create "$home" "$state" hibit "reply hidden by a failed read")
+  rec=$(fm_pending_reply_path "$state" "$corr")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  fm_pending_reply_observe_busy "$state" "$corr" busy
+  fm_pending_reply_observe_busy "$state" "$corr" idle
+  printf 'done [corr=%s]: reply landed\n' "$corr" >> "$status"
+  (
+    failing_status_grep
+    if fm_pending_reply_send_recovery "$state" "$corr" 2>/dev/null; then
+      fail "a failed status read must not send a recovery"
+    fi
+  ) || fail "failed-read recovery fixture failed"
+  [ ! -s "$hook_log" ] || fail "a failed status read sent a repost: $(cat "$hook_log")"
+  [ -z "$(fm_pending_reply_get "$rec" recovery_attempted_epoch)" ] \
+    || fail "a failed status read recorded a recovery attempt"
+  [ "$(phase_of "$state" "$corr")" = awaiting_report ] \
+    || fail "a failed status read moved the request to $(phase_of "$state" "$corr")"
+  fm_pending_reply_send_recovery "$state" "$corr" 2>/dev/null || true
+  [ "$(phase_of "$state" "$corr")" = resolved ] \
+    || fail "the next successful read should resolve the request, got $(phase_of "$state" "$corr")"
+  [ ! -s "$hook_log" ] || fail "the successful read still sent a repost"
+
+  # Escalation: the recovery went out, its turn completed with no report, and
+  # the reply lands just before the escalation's fresh read fails.
+  export FM_PENDING_REPLY_NOW=31000
+  corr=$(fm_pending_reply_create "$home" "$state" hibit "escalation hidden by a failed read")
+  rec=$(fm_pending_reply_path "$state" "$corr")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  fm_pending_reply_mark_turn_completed "$state" "$corr" request
+  export FM_PENDING_REPLY_NOW=31120
+  fm_pending_reply_send_recovery "$state" "$corr" || fail "setup: recovery send failed"
+  fm_pending_reply_mark_turn_completed "$state" "$corr" recovery
+  export FM_PENDING_REPLY_NOW=31240
+  printf 'done [corr=%s]: late reply\n' "$corr" >> "$status"
+  (
+    failing_status_grep
+    fm_pending_reply_maybe_escalate "$state" "$corr" 2>/dev/null || true
+  ) || fail "failed-read escalation fixture failed"
+  ! grep -qF "blocked [key=pending-reply-$corr]" "$status" \
+    || fail "a failed status read escalated a request whose reply is in the log"
+  [ "$(phase_of "$state" "$corr")" != escalated ] || fail "a failed status read marked the request escalated"
+  fm_pending_reply_maybe_escalate "$state" "$corr" 2>/dev/null || true
+  [ "$(phase_of "$state" "$corr")" = resolved ] \
+    || fail "the next successful read should resolve the request, got $(phase_of "$state" "$corr")"
+  pass "a failed status read neither reposts nor escalates, and a later read resolves"
+)
+
 test_large_candidate_set_resolves_with_file_size_limit() {
   local home status corr=0123456789abcdef expected found
   home=$(setup_parent candidate-file-size-limit)
@@ -2298,6 +2376,7 @@ test_unknown_backend_state_uses_capture_fallback
 test_kimi_capture_fallback_uses_recorded_harness
 test_tick_reconciles_attempts_against_large_status_history
 test_failed_status_read_leaves_same_file_retryable
+test_failed_status_read_neither_reposts_nor_escalates
 test_large_candidate_set_resolves_with_file_size_limit
 test_tick_skips_terminal_and_reuses_target_observation
 test_tick_checkpoints_once_per_selected_record
