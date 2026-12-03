@@ -3080,18 +3080,21 @@ SH
 # TERM leaves the installed timeout waiting for the whole check, which held a
 # watcher sweep for the check's own lifetime.
 test_term_ignoring_custom_check_is_still_cut() {
-  local backend dir state rc force_fallback started elapsed kill_after=4 child_pid
+  local backend dir state rc force_fallback started elapsed kill_after=4 child_pid term_at finished grace
   for backend in installed-timeout fallback-timeout; do
     dir=$(make_case "term-ignoring-custom-check-$backend")
     state="$dir/home/state"
     cat > "$state/custom.check.sh" <<'SH'
 #!/usr/bin/env bash
-trap '' TERM
+# Survive TERM, but record when it arrived, so the test can time the grace
+# between the cut's TERM and its KILL apart from watcher startup.
+trap 'perl -MTime::HiRes=time -e "printf q(%.3f), time" > "$FM_TEST_TERM_AT"' TERM
 printf 'finding before the cut\n'
-# The child inherits the ignored TERM, so only the kill reaches it.
-sleep 30 &
-printf '%s\n' "$!" > "$FM_TEST_DESCENDANT_PID"
-wait
+# The child ignores TERM, so only the kill reaches it.
+(trap '' TERM; exec sleep 30) &
+child=$!
+printf '%s\n' "$child" > "$FM_TEST_DESCENDANT_PID"
+while kill -0 "$child" 2>/dev/null; do wait "$child"; done
 printf 'finding after the cut\n'
 SH
     chmod 0700 "$state/custom.check.sh"
@@ -3103,9 +3106,10 @@ SH
     started=$SECONDS
     FM_TEST_CHECK_TIMEOUT=1 FM_TEST_CHECK_KILL_AFTER="$kill_after" \
       FM_CHECK_FORCE_FALLBACK="$force_fallback" FM_TEST_WATCH_BOUND=25 \
-      FM_TEST_DESCENDANT_PID="$dir/descendant.pid" \
+      FM_TEST_DESCENDANT_PID="$dir/descendant.pid" FM_TEST_TERM_AT="$dir/term-at" \
       run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" || rc=$?
     elapsed=$((SECONDS - started))
+    finished=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
     [ "$rc" -eq 0 ] || fail "$backend watcher did not stop on the TERM-ignoring check (rc=$rc, ${elapsed}s): $(cat "$dir/watch.err")"
     [ "$elapsed" -lt 15 ] || fail "$backend watcher waited ${elapsed}s on a check bounded at 1s"
     [ "$elapsed" -ge "$kill_after" ] \
@@ -3113,6 +3117,14 @@ SH
     grep -qxF "check: $state/custom.check.sh: finding before the cut timed out after 1s" "$dir/watch.out" \
       || fail "$backend watcher did not report the TERM-ignoring check as cut: $(cat "$dir/watch.out")"
     ! grep -qF 'finding after the cut' "$dir/watch.out" || fail "$backend watcher let the check run past its timeout"
+    term_at=$(cat "$dir/term-at" 2>/dev/null || true)
+    [ -n "$term_at" ] || fail "$backend watcher never sent the cut check TERM"
+    # The configured grace runs from TERM to KILL; the watcher returns right
+    # after KILL, so this interval must sit near kill_after and not near the
+    # 5s default.
+    grace=$(awk -v a="$term_at" -v b="$finished" 'BEGIN { printf "%.3f", b - a }')
+    awk -v g="$grace" -v k="$kill_after" 'BEGIN { exit !(g >= k - 0.5 && g < k + 0.9) }' \
+      || fail "$backend watcher held the TERM-ignoring check ${grace}s after TERM, not the configured ${kill_after}s grace"
     child_pid=$(cat "$dir/descendant.pid" 2>/dev/null || true)
     [ -n "$child_pid" ] || fail "$backend check never recorded its TERM-ignoring child"
     if process_is_live_non_zombie "$child_pid"; then
