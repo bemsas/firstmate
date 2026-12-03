@@ -305,6 +305,141 @@ test_handling_successor_resurfaces_a_row_appended_during_startup() {
   pass "a handling successor resurfaces a row appended during startup"
 }
 
+# T4: a remote-reply capture whose ingest never committed, and whose bytes a
+# later capture then committed, must not hold the recovery episode open. A real
+# row that arrives while main handles the wake still opens a newer episode.
+fx_sha256() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    sha256sum "$1" | awk '{print $1}'
+  fi
+}
+
+fx_delta() { # <from-log> <to-log> <result-file>
+  local from to
+  from=$(wc -c < "$1" | tr -d ' ')
+  to=$(wc -c < "$2" | tr -d ' ')
+  tail -c +"$((from + 1))" "$2" > "$3.payload"
+  {
+    printf 'schema=fm-remote-delta.v1\nstatus=delta\npath=state/parent-replies.status\n'
+    printf 'from_offset=%s\nto_offset=%s\n' "$from" "$to"
+    printf 'from_prefix_sha256=%s\nto_prefix_sha256=%s\n' "$(fx_sha256 "$1")" "$(fx_sha256 "$2")"
+    printf 'payload_sha256=%s\npayload_bytes=%s\nreason=\n\n' "$(fx_sha256 "$3.payload")" "$((to - from))"
+    cat "$3.payload"
+  } > "$3"
+}
+
+fx_env() { # <dir> <command> [argv...]
+  local dir=$1
+  shift
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/state" \
+    FM_PROCEVENT_CLAIM_ROOT="$dir/claims" "$@"
+}
+
+fx_capture() { # <dir> <delta-file>
+  # shellcheck disable=SC2016 # The inner shell owns these expansions.
+  fx_env "$1" bash -c '
+    . "$1/bin/fm-pr-lib.sh"
+    . "$1/bin/fm-wake-lib.sh"
+    . "$1/bin/fm-procevent-lib.sh"
+    fm_procevent_capture "$2" remote-reply-ios remote-reply "$3"
+  ' _ "$ROOT" "$1/state" "$2" >/dev/null || fail "fixture: capture failed"
+}
+
+# Run one ordinary (non-successor) watcher cycle until it closes on a wake.
+fx_watch_until_wake() { # <dir> <expected-text>
+  local dir=$1 child now=0
+  PATH="$dir/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$dir/home" \
+    FM_STATE_OVERRIDE="$dir/state" FM_PROCEVENT_CLAIM_ROOT="$dir/claims" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 \
+    "$WATCH" > "$dir/watch.out" 2>&1 &
+  child=$!
+  while [ "$now" -lt 120 ] && kill -0 "$child" 2>/dev/null; do
+    sleep 0.25
+    now=$((now + 1))
+  done
+  if kill -0 "$child" 2>/dev/null; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    fail "watcher did not close on '$2': $(cat "$dir/watch.out")"
+  fi
+  wait "$child" 2>/dev/null || true
+  grep -F -- "$2" "$dir/watch.out" >/dev/null \
+    || fail "watcher closed without '$2': $(cat "$dir/watch.out")"
+}
+
+# Drain, then leave the presented generation in FX_GENERATION.
+fx_drain() { # <dir>
+  fx_env "$1" "$ROOT/bin/fm-wake-drain.sh" > "$1/drain.out" 2> "$1/drain.err" \
+    || fail "drain failed: $(cat "$1/drain.err")"
+  FX_GENERATION=$(sed -n 's/.*--recovery-generation \([A-Za-z0-9._-]*\).*/\1/p' "$1/drain.err" | tail -1)
+  [ -n "$FX_GENERATION" ] || fail "drain named no recovery generation: $(cat "$1/drain.err")"
+}
+
+fx_ack() { # <dir> <cutoff>
+  fx_env "$1" "$ROOT/bin/fm-wake-drain.sh" --ack-through "$2" \
+    --recovery-generation "$FX_GENERATION" > "$1/ack.out" 2>&1 \
+    || fail "acknowledgement failed: $(cat "$1/ack.out")"
+}
+
+test_superseded_remote_capture_does_not_hold_recovery_open() {
+  local dir state out
+  dir=$(make_case recovery-superseded-capture)
+  state="$dir/state"
+  mkdir -p "$dir/home/data"
+  : > "$dir/log0"
+  printf 'done: first reply\n' > "$dir/log1"
+  { cat "$dir/log1"; printf 'working: second reply\n'; } > "$dir/log2"
+  fx_delta "$dir/log0" "$dir/log1" "$dir/delta1"
+  fx_delta "$dir/log0" "$dir/log2" "$dir/delta2"
+
+  # Capture 1 is announced while still retryable. Capture 2 then re-reads the
+  # same offset and commits, leaving capture 1 behind the cursor.
+  fx_capture "$dir" "$dir/delta1"
+  fx_env "$dir" "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null || fail "first publication failed"
+  fx_watch_until_wake "$dir" 'procevent:remote-reply-ios:1'
+  fx_capture "$dir" "$dir/delta2"
+  fx_env "$dir" "$ROOT/bin/fm-procevent-remote-reply.sh" ingest ios \
+    "$state/procevent-inbox/remote-reply-ios.2.result" >/dev/null \
+    || fail "the superseding capture did not ingest"
+  fx_env "$dir" "$ROOT/bin/fm-procevent.sh" handled remote-reply-ios 2 >/dev/null \
+    || fail "capture 2 was not acknowledged"
+
+  # Main handles the queued wake. A watcher restarts and a real row arrives:
+  # that newer episode must survive the older acknowledgement.
+  fx_drain "$dir"
+  fx_watch_until_wake "$dir" 'check: rearm-resurface'
+  out=$(fx_env "$dir" "$ROOT/bin/fm-procevent.sh" reconcile) || fail "reconcile during handling failed"
+  assert_contains "$out" 'published=0' "the superseded capture was published again"
+  assert_present "$state/procevent-inbox/remote-reply-ios.1.handled" "the superseded capture stayed unhandled"
+  append_wake "$state" check inbox:n1 'check: captain inbox note n1'
+  fx_ack "$dir" 1
+  assert_grep 'a newer recovery episode is pending' "$dir/ack.out" \
+    "a real newer recovery episode was retired by an older acknowledgement"
+  assert_grep "$(printf '\tcheck\tinbox:n1\t')" "$state/.wake-queue" "the real row was consumed unseen"
+
+  fx_watch_until_wake "$dir" 'check: rearm-resurface'
+  fx_drain "$dir"
+  fx_ack "$dir" "$(awk -F '\t' '$2 ~ /^[0-9]+$/ && $2 > max { max=$2 } END { print max+0 }' "$dir/drain.out")"
+  assert_no_grep 'newer recovery episode' "$dir/ack.out" "the settled acknowledgement reported another episode"
+  fx_env "$dir" "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null || fail "settled reconcile failed"
+  [ ! -s "$state/.wake-queue" ] || fail "rows returned after the settled acknowledgement: $(cat "$state/.wake-queue")"
+  grep -E '^acked:' "$state/.watcher-down" >/dev/null \
+    || fail "the recovery episode did not settle: $(cat "$state/.watcher-down")"
+  # The mirrored reply bytes are the one remaining legitimate wake.
+  fx_watch_until_wake "$dir" 'ios.status'
+  assert_no_grep 'rearm-resurface' "$dir/watch.out" "the settled home announced recovery again"
+  fx_drain "$dir"
+  fx_ack "$dir" "$(awk -F '\t' '$2 ~ /^[0-9]+$/ && $2 > max { max=$2 } END { print max+0 }' "$dir/drain.out")"
+  # A real downtime with a waiting row is still announced after the fix.
+  append_wake "$state" check inbox:n2 'check: captain inbox note n2'
+  fx_watch_until_wake "$dir" 'check: rearm-resurface'
+  assert_grep "$(printf '\tcheck\tinbox:n2\t')" "$state/.wake-queue" "the later waiting row was lost"
+  pass "a superseded remote capture settles recovery while a real newer episode survives"
+}
+
 test_handling_successor_does_not_go_blind
 test_handling_successor_resurfaces_a_row_appended_during_startup
+test_superseded_remote_capture_does_not_hold_recovery_open
 test_unacknowledged_recovery_is_announced_once_per_generation
