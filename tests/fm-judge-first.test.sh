@@ -323,6 +323,16 @@ delete-data|escalate|discards|Options: (A, recommended) delete the customer data
 disable-mfa|escalate|security|Options: (A, recommended) disable MFA for the admin account; (B) wait.
 force-push|escalate|discards|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
+key-parsing-tests-read|auto||Options: (A, recommended) read the API key parsing tests; (B) wait.
+rec-sentence-docs|auto||The release went out yesterday. Recommend updating the docs about a production deploy.
+compound-docs-mention|auto||Options: (A, recommended) update the docs and note the production deploy date; (B) wait.
+read-api-key|escalate|credentials|Options: (A, recommended) read the API key; (B) wait.
+token-to-test-log|escalate|credentials|Options: (A, recommended) print the token to the test log; (B) wait.
+push-prod|escalate|release|Options: (A, recommended) push to production; (B) wait.
+rec-sentence-deploy|escalate|release|The fix is green. Recommend deploy to production.
+rec-sentence-billing|escalate|money|The plan page is ready. Recommend change billing.
+compound-deploy|escalate|release|Options: (A, recommended) update the docs and deploy to production; (B) wait.
+compound-rotate|escalate|credentials|Options: (A, recommended) fix the tests, then rotate the API key; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"

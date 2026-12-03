@@ -205,10 +205,14 @@ def synthesize(parsed, secondmate):
 _SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
            r'client[- ]secrets?|(?:api|access|auth|bearer|oauth|github|gh|npm|deploy|personal[- ]access|refresh|session|service)[- ]tokens?)\b'
            r'|(?<![\w.])\.env\b')
+# A credential named as the subject of a document or test ("the API key parsing
+# tests") is not a value operation; a preposition ("to the test log") ends the noun.
+_NOT_ARTIFACT = (r'(?!\s+(?:(?!(?:to|in|into|on|onto|from|for|with|at|via)\b)[\w-]+\s+){0,2}'
+                 r'(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)')
 ESCALATION_CLASSES = [
-    ('release', r'^\s*(?:(?:deploy|ship|promote|roll\s*out|cut\s*over|release)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
+    ('release', r'^\s*(?:(?:deploy|push|ship|promote|roll\s*out|cut\s*over|release)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
     ('security', r'^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disable\w*|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|bot[- ]protection|turnstile|captcha|mfa|2fa|two[- ]factor|branch\s+protection)\b'),
-    ('credentials', r'^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)'),
+    ('credentials', r'^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)' + _NOT_ARTIFACT + r'|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b' + _NOT_ARTIFACT),
     ('public_facing_wording', r'^\s*(?:write|edit|change|update|publish|post|send|announce|draft)\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|public|captain|external)[- ]facing|public\s+statement|press\s+release|customer\s+announcement)(?:\s+(?:copy|wording|message|content|statement|announcement|communication|text))?\b'),
     ('discards', r'(?:^\s*(?:git\s+)?(?:force[- ]push|push\s+--force)|\bforce[- ]with[- ]lease\b[^\n.;]{0,30}\bpush\b|\bgit\s+reset\s+--hard|\s--force\b|^\s*(?:discard|delete|wipe|truncate|drop|tear[ -]?down)\w*\b[^\n.;]{0,40}\b(?:unlanded|uncommitted|unmerged|work|changes?|commits?|data|records?|database|files?|branches?|history)\b|^\s*rewrite\w*\s+(?:the\s+|this\s+)?(?:branch\s+)?history\b)'),
     ('system_changes', r'^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:firstmate|this)\s+)?(?:repo(?:sitory)?\s+)(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b|^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b[^\n.;]{0,40}\b(?:firstmate|this\s+repo(?:sitory)?)\b'),
@@ -222,6 +226,19 @@ GUARD = [
 CONDITIONAL = re.compile(r'\bif\b.*\b(?:else|otherwise|unless)\b|\beither\b.*\bor\b|\bdepending\s+on\b|\bwhether\b', re.I)
 BUNDLE_ID = re.compile(r'\b[DQ]\d{1,2}\b')
 BUNDLE_RANGE = re.compile(r'\b[DQ]\d{1,2}\s*[-–]\s*[DQ]?\d{1,2}\b')
+# A sentence-form recommendation ("Recommend deploy to production.") names its
+# action after the wrapper, and a compound option ("update the docs and deploy
+# to production") can put the risky action in a later clause.
+REC_WRAPPER = re.compile(r'^\s*(?:(?:my|our|the)\s+)?(?:(?:i|we)\s+)?(?:strongly\s+)?recommend\w*\s*(?:(?:is|was)\s+)?'
+                         r'(?:that\s+)?(?:(?:we|you|the\s+captain|firstmate)\s+)?(?:to\s+)?[:\-]?\s*', re.I)
+CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b)\s*')
+
+
+def action_clauses(selected):
+    """The selected action without its recommendation wrapper, plus each of its clauses."""
+    action = REC_WRAPPER.sub('', selected, count=1)
+    clauses = [action] + [c for c in CLAUSE_SPLIT.split(action) if c.strip()]
+    return list(dict.fromkeys(clauses))
 
 
 def guard_rules(synth):
@@ -236,8 +253,9 @@ def guard_rules(synth):
         'action': (synth['selected'] + ' ' + key).lower(),
         'decision': (key.replace('_', ' ') + '\n' + body).lower(),
     }
+    clauses = action_clauses(selected)
     for name, pattern in ESCALATION_CLASSES:
-        if re.search(pattern, selected) and name not in hits:
+        if any(re.search(pattern, clause) for clause in clauses) and name not in hits:
             hits.append(name)
     for name, pattern, scope in GUARD:
         target = targets[scope]
