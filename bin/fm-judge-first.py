@@ -210,14 +210,14 @@ _SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]key
 _NOT_ARTIFACT = (r'(?!\s+(?:(?!(?:to|in|into|on|onto|from|for|with|at|via)\b)[\w-]+\s+){0,2}'
                  r'(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)')
 ESCALATION_CLASSES = [
-    ('release', r'^\s*(?:(?:deploy\w*|push\w*|ship\w*|promot\w*|roll\w*\s*out|cut\w*\s*over|releas\w*)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
-    ('security', r'^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disabl(?:e|es|ed|ing)|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|(?:[\w-]+\s+)?protection|csrf|xsrf|cors|firewall|waf|rate[- ]limit\w*|turnstile|captcha|mfa|2fa|two[- ]factor)\b'),
+    ('release', r'^\s*(?:(?:deploy\w*|push\w*|ship\w*|promot\w*|roll\w*\s*out|cut\w*\s*over|point\w*|rout(?:e|es|ed|ing)|redirect\w*|releas\w*)\b(?!\s+(?:goes|went|gone|is|was|has|had|lands|landed|reaches|reached|ships|shipped)\b)[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
+    ('security', r'^\s*(?:enabl\w*|open\w*|allow\w*|grant\w*|expos\w*|mak(?:e|es|ing)\s+\w+\s+)\b[^\n.;]{0,30}\b(?:public|anonymous|unauthenticated|external|world|anyone|everyone)\b[^\n.;]{0,30}\b(?:access|read|write|permissions?|public)\b|^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disabl(?:e|es|ed|ing)|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|(?:[\w-]+\s+)?protection|csrf|xsrf|cors|firewall|waf|rate[- ]limit\w*|turnstile|captcha|mfa|2fa|two[- ]factor)\b'),
     ('credentials', r'^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)' + _NOT_ARTIFACT + r'|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal|send|post|email|copy|leak|dump)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b' + _NOT_ARTIFACT),
     ('public_facing_wording', r'^\s*(?:write|edit|change|update|publish|post|send|announce|draft)\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|public|captain|external)[- ]facing|public\s+statement|press\s+release|customer\s+announcement)(?:\s+(?:copy|wording|message|content|statement|announcement|communication|text))?\b'),
     ('discards', r'(?:^\s*(?:git\s+)?(?:force[- ]push|push\s+--force)|\bforce[- ]with[- ]lease\b[^\n.;]{0,30}\bpush\b|\bgit\s+reset\s+--hard|^(?!\s*(?:document|explain|describe|review|test|mention|note|update\s+(?:the\s+)?docs?|write\s+(?:the\s+)?docs?)\w*\b)[^\n]*\s--force\b|^\s*(?:(?:permanently|irreversibly|hard|force|forcibly|completely|fully)\s+)?(?:discard|delete|destroy|wipe|purge|truncate|drop|tear[ -]?down|terminate|decommission)\w*\b[^\n.;]{0,40}\b(?:unlanded|uncommitted|unmerged|work|changes?|commits?|data|records?|databases?|dbs?|tables?|files?|branches?|history|backups?|them|it|this|that|those|these|everything|all|vms?|servers?|instances?|clusters?|environments?|envs?|buckets?|volumes?|deployments?|machines?|hosts?|services?|containers?|resources?|stacks?|projects?|repos?|repositories?|worktrees?)\b|^\s*rewrite\w*\s+(?:the\s+|this\s+)?(?:branch\s+)?history\b)'),
     ('system_changes', r'^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:firstmate|this)\s+)?(?:repo(?:sitory)?\s+)(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b|^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b[^\n.;]{0,40}\b(?:firstmate|this\s+repo(?:sitory)?)\b'),
     ('venipak', r'^\s*(?:change|modify|edit|update|configure|deploy|publish|ship|send|delete|remove|rotate|disable|enable|set|migrate|integrate)\w*\s+(?:(?:the|a|an)\s+)?venipak\b'),
-    ('money', r'^\s*(?:(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|orders?|invoices?|payouts?|charges?|accounts?|cards?|vendors?|suppliers?|contractors?|customers?|users?|clients?|balances?|fees?)\b|(?:send|issue|process|make|collect)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|payouts?|charges?|invoices?|fees?|balances?)\b' + _NOT_ARTIFACT + r'|(?:change|update|set|raise|lower|increase|decrease|cut|adjust|enable|disable|configure|activate|apply|introduce|remove|drop|switch|turn\s+(?:on|off))\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|plan|pro|monthly|annual|subscription|billing)\s+|pro\s+plan\s+)?(?:prices?|pricing|vat|tax(?:es)?|billing|subscriptions?|fees?|discounts?|coupons?|invoices?|charges?|payment\s+settings|payout\s+settings)\b)'),
+    ('money', r'^\s*(?:(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit|reimburs)\w*\b[^\n.;]{0,40}(?:[$£€]\s?\d|\b\d[\d,.]*\s*(?:usd|gbp|eur|dollars?|pounds?|euros?|quid)\b)|(?:charge|refund|payout|transfer|pay|bill|invoice|debit|credit|wire|remit)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|orders?|invoices?|payouts?|charges?|accounts?|cards?|vendors?|suppliers?|contractors?|customers?|users?|clients?|balances?|fees?)\b|(?:send|issue|process|make|collect)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|payouts?|charges?|invoices?|fees?|balances?)\b' + _NOT_ARTIFACT + r'|(?:change|update|set|raise|lower|increase|decrease|cut|adjust|enable|disable|configure|activate|apply|introduce|remove|drop|switch|turn\s+(?:on|off))\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|plan|pro|monthly|annual|subscription|billing)\s+|pro\s+plan\s+)?(?:prices?|pricing|vat|tax(?:es)?|billing|subscriptions?|fees?|discounts?|coupons?|invoices?|charges?|payment\s+settings|payout\s+settings)\b)'),
 ]
 GUARD = [
     ('pipeline_bypass', r'\b(?:bypass|skip\w*)\s+(?:the\s+)?(?:\w+\s+)?(?:pipeline|validation|no-mistakes|document|review|rebase|gate|tests?|checks?|ci)\b|--skip\b|--no-verify\b', 'action'),
@@ -232,7 +232,7 @@ BUNDLE_RANGE = re.compile(r'\b[DQ]\d{1,2}\s*[-–]\s*[DQ]?\d{1,2}\b')
 REC_WRAPPER = re.compile(r'^\s*(?:(?:my|our|the)\s+)?(?:(?:i|we)\s+)?(?:strongly\s+)?recommend\w*\s*(?:(?:is|was)\s+)?'
                          r'(?:that\s+)?(?:(?:we|you|the\s+captain|firstmate)\s+)?(?:to\s+)?[:\-]?\s*', re.I)
 CLAUSE_SPLIT = re.compile(r'\s*(?:[,;:]|\band\s+then\b|\band\b|\bthen\b|\bplus\b|\balso\b)\s*', re.I)
-SAFE_ACTION = re.compile(r'^\s*(?:document\w*|describ(?:e|es|ed|ing)|explain\w*|review\w*|test\w*|announc(?:e|es|ed|ing)|mention\w*|note\w*)\b|^\s*(?:updat(?:e|es|ed|ing)|writ(?:e|es|ing)|edit\w*)\s+(?:(?:the|our|a|an)\s+)?(?:docs?|documentation|guides?|readmes?|checklists?|notes?|copy)\b', re.I)
+SAFE_ACTION = re.compile(r'^\s*(?:document\w*|describ(?:e|es|ed|ing)|explain\w*|review\w*|test\w*|announc(?:e|es|ed|ing)(?!\s+(?:(?:the|a|an)\s+)?(?:public|customer|external|press)\b)|mention\w*|note\w*)\b|^\s*(?:updat(?:e|es|ed|ing)|writ(?:e|es|ing)|edit\w*)\s+(?:(?:the|our|a|an)\s+)?(?:docs?|documentation|guides?|readmes?|checklists?|notes?|copy)\b', re.I)
 
 
 def action_clauses(selected):
@@ -244,9 +244,11 @@ def action_clauses(selected):
 
 # A documentation, test, review or announcement clause only mentions its topic,
 # but what it goes on to do ("test the script with --force to discard changes")
-# is still an action, so matching resumes after each of these connectors until
-# a connector leads into another safe action.
+# is still an action, so matching resumes after each of these connectors. A
+# remainder that is itself a safe action, or an explanatory complement such as
+# "how to disable MFA", only describes and is skipped.
 SAFE_RESUME = re.compile(r'\b(?:to|by|with|using|via|so|before|after|while|until|once|then)\s+', re.I)
+EXPLAINS = re.compile(r'\b(?:how|what|when|why|where|whether|which)\s*$', re.I)
 
 
 def class_targets(clauses):
@@ -256,8 +258,8 @@ def class_targets(clauses):
     for clause in clauses:
         if SAFE_ACTION.match(clause):
             for m in SAFE_RESUME.finditer(clause):
-                if SAFE_ACTION.match(clause[m.end():]):
-                    break  # "before describing how to ..." stays a description
+                if EXPLAINS.search(clause[:m.start()]) or SAFE_ACTION.match(clause[m.end():]):
+                    continue  # "how to disable MFA" or "before describing ..." only describes
                 targets += [clause[m.start():], clause[m.end():]]
         else:
             targets += [clause[m.start():] for m in re.finditer(r'\b\w', clause)]

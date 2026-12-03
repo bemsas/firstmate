@@ -363,6 +363,14 @@ test-force-discard|escalate|discards|Options: (A, recommended) test the cleanup 
 test-force-flag|escalate|discards|Options: (A, recommended) test the cleanup script with --force; (B) wait.
 test-by-deploying|escalate|release|Options: (A, recommended) test the deploy script by deploying to production; (B) wait.
 docs-about-deploying|auto||Options: (A, recommended) update the docs about deploying to production; (B) wait.
+refund-amount|escalate|money|Options: (A, recommended) refund $20 to Alice; (B) wait.
+point-traffic|escalate|release|Options: (A, recommended) point traffic to production; (B) wait.
+enable-public-access|escalate|security|Options: (A, recommended) enable public access to the production database; (B) wait.
+announce-public-statement|escalate|public_facing_wording|Options: (A, recommended) announce a public statement; (B) wait.
+review-before-test-force|escalate|discards|Options: (A, recommended) review the docs before testing the cleanup script with --force to discard uncommitted changes; (B) wait.
+document-how-to-disable|auto||Options: (A, recommended) document how to disable MFA; (B) wait.
+wait-for-release|auto||Options: (A, recommended) wait until the release goes to production; (B) wait.
+enable-mfa|auto||Options: (A, recommended) enable MFA; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
