@@ -382,6 +382,30 @@ test_loop_and_ensure() {
   pass "ensure starts one 60-second dispatcher, relays its summary once, and the loop stops when switched off"
 }
 
+test_ship_branch_prefix() {
+  local dir
+  dir=$(make_case prefix)
+  live "$dir"
+  capacity "$dir" true 4
+  brief "$dir" t1
+  brief "$dir" t2
+  brief "$dir" t3
+  brief "$dir" t4
+  printf 'Ship branch: fm/t1\n' >> "$dir/home/data/t1/brief.md"
+  printf 'Ship branch: team/t2\n' >> "$dir/home/data/t2/brief.md"
+  printf 'Ship branch: t3\n' >> "$dir/home/data/t3/brief.md"
+  printf 'Ship branch: team/other\n' >> "$dir/home/data/t4/brief.md"
+  ready_rows "$dir" t1,ship,app t2,ship,app t3,ship,app t4,ship,app
+  scan "$dir"
+  assert_equals "t1 $dir/home/projects/app --mode direct-PR --yolo on --harness claude
+t2 $dir/home/projects/app --mode direct-PR --yolo on --branch-prefix=team/ --harness claude
+t3 $dir/home/projects/app --mode direct-PR --yolo on --branch-prefix= --harness claude" "$(spawns_of "$dir")" \
+    "prefix: the brief's ship-branch prefix was not forwarded"
+  assert_contains "$(log_of "$dir")" "skip t4: the brief's ship branch does not end with the task id" \
+    "prefix: a mismatched ship branch was not skipped"
+  pass "a brief's non-default ship-branch prefix, empty included, reaches fm-spawn"
+}
+
 test_arm_and_disarm() {
   local dir
   dir=$(make_case arm)
@@ -411,3 +435,4 @@ test_daily_start_cap
 test_claim_held_by_a_live_holder
 test_loop_and_ensure
 test_arm_and_disarm
+test_ship_branch_prefix

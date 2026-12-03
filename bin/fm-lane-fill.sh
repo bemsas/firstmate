@@ -48,6 +48,9 @@
 #     bin/fm-project-mode.sh reads, which supplies --yolo;
 #   - every Setup `Base branch: <branch>` line in the brief agrees, and that
 #     branch is passed as --base-branch;
+#   - a `Ship branch: <prefix><id>` line, when present, ends with the task id,
+#     and any prefix other than the default fm/ (an empty one included) is
+#     passed as --branch-prefix=<prefix>;
 #   - when config/crew-dispatch.json is active, data/<id>/dispatch-resolution.json
 #     is a clear selection of the claude harness, whose model and effort are
 #     passed on; any other selection is left for firstmate;
@@ -60,7 +63,8 @@
 # (state/.lane-fill.skipped) and checked again on every pass. Rows are taken in
 # the order tasks-axi ready prints them. The start is
 # `bin/fm-spawn.sh <id> <project> --mode <mode> --yolo <on|off>
-# [--base-branch <b>] --harness claude [--model <m>] [--effort <e>]` and
+# [--base-branch <b>] [--branch-prefix=<p>] --harness claude [--model <m>]
+# [--effort <e>]` and
 # nothing else, so every refusal fm-spawn owns still applies.
 #
 # Idle sessions are closed in live mode by bin/fm-pane-retire.sh --apply, which
@@ -215,7 +219,7 @@ ready_ships() {
 # plan_one <id> <repo>: print `<id>\t<stamp>\t<project>\t<args>` for a task that
 # may start now, or log why not and return 1.
 plan_one() {
-  local id=$1 repo=$2 brief stamp mode bases base posture yolo project rec harness model effort
+  local id=$1 repo=$2 brief stamp mode bases base posture yolo project rec harness model effort branch prefix=
   fm_pr_task_id_valid "$id" || return 1
   [ ! -e "$STATE/$id.meta" ] || return 1
   brief="$DATA/$id/brief.md"
@@ -241,6 +245,14 @@ plan_one() {
     return 1
   fi
   base=$bases
+  branch=$(sed -n 's/^Ship branch: //p' "$brief" | head -n 1)
+  if [ -n "$branch" ]; then
+    case "$branch" in
+      *[[:space:]]*) skip "$id" "$stamp" "the brief's ship branch has a space"; return 1 ;;
+      *"$id") [ "${branch%"$id"}" = fm/ ] || prefix=" --branch-prefix=${branch%"$id"}" ;;
+      *) skip "$id" "$stamp" "the brief's ship branch does not end with the task id"; return 1 ;;
+    esac
+  fi
   case "$repo" in
     ''|-|*/*|.*) skip "$id" "$stamp" "the backlog item names no project"; return 1 ;;
   esac
@@ -267,8 +279,8 @@ plan_one() {
     model=$(jq -r '.profile.model // ""' "$rec" 2>/dev/null) || model=
     effort=$(jq -r '.profile.effort // ""' "$rec" 2>/dev/null) || effort=
   fi
-  printf '%s\t%s\t%s\t--mode %s --yolo %s%s --harness claude%s%s\n' "$id" "$stamp" "$project" "$mode" "$yolo" \
-    "${base:+ --base-branch $base}" "${model:+ --model $model}" "${effort:+ --effort $effort}"
+  printf '%s\t%s\t%s\t--mode %s --yolo %s%s%s --harness claude%s%s\n' "$id" "$stamp" "$project" "$mode" "$yolo" \
+    "${base:+ --base-branch $base}" "$prefix" "${model:+ --model $model}" "${effort:+ --effort $effort}"
 }
 
 # claim <id>: take the task's claim atomically; a claim whose holder is gone is
