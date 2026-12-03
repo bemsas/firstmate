@@ -1,0 +1,10 @@
+Live executable hook transcript (bin/fm-worker-pretool-check.py)
+Disposable temporary commercial project with vendor/basisone and report directories.
+
+write protected file: exit 2; blocked: worker edits to vendor/basisone are blocked
+read protected file: exit 0; {}
+report prose mentions protected subtree: exit 0; {}
+remove protected ancestor: exit 2; blocked: worker edits to vendor/basisone are blocked
+
+The focused regression `python3 tests/phase2-basisone-guard.test.py` exited 0.
+The guardrails suite initially exposed a stale expectation allowing `rm -rf vendor`; its assertion now expects the ancestor deletion to be blocked because it removes the protected subtree. Re-run `bash tests/fm-worker-guardrails.test.sh` exited 0.
