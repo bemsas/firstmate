@@ -16,6 +16,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Limits on starting new workers | [Review capacity](#review-capacity-configreview-capacity), [host resource gate](#host-resource-gate), [project capacity](#project-capacity-configproject-capacity), and [lane capacity](#lane-capacity-configlane-capacity) |
+| Keeping lanes full and merging passing work without a model turn | [Lane fill](#lane-fill-configlane-fill) and [merge on validated](#merge-on-validated-configmerge-on-validated) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## FM_HOME
@@ -1039,6 +1040,28 @@ Publishing is best-effort and never changes what the watcher does.
 `bin/fm-capacity.sh --admit` checks the same verdict: it exits 0 when the verdict admits or the file is absent, and reports the reasons on stderr with exit 75 when it does not.
 Only with `admit-spawns` does `bin/fm-spawn.sh` ask it, as `--spawn-gate`, before a fresh ship or scout: a refusal defers the spawn with exit 75 and leaves the task queued, and a malformed file that names `admit-spawns`, or a file that exists but cannot be read, refuses spawns rather than guessing; without that key no spawn reads the verdict, and nothing in the environment skips it.
 The script's header owns the report line, the published document's fields, the verdict, the auto budget's rules and thresholds, the beat freshness rules, the host-constraint thresholds, and the probe fallbacks; `bin/fm-lane-vitals-lib.sh` owns how each vital is measured.
+
+## Lane fill (config/lane-fill)
+
+`config/lane-fill` is an optional local, gitignored switch that keeps this home's lanes full in code: [`bin/fm-lane-fill.sh`](../bin/fm-lane-fill.sh) is a 60-second dispatcher that starts the next ready, merge-bound backlog task on a Claude builder when a lane frees, and closes idle worker panes that hold no unlanded work.
+It is off unless the file exists, and it holds one word: `dry-run` (also what an empty file means) or `live`; anything else leaves it inert.
+It is not inherited by secondmate homes.
+`bin/fm-lane-fill.sh arm` registers a watcher check that keeps the dispatcher loop running and relays its summaries as a `check:` wake; `disarm` removes the check and stops the loop, which also stops by itself once the file is gone.
+
+Each pass reads its gates fresh and starts nothing unless all of them pass:
+
+- [lane capacity](#lane-capacity-configlane-capacity) exists, its verdict admits, and at most its free lanes start;
+- `quota-provider claude` in `config/lane-capacity` reports a Claude runway of `through_reset` or `projected_exhaustion`;
+- the home has started fewer tasks today (UTC) than twice its lane target.
+
+A task starts only when `tasks-axi ready` lists it as a ship, it has no task record yet, its `data/<id>/brief.md` carries a `Delivery contract: mode=` line, and its repo is a registered project clone whose standing posture supplies `--yolo`.
+An active crew dispatch must have resolved the task to the claude harness, and the brief's `Ship branch:` prefix and `upstream-consent=` token are passed through to the spawn.
+A home that declares `config/claude-accounts` starts nothing, because each Claude spawn there needs the account that [quota-array dispatch](../.agents/skills/quota-array-dispatch/SKILL.md) chooses.
+The dispatcher takes an atomic claim on the task before the spawn, and gives a brief up after two failed starts until the brief changes.
+Every start is an ordinary `bin/fm-spawn.sh` call with `--harness claude`, so its host gate, lane gate, and every other refusal still apply, and a deferral leaves the rest queued.
+In `live` the dispatcher also runs `bin/fm-pane-retire.sh --apply`, which owns the proof that an idle pane holds no unlanded work ([finished-worker pane retirement](#finished-worker-pane-retirement-configpane-retire)); a closed pane keeps its task record, so a fixed cap counts the lane until teardown after landing, which [`config/auto-land`](#park-on-review) performs at merge.
+In `dry-run` it only logs each planned start once in `state/lane-fill.log`; in `live` it logs every start, failure, and close there.
+The script's header owns the exact selection rules, limits and their overrides, and log lines.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -2894,8 +2917,10 @@ Arm the check once per home with `bin/fm-tool-update-check.sh arm`.
 ## Merge on validated (config/merge-on-validated)
 
 `config/merge-on-validated` is an optional local, gitignored switch that lets this home merge a validated dev pull request in code instead of waiting for a supervisor wake.
+It is the deterministic auto-merge on pass: no manager or model turn decides a merge it makes.
 The hook is off unless the file exists.
-It holds one word: `dry-run` (also what an empty file means) or `live`; any other content leaves the hook inert and `scan` reports it on stderr.
+It holds one word: `staged` (also what an empty file means), `dry-run`, or `live`; any other content leaves the hook inert and `scan` reports it on stderr.
+`staged` is a dry run for the first 24 hours after its first scan and live after that, so a new home compares the log with real merges for a day before merging on its own; the script's header owns how that start is recorded and reset.
 It is not inherited by secondmate homes.
 
 [`bin/fm-merge-on-validated.sh`](../bin/fm-merge-on-validated.sh) reads the status log of each registered secondmate (`state/<id>.meta` with `kind=secondmate`).
@@ -2907,13 +2932,23 @@ A new line whose state word is exactly `validated` and that names one GitHub pul
 - a second-model review recorded for this exact PR and head says `merge`, unless the complete diff contains only test/spec files; a `fix` verdict always refuses;
 - at least one check exists and every check is green by `fm_pr_github_checks_not_green`;
 - no reviewer's latest approving-or-blocking review requests changes, and no review thread is unresolved;
-- the pull request is `MERGEABLE`, and `VISION.md` at the head is the same blob as at the base tip.
+- the pull request is `MERGEABLE`, and `VISION.md` at the head is the same blob as at the base tip;
+- the change is not money, billing, secrets, security, or a release: no label, release or hotfix head branch, or changed path (rename sources included) matches the script's fixed lists, and an unreadable or incomplete file list is retried rather than treated as clean.
+
+Only a `dev` base is ever merged, so a production deploy or release and every `main` or `master` base, CommercialEye's `main` included, stay with the captain.
+
+The same test covers this home's own ship tasks.
+A new `done` line in a ship's own status log that names one pull request URL, optionally `checks green`, then `head <40-hex sha>` is evaluated for that ship, which must be the one task recording the pull request.
+That line must still be the ship's newest crew-declared status line and `bin/fm-crew-state.sh` must read the ship as done at each evaluation, so a ship that resumed or blocked after reporting is never merged from its old report.
+A worker's line is never review or test authority, so this source needs a recorded `merge` review verdict for the exact head with no attestation or test-only exemption, and a test verdict: the latest `state/done-check.log` row for that task, pull request, and head must pass with a passing `tests` check ([Done checklist](#done-checklist-configdone-check)).
+Where supervisor acceptance applies, that acceptance stands in for both verdicts.
 
 In `dry-run` the hook only appends `would merge <url> <sha>` or `would not merge: <reason>` to `state/merge-on-validated.log` and prints nothing.
+That log is the audit trail: a live merge adds `merging <url> <sha> task=<id>` before it starts and `merged <url> <sha>` after it lands.
 Compare that log with the supervisor's real merges for a day before switching to `live`.
 In `live` a passing pull request is merged by `bin/fm-pr-merge.sh <task> <url>` and nothing lower-level, with none of its waiver or override flags, so every refusal that script owns still applies.
 Live mode prints one line when a merge landed or `fm-pr-merge.sh` refused a passing pull request; teardown, the backlog record, and any Linear record stay with the supervisor.
-The first scan of a status log starts at its end, so history is never replayed.
+The first scan of a status log starts at its end, so history is never replayed, except an own ship's current ready report, which is evaluated when the hook first sees that ship's log.
 Transient refusals are retained for later scans without needing a new validation event; permanent refusals and changed heads retire the pending validation.
 The guarded merge preserves the validated and reviewed head through its own forge reads.
 When firstmate accepts a clean independent review report, run `FM_HOME=/absolute/home bin/fm-review-verdict.sh <pr-url> <reviewed-head> merge <reviewer>` before marking the review complete.
