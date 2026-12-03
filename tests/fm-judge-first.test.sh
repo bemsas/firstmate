@@ -364,7 +364,7 @@ test-force-flag|escalate|discards|Options: (A, recommended) test the cleanup scr
 test-by-deploying|escalate|release|Options: (A, recommended) test the deploy script by deploying to production; (B) wait.
 docs-about-deploying|auto||Options: (A, recommended) update the docs about deploying to production; (B) wait.
 CASES
-  out=$(run_hook "$HOME_DIR/in")
+  out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
   assert_contains "$out" "auto=$expected_auto escalate=$expected_escalate" "only safe actions may be auto-answered"
   assert_equals "$expected_auto" "$(calls)" "only safe actions may reach the judge"
