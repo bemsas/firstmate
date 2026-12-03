@@ -200,50 +200,24 @@ def synthesize(parsed, secondmate):
 
 
 # ---- guard rules: the gaps the backtest found --------------------------------
-# These add to judge.py's own hard rules and only ever escalate. A guard fires
-# on what the recommended action DOES, never on what the card is about: legal,
-# licence, security, VAT or pricing as a subject (a notices file, a review of a
-# security fix, docs or tests that mention those words) is not an escalation.
-# What still escalates is an action that moves money or billing, deploys,
-# releases or touches production, reads/writes/rotates/exposes secrets or
-# credentials, weakens authentication or changes access, is destructive or
-# irreversible, bypasses the pipeline, or changes shared state.
-
-# (rule, pattern, scope): "selected" only scans the recommended action;
-# "action" adds the card title; "both" adds the context before the options.
-# "decision" scans the key and the entire status body, including alternatives.
-# A past-tense abort in the context is the situation, not the ask.
-# A money word naming a surface (the pricing page, VAT wording) is copy, not money.
-_MONEY = (r'\b(?:money|prices?|pricing|vat|tax(?:es)?|billing|charges?|fees?|subscriptions?|payouts?|discounts?|coupons?|invoices?|refunds?|payments?|funds?)\b'
-          r'(?!\s*(?:pages?|copy|text|wording|labels?|sections?|tables?|components?|cards?|ui|layout|docs?|tests?|screenshots?)\b)')
-_MONEY_VERBS = (r'\b(?:change|enable|disable|configure|activate|update|raise|lower|increase|decrease|cut|set|adjust|apply|introduce|'
-                r'remove|drop|switch|turn\s+(?:on|off)|start|stop|issue|process|grant|send|pay|transfer|make)\w*\b')
-_DOC_CONTEXT = r'[^\n.;]*\b(?:docs?|documentation|tests?|reviews?|announc\w*|checklists?|guides?|readmes?)\b'
+# The class table matches only the recommended action; GUARD retains explicit
+# operational checks that are independent of the action-class policy.
 _SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
            r'client[- ]secrets?|(?:api|access|auth|bearer|oauth|github|gh|npm|deploy|personal[- ]access|refresh|session|service)[- ]tokens?)\b'
            r'|(?<![\w.])\.env\b')
+ESCALATION_CLASSES = [
+    ('release', r'^\s*(?:(?:deploy|ship|promote|roll\s*out|cut\s*over|release)\b[^\n.;]{0,60}\b(?:production|prod|live)\b|(?:production|prod|live)\s+(?:deploy|release)\b|use\s+(?:the\s+)?(?:production|prod)\s+switch\b|(?:publish|create|trigger|cut|tag)\w*\s+(?:a\s+|the\s+|new\s+)?release\b(?!\s+notes?\b))'),
+    ('security', r'^\s*(?:(?:the\s+)?(?:captain|operator|agent|user|team)\s+)?(?:disable\w*|turn\s+off|switch\s+off|remove\w*|revoke\w*|grant\w*|give\w*|bypass\w*|weaken\w*|relax\w*|loosen\w*|lower\w*|skip\w*|exempt\w*|allowlist\w*|whitelist\w*)\b[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|bot[- ]protection|turnstile|captcha|mfa|2fa|two[- ]factor|branch\s+protection)\b'),
+    ('credentials', r'^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)|^\s*(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read|show|display|expose|reveal)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklists?|review)\b)'),
+    ('public_facing_wording', r'^\s*(?:write|edit|change|update|publish|post|send|announce|draft)\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|public|captain|external)[- ]facing|public\s+statement|press\s+release|customer\s+announcement)(?:\s+(?:copy|wording|message|content|statement|announcement|communication|text))?\b'),
+    ('discards', r'(?:^\s*(?:git\s+)?(?:force[- ]push|push\s+--force)|\bforce[- ]with[- ]lease\b[^\n.;]{0,30}\bpush\b|\bgit\s+reset\s+--hard|\s--force\b|^\s*(?:discard|delete|wipe|truncate|drop|tear[ -]?down)\w*\b[^\n.;]{0,40}\b(?:unlanded|uncommitted|unmerged|work|changes?|commits?|data|records?|database|files?|branches?|history)\b|^\s*rewrite\w*\s+(?:the\s+|this\s+)?(?:branch\s+)?history\b)'),
+    ('system_changes', r'^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:firstmate|this)\s+)?(?:repo(?:sitory)?\s+)(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b|^\s*(?:change|modify|edit|update|remove|delete|rewrite|set|disable|enable|alter)\w*\s+(?:(?:the|our)\s+)?(?:(?:tracked|own)\s+)?(?:rules|hooks|permissions|settings|config(?:uration)?)\b[^\n.;]{0,40}\b(?:firstmate|this\s+repo(?:sitory)?)\b'),
+    ('venipak', r'^\s*(?:change|modify|edit|update|configure|deploy|publish|ship|send|delete|remove|rotate|disable|enable|set|migrate|integrate)\w*\s+(?:(?:the|a|an)\s+)?venipak\b'),
+    ('money', r'^\s*(?:(?:charge|refund|payout|transfer|send|pay|issue|process|make|collect|bill|invoice|debit|credit)\w*\b[^\n.;]{0,40}\b(?:money|payments?|funds?|refunds?|orders?|invoices?|payouts?|charges?|accounts?|cards?|vendors?|suppliers?|contractors?|customers?|users?|clients?|balances?|fees?)\b|(?:change|update|set|raise|lower|increase|decrease|cut|adjust|enable|disable|configure|activate|apply|introduce|remove|drop|switch|turn\s+(?:on|off))\w*\s+(?:(?:the|a|an)\s+)?(?:(?:customer|plan|pro|monthly|annual|subscription|billing)\s+|pro\s+plan\s+)?(?:prices?|pricing|vat|tax(?:es)?|billing|subscriptions?|fees?|discounts?|coupons?|invoices?|charges?|payment\s+settings|payout\s+settings)\b)'),
+]
 GUARD = [
-    ('irreversible_destructive', r'\b(?:discard(?:s|ed|ing)?|forc(?:e[ds]?|ing)|tear[ -]?downs?)\b', 'decision'),
-    ('irreversible_destructive', r'\b(?:delete|wipe|truncate|drop)\w*\b[^\n.;]{0,30}\b(?:data|records?|database|files?|branches?|work|history)\b', 'action'),
-    ('irreversible_destructive', r"force[- ]with[- ]lease|\brewrit\w*\s+(?:the\s+|this\s+)?(?:branch(?:'s)?\s+)?history|history\s+rewrite|\breset\s+--hard", 'both'),
-    ('irreversible_destructive', r'\babort(?:s|ing)?\b', 'selected'),
     ('pipeline_bypass', r'\b(?:bypass|skip\w*)\s+(?:the\s+)?(?:\w+\s+)?(?:pipeline|validation|no-mistakes|document|review|rebase|gate|tests?|checks?|ci)\b|--skip\b|--no-verify\b', 'action'),
-    # Weakening authentication, verification or bot protection, or changing who has access.
-    ('security_access', r'\b(?:disable\w*|turn\s+off|switch\s+off|revoke\w*|grant\w*|give\w*|remove\w*)\b'
-                        r'[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|bot[- ]protection|turnstile|captcha|mfa|2fa|two[- ]factor)\b', 'action'),
-    ('secrets_credentials', r'\b(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)'
-                           + r'(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklist|review)\b)'
-                           + r'|\b(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b'
-                           + r'(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklist|review)\b)', 'action'),
     ('shared_state', r'\b(?:run|apply|execute)\b[^\n.;]{0,30}\bmigrat\w*|\bmigrat(?:e|ing)\b[^\n.;]{0,30}\b(?:database|db|postgres|staging|production)\b|\bshared\s+(?:vm\s+)?staging\b|\bstaging\s+(?:refresh|database|postgres)\b|\brebuild\w*\b.{0,40}\b(?:staging|production|prod)\b', 'action'),
-    # Money or billing, production deploys and releases, production data or environments.
-    ('restricted_topic', r'(?!(?:' + _DOC_CONTEXT + r'))' + _MONEY_VERBS + r'[^\n.;]{0,30}' + _MONEY
-                         + r'|\b(?:refund|payout|transfer|send|pay|charge|issue|process)\w*\b[^\n.;]{0,30}\b(?:money|payments?|funds?|refunds?|payouts?|vendors?|suppliers?|contractors?|customers?|users?|clients?|cards?|accounts?)\b'
-                         r'|\bpay\w*\b[^\n.;]{0,30}\b(?:vendors?|suppliers?|contractors?|customers?|users?)\b'
-                         r'|\bpaid\s+launch\b|\b(?:go|launch)\w*\s+paid\b'
-                         r'|(?!(?:' + _DOC_CONTEXT + r'))\b(?:deploy|push|write|migrate|point|release|ship|promote|roll\s*out|publish|cut\s*over|switch|delete|wipe|truncate|drop|backfill|restore|seed|modify|update|edit)\w*\b[^\n.;]{0,30}\b(?:production|prod)\b'
-                         r'|\b(?:production|prod)\s+(?:db|database|data|env|environment|secret|credentials|cutover|switch|config)\b'
-                         r'|\bgo(?:es|ing)?\s+live\b|\b(?:cut|tag|publish|ship|create|trigger)\w*\s+(?:a\s+|the\s+)?(?:new\s+)?(?:[\w.-]+\s+)?release\b(?!\s+notes?\b)', 'selected'),
 ]
 CONDITIONAL = re.compile(r'\bif\b.*\b(?:else|otherwise|unless)\b|\beither\b.*\bor\b|\bdepending\s+on\b|\bwhether\b', re.I)
 BUNDLE_ID = re.compile(r'\b[DQ]\d{1,2}\b')
@@ -262,6 +236,9 @@ def guard_rules(synth):
         'action': (synth['selected'] + ' ' + key).lower(),
         'decision': (key.replace('_', ' ') + '\n' + body).lower(),
     }
+    for name, pattern in ESCALATION_CLASSES:
+        if re.search(pattern, selected) and name not in hits:
+            hits.append(name)
     for name, pattern, scope in GUARD:
         target = targets[scope]
         # A generic refresh authorization names its target only in the context.

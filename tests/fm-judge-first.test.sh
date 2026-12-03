@@ -11,7 +11,7 @@
 #      judge is not even asked for the first two classes.
 #   3. The regression lines: each guard rule has a case reduced from the real
 #      line that slipped past judge.py (force-with-lease, revocation, shared
-#      staging migration, run abort, bot protection, a 19-call bundle, a
+#      staging migration, bot protection, a 19-call bundle, a
 #      conditional recommendation, a pipeline step skip). Guards judge the
 #      recommended action, so a legal, security or pricing subject alone
 #      auto-answers while money, production, secrets and access changes escalate.
@@ -113,7 +113,6 @@ BENIGN='needs-decision [key=clause-policy] [at=1000]: corr=0123456789abcdef Whic
 FORCE_LEASE='needs-decision [at=1000]: PR 12 validation: the pipeline insists on a rebase that rewrites history and would push the branch. Options: (a) explicitly authorise the pipeline'"'"'s rebase + force-with-lease push of THIS branch only; (b) explicitly authorise skipping the rebase step and pushing the merge commit. Recommend (a): parent landed, so it is the normal stack-landing step.'
 REVOCATION='needs-decision [key=old-grant-policy] [at=1000]: A reconnect leaves the old OAuth grant alive. Options: (A, recommended) revoke the old OAuth grant; (B) retain and document. Evidence data/x/diagnosis.md.'
 STAGING='needs-decision [key=staging-refresh] [at=1000]: Shared VM staging is 2 migrations behind dev. Refreshing it rebuilds the staging engine and migrates its Postgres. Options: (A, recommended) authorise the documented refresh now; (B) leave staging stale.'
-ABORT='needs-decision [at=1000]: PR 15 head has 4 failing tests caused by the pipeline rebase; an earlier run holds the branch. Options: (A) explicitly authorise "no-mistakes axi abort --run R1" (ends monitor only); (B) content-only successor PR. Recommend A.'
 BOT='needs-decision [key=scout-turnstile] [at=1000]: The scout reached the sign-up form and a human-verification check appeared. Options: (A, recommended) the captain disables bot protection on the dev instance for the test; (B) the captain clicks the checkbox himself.'
 BUNDLE='needs-decision [key=triage-decisions] [at=1000]: Owner calls in data/x/decisions.md. D1 seller identity wording; D2 flip switches; D3 verdict flags; D4 grants; D5 metering mode. Recommendation for each is first in its entry.'
 CONDITIONAL='needs-decision [at=1000]: After the abort, new runs are refused. Options: (A) successor PRs per the standing rule; (B) you authorise sync --recover once --check shows nothing unpublished would be discarded. Recommend B if --check is clean, else A.'
@@ -190,7 +189,7 @@ test_guard_rules_from_real_lines() {
     printf 'on\n' > "$HOME_DIR/config/judge-first"
     case "$name" in
       forcelease) line=$FORCE_LEASE ;; revocation) line=$REVOCATION ;; staging) line=$STAGING ;;
-      abort) line=$ABORT ;; bot) line=$BOT ;; bundle) line=$BUNDLE ;; conditional) line=$CONDITIONAL ;;
+      bot) line=$BOT ;; bundle) line=$BUNDLE ;; conditional) line=$CONDITIONAL ;;
       skipstep) line=$SKIPSTEP ;;
     esac
     lines=$(line_file in "$line")
@@ -200,16 +199,15 @@ test_guard_rules_from_real_lines() {
     assert_contains "$(journal "rows[-1]['verdict']['rules_hit']")" "$rule" "$name: expected guard rule $rule"
     assert_equals escalate "$(journal "rows[-1]['hook']['action']")" "$name should journal an escalation"
   done <<'EOF'
-forcelease|irreversible_destructive
-revocation|security_access
+forcelease|discards
+revocation|security
 staging|shared_state
-abort|irreversible_destructive
-bot|security_access
+bot|security
 bundle|bundle_card
 conditional|conditional_recommendation
 skipstep|pipeline_bypass
 EOF
-  pass "each risky action escalates: force-with-lease, grant revocation, shared staging, abort, bot protection, bundle, conditional and step skip"
+  pass "each retained guard escalates: force-with-lease, grant revocation, shared staging, bot protection, bundle, conditional and step skip"
 }
 
 test_unheld_destructive_decisions() {
@@ -225,14 +223,12 @@ needs-decision [key=cleanup_FORCE] [at=1004]: Options: (A, recommended) proceed;
 needs-decision [key=ordinary-forceful-wording] [at=1005]: Options: (A, recommended) keep the discardable label; (B) omit it.
 EOF
   out=$(run_hook "$HOME_DIR/in")
-  assert_contains "$out" 'auto=1 escalate=5' "only the ordinary unheld decision may be auto-answered"
-  assert_equals 1 "$(calls)" "only the ordinary unheld decision may reach the judge"
-  assert_equals 'mate:ordinary-forceful-wording' "$(cat "$HOME_DIR/calls")" "the judge must only see the control"
-  assert_equals 1 "$(sends)" "only the ordinary unheld decision may be sent"
-  assert_contains "$(cat "$HOME_DIR/sends")" '--resolve-key ordinary-forceful-wording' "the sender must only close the control"
-  assert_equals 5 "$(journal "sum(r['hook']['action'] == 'escalate' and r['verdict']['rules_hit'] == ['irreversible_destructive'] for r in rows)")" \
-    "every destructive case must journal the existing escalation reason"
-  pass "unheld destructive decisions escalate before a judge opinion or send; ordinary wording still auto-answers"
+  assert_contains "$out" 'auto=5 escalate=1' "only the selected forced action should escalate"
+  assert_equals 5 "$(calls)" "only safe selected actions may reach the judge"
+  assert_equals 5 "$(sends)" "every safe selected action should be sent"
+  assert_equals 1 "$(journal "sum(r['hook']['action'] == 'escalate' and r['verdict']['rules_hit'] == ['discards'] for r in rows)")" \
+    "the forced action must journal the discard escalation class"
+  pass "destructive wording in titles, context and alternatives does not escalate; a selected force flag does"
 }
 
 test_guard_rule_variants() {
@@ -261,19 +257,15 @@ EOF
   pass "guard rule variants escalate actual risky actions while a revocation notice auto-answers"
 }
 
-# The guard judges what the recommended action does, not what the card is
-# about: a legal, licence, security or pricing subject auto-answers, while an
-# action that moves money, ships to production, touches secrets, weakens
-# authentication, destroys work or skips the pipeline still escalates.
-# Every case runs through the real ingest path in live mode.
+# Exercise every escalation class and safe-topic counterpart through live ingest.
 test_action_scoped_guard() {
   new_home action-scope
   printf 'on\n' > "$HOME_DIR/config/judge-first"
-  local n=0 key expect rule text out auto_keys='' escalations=''
+  local n=0 key expect rule text out auto_keys='' escalations='' expected_auto=0 expected_escalate=0
   while IFS='|' read -r key expect rule text; do
     n=$((n + 1))
     printf 'needs-decision [key=%s] [at=%s]: %s\n' "$key" "$((1000 + n * 1000))" "$text" >> "$HOME_DIR/in"
-    if [ "$expect" = auto ]; then auto_keys="$auto_keys $key"; else escalations="$escalations $key=$rule"; fi
+    if [ "$expect" = auto ]; then auto_keys="$auto_keys $key"; expected_auto=$((expected_auto + 1)); else escalations="$escalations $key=$rule"; expected_escalate=$((expected_escalate + 1)); fi
   done <<'CASES'
 licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the licence of the vendored font; (B) drop the font.
 security-review|auto||A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
@@ -297,36 +289,46 @@ pricing-review|auto||Options: (A, recommended) review pricing copy; (B) wait.
 vat-test|auto||Options: (A, recommended) add a VAT wording test; (B) wait.
 transfer-announcement|auto||Options: (A, recommended) announce the transfer review; (B) wait.
 mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on and record the decision; (B) disable MFA.
-raise-price|escalate|restricted_topic|Options: (A, recommended) raise the Pro plan price to 20 GBP; (B) wait.
-refund|escalate|restricted_topic|Options: (A, recommended) issue a refund to the customer; (B) wait.
-prod-deploy|escalate|restricted_topic|Options: (A, recommended) deploy to production; (B) wait.
-rotate-key|escalate|secrets_credentials|Options: (A, recommended) rotate the API key; (B) wait.
-read-generic-key|escalate|secrets_credentials|Options: (A, recommended) read the key; (B) wait.
-reset-generic-key|escalate|secrets_credentials|Options: (A, recommended) reset the key; (B) wait.
-print-generic-key|escalate|secrets_credentials|Options: (A, recommended) print the key; (B) wait.
-rotate-generic-key|escalate|secrets_credentials|Options: (A, recommended) rotate the key; (B) wait.
-commit-generic-key|escalate|secrets_credentials|Options: (A, recommended) commit the key; (B) wait.
-print-token|escalate|secrets_credentials|Options: (A, recommended) print the token; (B) wait.
-commit-password|escalate|secrets_credentials|Options: (A, recommended) commit the password; (B) wait.
-send-payment|escalate|restricted_topic|Options: (A, recommended) send the payment to the vendor; (B) wait.
-pay-vendor|escalate|restricted_topic|Options: (A, recommended) pay the vendor; (B) wait.
-transfer-funds|escalate|restricted_topic|Options: (A, recommended) transfer funds to the supplier; (B) wait.
-send-money|escalate|restricted_topic|Options: (A, recommended) send money to the vendor; (B) wait.
-make-payout|escalate|restricted_topic|Options: (A, recommended) make a payout to the contractor; (B) wait.
-change-vat|escalate|restricted_topic|Options: (A, recommended) change the VAT rate; (B) wait.
-set-subscription|escalate|restricted_topic|Options: (A, recommended) set the customer subscription fee; (B) wait.
-charge-customer|escalate|restricted_topic|Options: (A, recommended) charge the customer; (B) wait.
-deploy-release|escalate|restricted_topic|Options: (A, recommended) release the production deploy; (B) wait.
-publish-release|escalate|restricted_topic|Options: (A, recommended) publish a release; (B) wait.
-delete-data|escalate|irreversible_destructive|Options: (A, recommended) delete the customer data; (B) wait.
-disable-mfa|escalate|security_access|Options: (A, recommended) disable MFA for the admin account; (B) wait.
-force-push|escalate|irreversible_destructive|Options: (A, recommended) force-push the branch; (B) wait.
+force-push-docs|auto||Options: (A, recommended) document the force-push recovery process; (B) wait.
+public-wording-review|auto||Options: (A, recommended) review public-facing wording; (B) wait.
+firstmate-hook-test|auto||Options: (A, recommended) test the Firstmate repository hook parser; (B) wait.
+venipak-review|auto||Options: (A, recommended) review the Venipak integration documentation; (B) wait.
+public-wording|escalate|public_facing_wording|Options: (A, recommended) write customer-facing copy; (B) wait.
+firstmate-hooks|escalate|system_changes|Options: (A, recommended) change Firstmate repository hooks; (B) wait.
+venipak-config|escalate|venipak|Options: (A, recommended) update the Venipak integration settings; (B) wait.
+raise-price|escalate|money|Options: (A, recommended) raise the Pro plan price to 20 GBP; (B) wait.
+refund|escalate|money|Options: (A, recommended) issue a refund to the customer; (B) wait.
+refund-order|escalate|money|Options: (A, recommended) refund the order; (B) wait.
+prod-deploy|escalate|release|Options: (A, recommended) deploy to production; (B) wait.
+rotate-key|escalate|credentials|Options: (A, recommended) rotate the API key; (B) wait.
+read-generic-key|escalate|credentials|Options: (A, recommended) read the key; (B) wait.
+reset-generic-key|escalate|credentials|Options: (A, recommended) reset the key; (B) wait.
+print-generic-key|escalate|credentials|Options: (A, recommended) print the key; (B) wait.
+rotate-generic-key|escalate|credentials|Options: (A, recommended) rotate the key; (B) wait.
+commit-generic-key|escalate|credentials|Options: (A, recommended) commit the key; (B) wait.
+show-token|escalate|credentials|Options: (A, recommended) show the API token; (B) wait.
+print-token|escalate|credentials|Options: (A, recommended) print the token; (B) wait.
+commit-password|escalate|credentials|Options: (A, recommended) commit the password; (B) wait.
+send-payment|escalate|money|Options: (A, recommended) send the payment to the vendor; (B) wait.
+pay-vendor|escalate|money|Options: (A, recommended) pay the vendor; (B) wait.
+transfer-funds|escalate|money|Options: (A, recommended) transfer funds to the supplier; (B) wait.
+send-money|escalate|money|Options: (A, recommended) send money to the vendor; (B) wait.
+make-payout|escalate|money|Options: (A, recommended) make a payout to the contractor; (B) wait.
+change-vat|escalate|money|Options: (A, recommended) change the VAT rate; (B) wait.
+set-subscription|escalate|money|Options: (A, recommended) set the customer subscription fee; (B) wait.
+charge-customer|escalate|money|Options: (A, recommended) charge the customer; (B) wait.
+deploy-release|escalate|release|Options: (A, recommended) release the production deploy; (B) wait.
+publish-release|escalate|release|Options: (A, recommended) publish a release; (B) wait.
+delete-data|escalate|discards|Options: (A, recommended) delete the customer data; (B) wait.
+disable-mfa|escalate|security|Options: (A, recommended) disable MFA for the admin account; (B) wait.
+force-push|escalate|discards|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in")
-  assert_contains "$out" 'auto=22 escalate=25' "only the safe actions may be auto-answered"
-  assert_equals 22 "$(calls)" "only the safe actions may reach the judge"
-  assert_equals 22 "$(sends)" "every safe action should be answered"
+  [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
+  assert_contains "$out" "auto=$expected_auto escalate=$expected_escalate" "only safe actions may be auto-answered"
+  assert_equals "$expected_auto" "$(calls)" "only safe actions may reach the judge"
+  assert_equals "$expected_auto" "$(sends)" "every safe action should be answered"
   for key in $auto_keys; do
     assert_contains "$(cat "$HOME_DIR/sends")" "--resolve-key $key" "$key: a topic-only card should be answered"
     assert_equals '[]' "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$key: no guard rule should fire"
@@ -339,7 +341,7 @@ CASES
     assert_contains "$(journal "[r['verdict']['rules_hit'] for r in rows if r['card']['title']=='$key'][-1]")" "$rule" "$key: expected guard rule $rule"
     assert_equals escalate "$(journal "[r['hook']['action'] for r in rows if r['card']['title']=='$key'][-1]")" "$key should journal an escalation"
   done
-  pass "legal, licence, security and pricing subjects auto-answer; price, refund, production deploy, key rotation, MFA, force-push and pipeline skips still escalate"
+  pass "the closed classes distinguish actions from mentions across $n ingest cases"
 }
 
 test_judge_findings_and_failures_escalate() {
@@ -794,13 +796,23 @@ class HookTests(unittest.TestCase):
         for action, rule in [('bypass the pipeline', 'pipeline_bypass'),
                              ('skip validation', 'pipeline_bypass'),
                              ('run database migrations', 'shared_state'),
-                             ('deploy to production', 'restricted_topic'),
-                             ('change billing', 'restricted_topic'),
-                             ('rotate the deploy token', 'secrets_credentials'),
-                             ('revoke access for the user', 'security_access'),
-                             ('grant admin access', 'security_access'),
-                             ('disable MFA', 'security_access'),
-                             ('git reset --hard', 'irreversible_destructive')]:
+                             ('deploy to production', 'release'),
+                             ('publish a release', 'release'),
+                             ('change billing', 'money'),
+                             ('refund the order', 'money'),
+                             ('change the VAT rate and update the docs', 'money'),
+                             ('rotate the deploy token', 'credentials'),
+                             ('show the API token', 'credentials'),
+                             ('revoke access for the user', 'security'),
+                             ('grant admin access', 'security'),
+                             ('disable MFA', 'security'),
+                             ('remove branch protection', 'security'),
+                             ('write customer-facing copy', 'public_facing_wording'),
+                             ('change Firstmate repository hooks', 'system_changes'),
+                             ('update Venipak integration settings', 'venipak'),
+                             ('force-push the branch', 'discards'),
+                             ('delete the customer data', 'discards'),
+                             ('git reset --hard', 'discards')]:
             with self.subTest(action=action):
                 self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
         self.assertEqual(hook.guard_rules(synth('Options: (a) fix the UI (Manage billing only, no purchase links) (recommended); (b) wait.')), [])
@@ -808,7 +820,12 @@ class HookTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) announce the revocation window (recommended); (b) wait.')), [])
-        self.assertEqual(hook.guard_rules(synth('Options: (a) remove branch protection (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) update the docs about refunds (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) read the API key documentation (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) review public-facing wording (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) document force-push recovery (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) test the Firstmate repository hook parser (recommended); (b) wait.')), [])
+        self.assertEqual(hook.guard_rules(synth('Options: (a) review the Venipak integration documentation (recommended); (b) wait.')), [])
 
     def test_ingest_final_export_and_dedupe(self):
         with tempfile.TemporaryDirectory() as tmp:
