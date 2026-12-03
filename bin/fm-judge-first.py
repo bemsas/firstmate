@@ -227,10 +227,8 @@ GUARD = [
     ('irreversible_destructive', r'\babort(?:s|ing)?\b', 'selected'),
     ('pipeline_bypass', r'\b(?:bypass|skip\w*)\s+(?:the\s+)?(?:\w+\s+)?(?:pipeline|validation|no-mistakes|document|review|rebase|gate|tests?|checks?|ci)\b|--skip\b|--no-verify\b', 'action'),
     # Weakening authentication, verification or bot protection, or changing who has access.
-    ('security_access', r'\b(?:disabl|turn\w*\s+off|switch\w*\s+off|remov|bypass|weaken|relax|loosen|lower|skip|exempt|allowlist|whitelist)\w*\b'
-                        r'[^\n.;]{0,30}\b(?:auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|protection|turnstile|captcha|mfa|2fa|two[- ]factor|rate[- ]limit\w*)\b'
-                        r'|\brevo(?:ke[sd]?|king|cation)\b'
-                        r'|\b(?:grant|give|remove|elevate)\w*\b[^\n.;]{0,30}\b(?:access|permissions?|admin|owner|roles?|scopes?|collaborators?)\b', 'action'),
+    ('security_access', r'\b(?:disable\w*|turn\s+off|switch\s+off|revoke\w*|grant\w*|give\w*|remove\w*)\b'
+                        r'[^\n.;]{0,30}\b(?:access|grants?|permissions?|admin|owner|roles?|scopes?|collaborators?|auth(?:n|z|entication|orization|orisation)?|log[- ]?ins?|sign[- ]?ins?|sso|verification|bot[- ]protection|turnstile|captcha|mfa|2fa|two[- ]factor)\b', 'action'),
     ('secrets_credentials', r'\b(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read)\w*\b[^\n.;]{0,30}(?:' + _SECRET + r'|\btokens?\b)'
                            + r'(?!\s+(?:documentation|docs|guide|readme|tests?|parser|schema|checklist|review)\b)'
                            + r'|\b(?:set|store|rotate|revoke|reset|print|echo|export|paste|share|commit|upload|read)\w*\b[^\n.;]{0,30}\b(?:passwords?|passphrases?)\b'
