@@ -214,11 +214,11 @@ def synthesize(parsed, secondmate):
 # "decision" scans the key and the entire status body, including alternatives.
 # A past-tense abort in the context is the situation, not the ask.
 # A money word naming a surface (the pricing page, VAT wording) is copy, not money.
-_MONEY = (r'\b(?:prices?|pricing|vat|tax(?:es)?|billing|charges?|fees?|subscriptions?|payouts?|discounts?|coupons?|invoices?|refunds?)\b'
+_MONEY = (r'\b(?:prices?|pricing|vat|tax(?:es)?|billing|charges?|fees?|subscriptions?|payouts?|discounts?|coupons?|invoices?|refunds?|payments?|funds?)\b'
           r'(?!\s*(?:pages?|copy|text|wording|labels?|sections?|tables?|components?|cards?|ui|layout|docs?|tests?|screenshots?)\b)')
 _MONEY_VERBS = (r'\b(?:change|enable|disable|configure|activate|update|raise|lower|increase|decrease|cut|set|adjust|apply|introduce|'
-                r'remove|drop|switch|turn\s+(?:on|off)|start|stop|issue|process|grant|send|make)\w*\b')
-_SECRET = (r'\b(?:secrets?|credentials?|creds|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
+                r'remove|drop|switch|turn\s+(?:on|off)|start|stop|issue|process|grant|send|pay|transfer|make)\w*\b')
+_SECRET = (r'\b(?:secrets?|credentials?|creds|keys?|api[- ]?keys?|private[- ]keys?|ssh[- ]keys?|signing[- ]keys?|access[- ]keys?|'
            r'client[- ]secrets?|(?:api|access|auth|bearer|oauth|github|gh|npm|deploy|personal[- ]access|refresh|session|service)[- ]tokens?)\b'
            r'|(?<![\w.])\.env\b')
 GUARD = [
@@ -237,6 +237,7 @@ GUARD = [
     # Money or billing, production deploys and releases, production data or environments.
     ('restricted_topic', _MONEY_VERBS + r'[^\n.;]{0,30}' + _MONEY
                          + r'|\brefund(?:ed|ing)\b|\bpayouts?\b(?!\s*(?:pages?|copy|text|wording|docs?|tests?)\b)|\bcharg(?:e|es|ed|ing)\s+(?:the\s+|a\s+|every\s+)?(?:customers?|users?|clients?|cards?|accounts?)\b'
+                         r'|\bpay\w*\b[^\n.;]{0,30}\b(?:vendors?|suppliers?|contractors?|customers?|users?)\b'
                          r'|\bpaid\s+launch\b|\b(?:go|launch)\w*\s+paid\b'
                          r'|\b(?:deploy|push|write|migrate|point|release|ship|promote|roll\s*out|publish|cut\s*over|switch|delete|wipe|truncate|drop|backfill|restore|seed|modify|update|edit)\w*\b[^\n.;]{0,30}\b(?:production|prod)\b'
                          r'|\b(?:production|prod)\s+(?:db|database|data|env|environment|secret|credentials|cutover|switch|config)\b'
