@@ -1317,8 +1317,9 @@ Deleting the file is the kill switch.
 Its optional `--reversals` input reports operator-attested human reversals tied to confirmed live deliveries.
 The summary reports a null reversal count when the receipt file is omitted.
 `bin/fm-judge-first.py` owns the receipt format and the report's handling of unlinked historical sends.
-A line with no recommendation, a recommendation the guard rules reject, a judge failure or timeout, an unknown judge policy, or (in `on` mode) a missing second opinion always keeps the ordinary wake.
-`bin/fm-judge-first.py`'s header owns the decision order, guard rules, and dedupe by decision identity; `bin/fm-procevent-remote-reply.sh` owns the call site.
+A line with no recommendation, a selected action matched by an escalation class or retained operational guard, a judge failure or timeout, an unknown judge policy, or (in `on` mode) a missing second opinion always keeps the ordinary wake.
+The escalation classes inspect the selected action rather than topic mentions elsewhere in the card, and include production releases, security-sensitive changes, credential operations, public-facing wording, destructive actions, Firstmate repository settings, Venipak changes, and money or billing actions.
+`bin/fm-judge-first.py`'s header owns the exact decision order, match rules, retained guards, and dedupe by decision identity; `bin/fm-procevent-remote-reply.sh` owns the call site.
 The file is not inherited by secondmate homes.
 
 ## Finished-worker pane retirement (config/pane-retire)
