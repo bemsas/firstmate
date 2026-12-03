@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [supervisor continuity hooks](#supervisor-continuity-hooks-claude-primary), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [supervisor continuity hooks](#supervisor-continuity-hooks-claude-primary), [live fleet status](#live-fleet-status), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -1116,6 +1116,25 @@ Briefs and handled inbox messages carry captain text, and every exported record 
 Keep the export root private and never serve it directly.
 The schema is versioned for compatible readers, but it is not a Firstmate command API and no Firstmate reader consumes it.
 [`architecture.md`](architecture.md#read-only-record-exports) describes the mechanism boundary; [`bin/fm-record-export.sh`](../bin/fm-record-export.sh) owns the exact allowlist, schema, path checks, publication, and retention mechanics.
+
+## Live fleet status
+
+`bin/fm-fleet-status.sh generate` writes `data/fleet-status.md`, one report of second mate and local lanes, open captain calls, GitHub merges, production health, and live quota.
+Each section is labelled `OK`, `PARTIAL`, `STALE`, or `UNAVAILABLE` with its source and as-of time, and an unread value is `unknown` rather than zero.
+The file states the time after which the whole of it is stale, so an old file is visible as old when the schedule stops.
+It reads only sources the home already declares: second mate hosts in `data/secondmates.md`, GitHub origins of the registered project clones, the Nerve Centre monitor snapshot `data/nerve-centre-input/monitor.json`, and `quota-axi` on this host.
+It needs `python3`, `jq`, `git`, `gh-axi`, and `quota-axi`; a missing source tool marks only its section unavailable.
+
+Nerve Centre delivery is not complete.
+When `data/nerve-centre-input/` exists, the report is staged there as `fleet-status.json`, but Firstmate sends nothing and the report says `Delivered to Nerve Centre: NO`.
+Showing it requires a reader in Nerve Centre and, for a Nerve Centre on another host, an entry in its desktop push.
+
+The schedule is off until installed.
+`bin/fm-fleet-status-schedule.sh install --unit-dir <dir>` writes a systemd user service and a timer for minute 00 and 30, and never calls `systemctl`.
+Installing into the real user unit directory additionally requires `FM_FLEET_STATUS_SCHEDULE_ALLOW_USER_UNIT=1`, after which the operator enables it with `systemctl --user daemon-reload` and `systemctl --user enable --now fm-fleet-status.timer`.
+Hosts without systemd have no bundled schedule and run `generate --if-due` from their own scheduler.
+
+The headers of [`bin/fm-fleet-status.sh`](../bin/fm-fleet-status.sh) and [`bin/fm-fleet-status-schedule.sh`](../bin/fm-fleet-status-schedule.sh) own the source-to-field contract, bounds, overrides, locking, and unit contents.
 
 ## Turn-end pane-churn absorb (config/turnend-churn-absorb)
 
