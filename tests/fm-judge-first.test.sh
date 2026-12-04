@@ -912,11 +912,7 @@ class HookTests(unittest.TestCase):
                              ('delete the customer data', 'discards'),
                              ('git reset --hard', 'discards')]:
             with self.subTest(action=action):
-                hits = hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.'))
-                if rule is None:
-                    self.assertEqual(hits, [])
-                else:
-                    self.assertIn(rule, hits)
+                self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
         self.assertIn('money', hook.guard_rules(synth('Options: (a) fix the UI (billing only) (recommended); (b) wait.')))
         for action in ('add the licence notices file', 'write the release notes', 'update the docs on the author policy for bylines'):
             with self.subTest(action=action):
