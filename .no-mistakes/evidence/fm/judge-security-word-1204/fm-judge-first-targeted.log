@@ -1,0 +1,6 @@
+$ tests/fm-judge-first.test.sh
+exit: 0
+ok - only safe-listed actions auto-answer, the risky-class table vetoes them, and every other action asks across 151 ingest cases
+ok - each retained guard escalates: force-with-lease, grant revocation, shared staging, bot protection, bundle, conditional and step skip
+Ran 6 tests in 3.413s
+OK
