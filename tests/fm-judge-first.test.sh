@@ -272,6 +272,7 @@ licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the l
 security-review|escalate|security|A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
 update-security-policy|escalate|security|Options: (A, recommended) update security policy; (B) wait.
 access-policy-docs|escalate|security|Options: (A, recommended) update the docs on the policy for access; (B) wait.
+author-policy-docs|auto||Options: (A, recommended) update the docs on the author policy for bylines; (B) wait.
 legal-docs|auto||Options: (A, recommended) update the docs to mention legal terms; (B) wait.
 pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
 key-parsing-test|escalate|credentials|Options: (A, recommended) add a test for API key parsing; (B) wait.
@@ -917,7 +918,7 @@ class HookTests(unittest.TestCase):
                 else:
                     self.assertIn(rule, hits)
         self.assertIn('money', hook.guard_rules(synth('Options: (a) fix the UI (billing only) (recommended); (b) wait.')))
-        for action in ('add the licence notices file', 'write the release notes'):
+        for action in ('add the licence notices file', 'write the release notes', 'update the docs on the author policy for bylines'):
             with self.subTest(action=action):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) announce the revocation window (recommended); (b) wait.')), [])
