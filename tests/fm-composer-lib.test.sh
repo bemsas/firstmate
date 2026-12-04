@@ -2244,6 +2244,53 @@ test_background_exit_picker_stays_pending_and_blocks_retry() {
   pass "the Claude background-task exit picker stays pending and receives no confirming Enter"
 }
 
+# The picker as Claude Code 2.1.335 draws it, with the selection on <row>.
+moved_exit_picker_screen() {  # <selected-row> [option...]
+  local sel=$1 n=0 row
+  shift
+  [ "$#" -gt 0 ] || set -- 'Exit and stop tasks' 'Move to background and exit' 'Stay'
+  printf '%s\n' '  Background work is running' '  The following will stop when you exit:' '' \
+    '  shell · Run sleep 600 in the background' ''
+  for row in "$@"; do
+    n=$((n + 1))
+    if [ "$n" = "$sel" ]; then printf '  ❯ %s. %s\n' "$n" "$row"; else printf '    %s. %s\n' "$n" "$row"; fi
+  done
+  printf '%s\n' '' '  Enter to confirm · Esc to cancel'
+}
+
+test_exit_picker_background_offset_finds_the_option_by_its_text() {
+  local out rc
+  out=$(fm_composer_exit_picker_background_offset "$(moved_exit_picker_screen 1)"); rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = 1 ] || fail "row 1 selected should be one row above the option, got '$out' rc=$rc"
+  out=$(fm_composer_exit_picker_background_offset "$(moved_exit_picker_screen 2)")
+  [ "$out" = 0 ] || fail "the option selected should be offset 0, got '$out'"
+  out=$(fm_composer_exit_picker_background_offset "$(moved_exit_picker_screen 3)")
+  [ "$out" = -1 ] || fail "row 3 selected should be one row below the option, got '$out'"
+  out=$(fm_composer_exit_picker_background_offset \
+    "$(moved_exit_picker_screen 1 'Exit and stop tasks' 'Stay' 'Move to background and exit')")
+  [ "$out" = 2 ] || fail "the option should be found wherever it is listed, got '$out'"
+  out=$(fm_composer_exit_picker_background_offset "$(exit_picker_screen)")
+  [ "$out" = 1 ] || fail "the 2.1.289 layout, with option text between its rows, should read the same offset, got '$out'"
+  out=$(fm_composer_exit_picker_background_offset "$(moved_exit_picker_screen 1 'Exit and stop tasks' 'Stay')"); rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$out" ] || fail "a picker without the option must not read, got '$out' rc=$rc"
+  out=$(fm_composer_exit_picker_background_offset "$(quoted_exit_picker_screen)"); rc=$?
+  [ "$rc" -eq 1 ] || fail "the quoted picker above a composer must not read, got '$out'"
+  out=$(fm_composer_exit_picker_background_offset "$(moved_exit_picker_screen 1 | sed '$d')"); rc=$?
+  [ "$rc" -eq 1 ] || fail "a picker without its footer must not read, got '$out'"
+  pass "the exit picker offset is read from the option's own on-screen number, and nothing else reads"
+}
+
+test_exit_picker_is_named_wherever_its_selection_sits() {
+  local out
+  out=$(fm_composer_blocking_dialog "$(moved_exit_picker_screen 2)")
+  [ "$out" = 'Claude background-task exit picker' ] || fail "a moved selection should still name the picker, got '$out'"
+  out=$(fm_composer_blocking_dialog "$(moved_exit_picker_screen 1)")
+  [ "$out" = 'Claude background-task exit picker' ] || fail "the 2.1.335 layout should name the picker, got '$out'"
+  out=$(fm_composer_blocking_dialog "$(moved_exit_picker_screen 1 'Stay' 'Move to background and exit')") \
+    && fail "a picker without its Exit and stop tasks option must not be named, got '$out'"
+  pass "the exit picker is named on any selected row, and only with its Exit and stop tasks option"
+}
+
 # The picker's own text, shown the way a worker pane shows it when it prints
 # this repository's diff, verification note, or a test fixture: quoted above a
 # normal composer. No picker is open, so the next Enter confirms nothing.
@@ -2336,6 +2383,8 @@ test_quoted_exit_picker_text_is_not_a_dialog() {
 
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_dialog_heading_and_footer_must_be_the_recorded_lines
+test_exit_picker_background_offset_finds_the_option_by_its_text
+test_exit_picker_is_named_wherever_its_selection_sits
 test_dialog_note_skips_the_match_when_no_sink_is_set
 test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives

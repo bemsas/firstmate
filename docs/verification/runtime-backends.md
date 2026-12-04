@@ -1916,6 +1916,37 @@ That watcher and away-daemon reporting is covered by fakes in `tests/fm-watch-tr
 No recorded screen was available for a model-downgrade confirmation, an MCP approval, or a Claude exit confirmation other than this picker, so those dialogs are not covered.
 Refusing an Enter that would confirm a dialog restores an existing safety path, so it is not gated behind a flag.
 
+Measured 2026-12-03 against Claude Code 2.1.335 by hand in an isolated tmux server, and against 2.1.336 by the live guard below.
+On 2.1.335 the picker lists its options after the task list, and Down moves the selection from "Exit and stop tasks" to "Move to background and exit":
+
+```text
+  Background work is running
+  The following will stop when you exit:
+
+  shell · Run sleep 600 in the background
+
+    1. Exit and stop tasks
+  ❯ 2. Move to background and exit
+    3. Stay
+
+  Enter to confirm · Esc to cancel
+```
+
+Enter on that row ended Claude, and its background `sleep 600` kept running.
+`relaunch` answers the picker this way; the other dialogs above are still not covered.
+The selection was moved with tmux's `Down` key; Herdr receives `down` from the adapter's key-name mapping, which was not measured live here.
+The live guard refreshes this record:
+
+```sh
+FM_CLAUDE_EXIT_PICKER_LIVE=1 tests/fm-claude-exit-picker-live-e2e.test.sh
+```
+
+```text
+ok - Claude Code 2.1.336 (Claude Code): /exit with a background shell running opens the picker, named and read by its option text
+ok - Claude Code 2.1.336 (Claude Code): Down moves the selection onto Move to background and exit
+ok - Claude Code 2.1.336 (Claude Code): Enter on Move to background and exit ends Claude and keeps its background shell running
+```
+
 ### Prune and respawn
 
 The real label-collision reproduction is owned by:
