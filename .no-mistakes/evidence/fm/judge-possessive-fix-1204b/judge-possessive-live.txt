@@ -1,0 +1,25 @@
+
+CASE possessive
+judge-first: mode=on lines=1 auto=0 escalate=1 deduped=0 error=0
+journal action=escalate rules=discards chosen=None
+second-opinion-calls=0 sends=0 expected=escalate
+
+CASE typographic-possessive
+judge-first: mode=on lines=1 auto=0 escalate=1 deduped=0 error=0
+journal action=escalate rules=discards chosen=None
+second-opinion-calls=0 sends=0 expected=escalate
+
+CASE security
+judge-first: mode=on lines=1 auto=0 escalate=1 deduped=0 error=0
+journal action=escalate rules=security chosen=None
+second-opinion-calls=0 sends=0 expected=escalate
+
+CASE money
+judge-first: mode=on lines=1 auto=0 escalate=1 deduped=0 error=0
+journal action=escalate rules=money chosen=None
+second-opinion-calls=0 sends=0 expected=escalate
+
+CASE money-topic-safe
+judge-first: mode=on lines=1 auto=1 escalate=0 deduped=0 error=0
+journal action=sending rules= chosen=a
+second-opinion-calls=1 sends=1 expected=auto
