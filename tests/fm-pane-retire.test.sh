@@ -764,11 +764,12 @@ budget_probe() {  # <budget-ms> <coarse:0|1> [recheck-command]
 reset_fixture
 : > "$FIX/sleeps"
 mkdir "$TMP_ROOT/budget.lock"
-printf '100000\n100800\n100400\n' > "$FIX/clock-reads"
+# The clock steps back and then recovers before the final accounting read.
+printf '100000\n100800\n100400\n100800\n' > "$FIX/clock-reads"
 assert_equals "1 0" "$(budget_probe 1000 0)" "a clock read below the previous one did not spend the budget"
 assert_equals 1 "$(sleep_count)" "a clock that stepped back above the start kept waiting"
 rmdir "$TMP_ROOT/budget.lock"
-pass "a clock read below the previous one ends the wait even above the start"
+pass "a clock read below the previous one ends the wait and keeps the budget spent"
 
 reset_fixture
 : > "$FIX/sleeps"

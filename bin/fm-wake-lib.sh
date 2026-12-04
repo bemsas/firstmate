@@ -1787,7 +1787,7 @@ fm_lock_wait_budget_begin() {  # <requested-tenths-or-empty>
 # lock is already released. The caller keeps any lock it held before the call.
 fm_lock_try_acquire_budget() {  # <lockdir> [recheck-command [arg...]]
   local lockdir=$1 budget=${FM_LOCK_WAIT_BUDGET_MS:-0} start prev now spent
-  local coarse=0 tries=0 slept=0 rc=1
+  local coarse=0 backward=0 tries=0 slept=0 rc=1
   shift
   _fm_wake_require_timing
   case "${EPOCHREALTIME:-}" in *[0-9][.,][0-9]*) ;; *) coarse=1 ;; esac
@@ -1829,10 +1829,13 @@ fm_lock_try_acquire_budget() {  # <lockdir> [recheck-command [arg...]]
 
 # Read the clock for fm_lock_try_acquire_budget and set its `spent` to a lower
 # bound on the milliseconds used so far. Returns 1, with the budget to be
-# treated as spent, when the reading is below the previous one.
+# treated as spent, when the reading is below the previous one, and on every
+# later call, so a clock that recovers never restores a spent budget.
 _fm_lock_budget_spent() {
+  [ "$backward" -eq 0 ] || return 1
   now=$(fm_timing_now_ms)
   if [ "$now" -lt "$prev" ]; then
+    backward=1
     return 1
   fi
   prev=$now
