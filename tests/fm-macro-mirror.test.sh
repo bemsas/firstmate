@@ -368,7 +368,7 @@ test_refuses_plain_http_remote() {
     --input "$home/export.json" 2>&1 >/dev/null)
   rc=$?
   expect_code 2 "$rc" "plain http to a remote host"
-  assert_contains "$err" "refusing other hosts" "plain-http refusal"
+  assert_contains "$err" "refusing other endpoints" "plain-http refusal"
   assert_not_contains "$err" "$SECRET_KEY" "the key leaked into the refusal"
   pass "a push refuses plain http to a non-loopback host"
 }
@@ -382,12 +382,15 @@ test_refuses_non_macro_https_before_reading_key() {
     "https://attacker.example" \
     "https://gateway.macro.com.attacker.example" \
     "https://gateway.macro.com@attacker.example" \
+    "https://gateway.macro.com:444/collect" \
+    "https://gateway.macro.com/collect" \
+    "https://gateway.macro.com/dss?x=1" \
     "https://127.0.0.1.attacker.example:$(cat "$STUB_DIR/port")"; do
     err=$(FM_HOME="$home" FM_MACRO_API_BASE="$base" bash "$MIRROR" --push \
       --input "$home/export.json" 2>&1 >/dev/null)
     rc=$?
     expect_code 2 "$rc" "untrusted API base $base"
-    assert_contains "$err" "refusing other hosts" "untrusted-host refusal"
+    assert_contains "$err" "refusing other endpoints" "untrusted-endpoint refusal"
     assert_not_contains "$err" "$SECRET_KEY" "the key leaked into the refusal"
     assert_not_contains "$err" "Macro key not configured" "endpoint validation must precede key lookup"
   done

@@ -131,12 +131,12 @@ done
 command -v jq >/dev/null 2>&1 || fail 2 "jq is required"
 
 if [ "$MODE" = push ]; then
-  if [[ $BASE =~ ^https://gateway\.macro\.com(:[0-9]+)?(/[^\?#]*)?$ ]] \
+  if [[ $BASE =~ ^https://gateway\.macro\.com/dss/?$ ]] \
     || [[ $BASE =~ ^https://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^\?#]*)?$ ]] \
     || [[ $BASE =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^\?#]*)?$ ]]; then
     :
   else
-    fail 2 "FM_MACRO_API_BASE must use https://gateway.macro.com or a loopback host; refusing other hosts"
+    fail 2 "FM_MACRO_API_BASE must be https://gateway.macro.com/dss or a loopback host; refusing other endpoints"
   fi
   BASE=${BASE%/}
   KEY=$(fmx_env_get MACRO_API_KEY "$ENV_FILE")
