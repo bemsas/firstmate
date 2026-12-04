@@ -1153,6 +1153,7 @@ The command is read-only: it makes no network calls and writes no file.
 It defaults to a dry run that prints the planned creates and updates and sends nothing; `--push` sends them.
 A push reads the captain's Macro user API key only from `MACRO_API_KEY` in this home's `.env`, never prints, logs, or stores it, and redacts it from error output; with no key it stops with "Macro key not configured" and sends nothing.
 It keeps the item-to-task id mapping under `state/macro-mirror/`, so a repeat run with nothing changed sends nothing, and it never deletes a Macro task or reads anything back into Firstmate.
+Known limitation: if Macro commits a create but its response is lost, the next push can create a duplicate task; delete the extra task in Macro by hand.
 An item is sent only when its project appears in both the export's project list and this home's `config/macro-mirror` allowlist; a missing or empty config allowlist plans nothing, including for `--input` exports.
 [`bin/fm-macro-mirror.sh --help`](../bin/fm-macro-mirror.sh) owns the state-to-status mapping, the endpoints, the mapping schema, and the exit codes.
 
