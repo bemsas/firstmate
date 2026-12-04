@@ -177,6 +177,13 @@ if [ -e "$ALLOWLIST" ]; then
 fi
 projects_json=$(printf '%s\n' "${PROJECTS[@]+"${PROJECTS[@]}"}" | jq -R . | jq -sc 'map(select(. != "")) | unique')
 
+if [ "$MODE" = push ]; then
+  mkdir -p "$MIRROR_DIR" || fail 1 "cannot create $MIRROR_DIR"
+  mkdir "$LOCK_DIR" 2>/dev/null \
+    || fail 1 "another push holds $LOCK_DIR; remove it only if no push is running"
+  LOCKED=1
+fi
+
 if [ -e "$MAP_FILE" ]; then
   jq -e --arg schema "$MAP_SCHEMA" '.schema == $schema and (.tasks | type) == "object"' \
     "$MAP_FILE" >/dev/null 2>&1 || fail 2 "unreadable id mapping $MAP_FILE"
@@ -226,11 +233,6 @@ if [ "$MODE" = dry-run ]; then
     "$creates" "$updates" "$unchanged" "$skipped"
   exit 0
 fi
-
-mkdir -p "$MIRROR_DIR" || fail 1 "cannot create $MIRROR_DIR"
-mkdir "$LOCK_DIR" 2>/dev/null \
-  || fail 1 "another push holds $LOCK_DIR; remove it only if no push is running"
-LOCKED=1
 
 # macro_call <method> <path> [<json body>]: sets HTTP and leaves the response
 # body in $WORK/resp and curl's own stderr in $WORK/curl.err.

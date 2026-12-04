@@ -225,6 +225,23 @@ test_create_then_idempotent_repeat() {
   pass "a push creates one task per item, stores the id mapping, and a repeat sends nothing"
 }
 
+test_held_push_lock_refuses_before_mapping_or_request() {
+  local home err rc
+  home=$(make_home held-lock with-key)
+  write_export "$home/export.json"
+  mkdir -p "$home/state/macro-mirror/push.lock"
+  stub_start "$TMP_ROOT/held-lock-stub"
+  err=$(mirror "$home" --push --input "$home/export.json" 2>&1 >/dev/null)
+  rc=$?
+  expect_code 1 "$rc" "push while another process holds the lock"
+  assert_contains "$err" "another push holds" "held-lock refusal"
+  assert_equals 0 "$(requests)" "a rejected concurrent push must send nothing"
+  [ ! -e "$home/state/macro-mirror/tasks.json" ] || fail "a rejected concurrent push must not write mapping state"
+  [ -d "$home/state/macro-mirror/push.lock" ] || fail "the mirror removed a lock it did not acquire"
+  stub_stop
+  pass "a held push lock blocks mapping work and API requests"
+}
+
 test_update_changed_item_only() {
   local home out rc log
   home=$(make_home update with-key)
@@ -383,7 +400,7 @@ command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found; Macro sta
 
 if command -v tasks-axi >/dev/null 2>&1; then
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
-    test_create_then_idempotent_repeat test_update_changed_item_only \
+    test_create_then_idempotent_repeat test_held_push_lock_refuses_before_mapping_or_request test_update_changed_item_only \
     test_key_redacted_and_never_written test_excluded_project_never_sent \
     test_missing_allowlist_blocks_handmade_input test_stand_in_rejects_wrong_create_shape \
     test_excluded_project_through_export test_refuses_plain_http_remote \
@@ -391,7 +408,7 @@ if command -v tasks-axi >/dev/null 2>&1; then
 else
   echo "skip: tasks-axi not found; live-export case not run"
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
-    test_create_then_idempotent_repeat test_update_changed_item_only \
+    test_create_then_idempotent_repeat test_held_push_lock_refuses_before_mapping_or_request test_update_changed_item_only \
     test_key_redacted_and_never_written test_excluded_project_never_sent test_missing_allowlist_blocks_handmade_input \
     test_stand_in_rejects_wrong_create_shape \
     test_refuses_plain_http_remote test_refuses_non_macro_https_before_reading_key
