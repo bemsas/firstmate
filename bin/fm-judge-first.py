@@ -276,16 +276,17 @@ def class_targets(clauses):
             yield clause[m.start():]
 
 
-# Class scanning reads at most MAX_SCANNED characters of each clause so suffix
-# matching stays bounded.
+# A simple action is short; a longer one asks, and class scanning reads at most
+# MAX_SCANNED characters of each clause so suffix matching stays bounded.
+MAX_SIMPLE_ACTION = 300
 MAX_SCANNED = 2000
-ACTION_JOIN = re.compile(r',|;|\n|\b(?:and|or|then|before|after|once|when|while|until|plus|also|so)\b|\bfollowed\s+by\b|\bas\s+well\s+as\b', re.I)
+ACTION_JOIN = re.compile(r',|;|:|\n|\b(?:and|or|then|before|after|once|when|while|until|plus|also|so)\b|\bfollowed\s+by\b|\bas\s+well\s+as\b', re.I)
 
 
 def all_safe_listed(selected):
     """True only when the selected option is one simple safe-listed action."""
     action = REC_WRAPPER.sub('', selected, count=1)
-    return not ACTION_JOIN.search(action) and bool(SAFE_LIST.match(action))
+    return len(action) <= MAX_SIMPLE_ACTION and not ACTION_JOIN.search(action) and bool(SAFE_LIST.match(action))
 
 
 def guard_rules(synth):
