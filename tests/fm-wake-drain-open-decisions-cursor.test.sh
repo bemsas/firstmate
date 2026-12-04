@@ -663,6 +663,8 @@ test_cursor_resume_equals_whole_fold_and_refuses_every_mismatch() {
   printf 'resolved [key=route]: went left\nworking: routine note\nneeds-decision [key=scope]: pick a scope\nblocked [key=late]: unterminated' >> "$status"
   whole=$(classify status_open_decisions "$status")
   assert_equals "$whole" "$(resume)" "a resume across appends must equal the whole-file fold"
+  assert_equals $'cost\tneeds-decision\naccess\tblocked\nscope\tneeds-decision\nlate\tblocked' \
+    "$(resume | cut -f1,2)" "the fixture transitions must leave exactly cost, access, scope, and late open"
   assert_not_contains "$whole" route "the fixture's resolution did not close its decision"
   assert_contains "$whole" late "the fixture's trailing fragment was not folded"
   assert_equals "$before" "$(cat "$cursor")" "a resume must never write the cursor"
