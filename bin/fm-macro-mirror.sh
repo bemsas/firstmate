@@ -51,10 +51,9 @@
 # environment, and every error line has it replaced by [redacted]. With no key,
 # --push prints "Macro key not configured" and sends nothing.
 #
-# Endpoint: FM_MACRO_API_BASE, default https://gateway.macro.com/dss (the
-# storage and properties services share it). Plain http is accepted only for a
-# loopback host, so the key never travels unencrypted. FM_MACRO_API_TIMEOUT
-# bounds each request in seconds (default 30).
+# Endpoint: FM_MACRO_API_BASE, default https://gateway.macro.com/dss. Only
+# that Macro host over https or a loopback host over http or https is accepted.
+# FM_MACRO_API_TIMEOUT bounds each request in seconds (default 30).
 #
 # Exit status: 0 when every planned item was pushed (or, for --dry-run,
 # planned); 1 when the export could not be read or any item failed, with each
@@ -132,6 +131,14 @@ done
 command -v jq >/dev/null 2>&1 || fail 2 "jq is required"
 
 if [ "$MODE" = push ]; then
+  if [[ $BASE =~ ^https://gateway\.macro\.com(:[0-9]+)?(/[^\?#]*)?$ ]] \
+    || [[ $BASE =~ ^https://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^\?#]*)?$ ]] \
+    || [[ $BASE =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^\?#]*)?$ ]]; then
+    :
+  else
+    fail 2 "FM_MACRO_API_BASE must use https://gateway.macro.com or a loopback host; refusing other hosts"
+  fi
+  BASE=${BASE%/}
   KEY=$(fmx_env_get MACRO_API_KEY "$ENV_FILE")
   [ -n "$KEY" ] || { say "Macro key not configured: set MACRO_API_KEY in $ENV_FILE; nothing was sent"; exit 3; }
   case $KEY in
@@ -141,12 +148,6 @@ if [ "$MODE" = push ]; then
   esac
   [[ $KEY =~ ^[A-Za-z0-9_-]+$ ]] || fail 2 "MACRO_API_KEY has characters a Macro key never has"
   command -v curl >/dev/null 2>&1 || fail 2 "curl is required for --push"
-  case $BASE in
-    https://*) ;;
-    http://127.0.0.1|http://127.0.0.1[:/]*|http://localhost|http://localhost[:/]*|http://\[::1\]*) ;;
-    *) fail 2 "FM_MACRO_API_BASE must be https (plain http only for a loopback host): $BASE" ;;
-  esac
-  BASE=${BASE%/}
 fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-macro-mirror.XXXXXX") || fail 1 "cannot create a work directory"

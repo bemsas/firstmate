@@ -351,9 +351,32 @@ test_refuses_plain_http_remote() {
     --input "$home/export.json" 2>&1 >/dev/null)
   rc=$?
   expect_code 2 "$rc" "plain http to a remote host"
-  assert_contains "$err" "must be https" "plain-http refusal"
+  assert_contains "$err" "refusing other hosts" "plain-http refusal"
   assert_not_contains "$err" "$SECRET_KEY" "the key leaked into the refusal"
   pass "a push refuses plain http to a non-loopback host"
+}
+
+test_refuses_non_macro_https_before_reading_key() {
+  local home err rc base
+  home=$(make_home attacker with-key)
+  write_export "$home/export.json"
+  stub_start "$TMP_ROOT/attacker-stub"
+  for base in \
+    "https://attacker.example" \
+    "https://gateway.macro.com.attacker.example" \
+    "https://gateway.macro.com@attacker.example" \
+    "https://127.0.0.1.attacker.example:$(cat "$STUB_DIR/port")"; do
+    err=$(FM_HOME="$home" FM_MACRO_API_BASE="$base" bash "$MIRROR" --push \
+      --input "$home/export.json" 2>&1 >/dev/null)
+    rc=$?
+    expect_code 2 "$rc" "untrusted API base $base"
+    assert_contains "$err" "refusing other hosts" "untrusted-host refusal"
+    assert_not_contains "$err" "$SECRET_KEY" "the key leaked into the refusal"
+    assert_not_contains "$err" "Macro key not configured" "endpoint validation must precede key lookup"
+  done
+  assert_equals 0 "$(requests)" "untrusted hosts must be rejected before any request"
+  stub_stop
+  pass "untrusted API hosts are refused before reading the key or sending a request"
 }
 
 command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found; Macro stand-in cases not run"; fm_test_run test_refuses_plain_http_remote; exit 0; }
@@ -363,12 +386,13 @@ if command -v tasks-axi >/dev/null 2>&1; then
     test_create_then_idempotent_repeat test_update_changed_item_only \
     test_key_redacted_and_never_written test_excluded_project_never_sent \
     test_missing_allowlist_blocks_handmade_input test_stand_in_rejects_wrong_create_shape \
-    test_excluded_project_through_export test_refuses_plain_http_remote
+    test_excluded_project_through_export test_refuses_plain_http_remote \
+    test_refuses_non_macro_https_before_reading_key
 else
   echo "skip: tasks-axi not found; live-export case not run"
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
     test_create_then_idempotent_repeat test_update_changed_item_only \
     test_key_redacted_and_never_written test_excluded_project_never_sent test_missing_allowlist_blocks_handmade_input \
     test_stand_in_rejects_wrong_create_shape \
-    test_refuses_plain_http_remote
+    test_refuses_plain_http_remote test_refuses_non_macro_https_before_reading_key
 fi
