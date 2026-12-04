@@ -833,6 +833,63 @@ test_unreadable_status_file_keeps_catchup_gated() {
   pass "an unreadable status stays private and gates until a successful reread"
 }
 
+# A long-lived secondmate's status history grows for weeks, and a whole-file
+# refold of it costs minutes, enough that `check` outlived its caller on every
+# retry and the gate never cleared. The drain keeps a cursor over the history;
+# this case lets the log grow past it, as it does while the drain skips its
+# fold behind a held presentation lock, and requires the check to read only the
+# appended span while still listing exactly the decisions the whole log holds open.
+test_check_resumes_a_long_status_history_from_its_cursor() {
+  local dir out status span_log offset size i expected key
+  dir="$TMP_ROOT/long-history"
+  install_runner "$dir"
+  status="$dir/home/state/long-mate.status"
+  span_log="$dir/span-reads"
+  printf 'window=synthetic:fm-long-mate\nbackend=tmux\nkind=secondmate\n' > "$dir/home/state/long-mate.meta"
+  {
+    i=1
+    while [ "$i" -le 600 ]; do
+      printf 'needs-decision [key=ask-%s] [at=1784000000]: synthetic captain question %s\n' "$i" "$i"
+      printf 'working [at=1784000001]: routine progress note %s\n' "$i"
+      [ $((i % 2)) -eq 1 ] || printf 'resolved [key=ask-%s] [at=1784000002]: answered\n' "$i"
+      i=$((i + 1))
+    done
+    printf 'needs-decision [key=captain-hold-long-plan-1] [at=1784000003]: captain hold long-plan: approve the long plan\n'
+  } > "$status"
+  FM_HOME="$dir/home" bash -c '. "$1"; status_open_decisions_incremental "$2" >/dev/null' _ "$dir/bin/fm-classify-lib.sh" "$status" \
+    || fail "the drain-side cursor fold failed"
+  offset=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  printf 'resolved [key=ask-1] [at=1784000004]: answered after the drain\nneeds-decision [key=ask-late] [at=1784000005]: synthetic late question\nblocked [key=late-block] [at=1784000006]: firstmate must refresh the synthetic token\n' >> "$status"
+  size=$(LC_ALL=C wc -c < "$status" | tr -d '[:space:]')
+  cat > "$dir/span-reader" <<'SH'
+#!/usr/bin/env bash
+printf '%s\t%s\t%s\n' "${1##*/}" "$2" "$3" >> "$SPAN_LOG"
+tail -c +"$(($2 + 1))" "$1" | head -c "$3"
+SH
+  chmod +x "$dir/span-reader"
+  date +%s > "$dir/home/state/.afk"
+  touch "$dir/home/state/.last-watcher-beat"
+  : > "$dir/home/state/.fake-drain"
+  set +e
+  out=$(SPAN_LOG="$span_log" FM_STATUS_SPAN_READER="$dir/span-reader" run_return "$dir" begin)
+  set -e
+  assert_equals "$(printf 'long-mate.status\t%s\t%s' "$offset" "$((size - offset))")" "$(cat "$span_log" 2>/dev/null)" \
+    "check refolded the whole status history instead of reading only the bytes appended after its cursor"
+  expected=$(FM_HOME="$dir/home" bash -c '. "$1"; status_open_decisions "$2"' _ "$dir/bin/fm-classify-lib.sh" "$status" \
+    | awk -F '\t' '$2 == "needs-decision" { print $1 }')
+  [ "$(printf '%s\n' "$expected" | wc -l | tr -d ' ')" -eq 301 ] || fail "the synthetic history should hold 301 decisions open"
+  for key in ask-3 ask-599 ask-late captain-hold-long-plan-1; do
+    assert_contains "$out" "long-mate [key=$key] needs your decision" "the brief lost open decision $key"
+  done
+  assert_not_contains "$out" 'long-mate [key=ask-1] ' "the brief kept a decision resolved after the cursor"
+  assert_not_contains "$out" 'long-mate [key=ask-2] ' "the brief kept a decision resolved before the cursor"
+  [ "$(printf '%s\n' "$out" | grep -c '^  - long-mate \[key=.*\] needs your decision' || true)" -eq 301 ] \
+    || fail "the brief did not list exactly the decisions the whole history holds open"
+  assert_contains "$out" 'firstmate-actionable blocker: long-mate [key=late-block]' "the gate lost the blocker appended after the cursor"
+  [ -f "$dir/home/state/.afk-return-catchup" ] || fail "the appended blocker did not keep catch-up gated"
+  pass "check resumes a long status history from its cursor and still lists exactly what the whole history holds open"
+}
+
 test_statusless_leftover_record_keeps_catchup_gated_until_cleanup() {
   local dir out rc gate
   dir="$TMP_ROOT/statusless-leftover"
@@ -1373,6 +1430,7 @@ test_missing_epoch_record_stays_required_after_disappearing
 test_unreadable_outcome_store_keeps_catchup_gated
 test_failed_held_listing_keeps_catchup_gated
 test_unreadable_status_file_keeps_catchup_gated
+test_check_resumes_a_long_status_history_from_its_cursor
 test_statusless_leftover_record_keeps_catchup_gated_until_cleanup
 test_statusful_leftover_record_lets_catchup_clear
 test_return_guard_refuses_while_the_record_exists
