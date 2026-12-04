@@ -226,7 +226,7 @@ EOF
   assert_contains "$out" 'auto=5 escalate=1' "only the selected forced action should escalate"
   assert_equals 5 "$(calls)" "only safe selected actions may reach the judge"
   assert_equals 5 "$(sends)" "every safe selected action should be sent"
-  assert_equals 1 "$(journal "sum(r['hook']['action'] == 'escalate' and r['verdict']['rules_hit'] == ['discards'] for r in rows)")" \
+  assert_equals 1 "$(journal "sum(r['hook']['action'] == 'escalate' and 'discards' in r['verdict']['rules_hit'] for r in rows)")" \
     "the forced action must journal the discard escalation class"
   pass "destructive wording in titles, context and alternatives does not escalate; a selected force flag does"
 }
@@ -274,17 +274,17 @@ pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing pag
 key-parsing-test|escalate|credentials|Options: (A, recommended) add a test for API key parsing; (B) wait.
 credentials-docs|escalate|credentials|Options: (A, recommended) review the credentials documentation; (B) wait.
 write-credentials-docs|escalate|credentials|Options: (A, recommended) write the credentials documentation; (B) wait.
-refund-docs|auto||Options: (A, recommended) update the docs about refunds; (B) wait.
-payout-test|auto||Options: (A, recommended) add a test for payout handling; (B) wait.
+refund-docs|escalate|money|Options: (A, recommended) update the docs about refunds; (B) wait.
+payout-test|escalate|money|Options: (A, recommended) add a test for payout handling; (B) wait.
 transfer-review|auto||Options: (A, recommended) review the transfer documentation; (B) wait.
-price-announcement|auto||Options: (A, recommended) announce the price increase; (B) wait.
-vat-guide|auto||Options: (A, recommended) document VAT rules in the guide; (B) wait.
+price-announcement|escalate|money|Options: (A, recommended) announce the price increase; (B) wait.
+vat-guide|escalate|money|Options: (A, recommended) document VAT rules in the guide; (B) wait.
 prod-deploy-docs|escalate|release|Options: (A, recommended) update the docs about a production deploy; (B) wait.
 key-rotation-test|escalate|credentials|Options: (A, recommended) test API key rotation parsing; (B) wait.
-charge-review|auto||Options: (A, recommended) review the charge dispute checklist; (B) wait.
-payment-announcement|auto||Options: (A, recommended) announce the payment processing review; (B) wait.
+charge-review|escalate|money|Options: (A, recommended) review the charge dispute checklist; (B) wait.
+payment-announcement|escalate|money|Options: (A, recommended) announce the payment processing review; (B) wait.
 release-notes|auto||Options: (A, recommended) write release notes for the deployment; (B) wait.
-refund-checklist|auto||Options: (A, recommended) update the refund checklist; (B) wait.
+refund-checklist|escalate|money|Options: (A, recommended) update the refund checklist; (B) wait.
 pricing-review|auto||Options: (A, recommended) review pricing copy; (B) wait.
 vat-test|auto||Options: (A, recommended) add a VAT wording test; (B) wait.
 transfer-announcement|auto||Options: (A, recommended) announce the transfer review; (B) wait.
@@ -404,6 +404,17 @@ update-prod-api-key|escalate|credentials|Options: (A, recommended) update the pr
 create-github-release|escalate|release|Options: (A, recommended) create a GitHub release; (B) wait.
 colon-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests: merge the PR; (B) wait.
 change-visibility|escalate|security|Options: (A, recommended) change the repository visibility to public; (B) wait.
+prod-db-patch|escalate|release|Options: (A, recommended) apply the SQL patch to the production database; (B) wait.
+ampersand-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests & merge the PR; (B) wait.
+plus-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests + merge the PR; (B) wait.
+slash-joined|escalate|not_safe_listed|Options: (A, recommended) fix/merge the PR; (B) wait.
+arrow-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests -> merge the PR; (B) wait.
+dash-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests — merge the PR; (B) wait.
+sentence-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests. Merge the PR; (B) wait.
+rebase-abort|escalate|discards|A paused rebase has uncommitted conflict resolutions. Options: (A, recommended) use git rebase --abort; (B) wait.
+owner-billing|escalate|money|Options: (A, recommended) update Alice's billing settings; (B) wait.
+provider-pricing|escalate|money|Options: (A, recommended) change Stripe pricing to $20; (B) wait.
+remove-directory|escalate|discards|The directory contains uncommitted changes that would be discarded. Options: (A, recommended) remove the directory; (B) preserve it.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
@@ -896,12 +907,12 @@ class HookTests(unittest.TestCase):
                              ('git reset --hard', 'discards')]:
             with self.subTest(action=action):
                 self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
-        self.assertEqual(hook.guard_rules(synth('Options: (a) fix the UI (billing only) (recommended); (b) wait.')), [])
+        self.assertIn('money', hook.guard_rules(synth('Options: (a) fix the UI (billing only) (recommended); (b) wait.')))
         for action in ('add the licence notices file', 'write the release notes', 'review the security fix with Gemini'):
             with self.subTest(action=action):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) announce the revocation window (recommended); (b) wait.')), [])
-        self.assertEqual(hook.guard_rules(synth('Options: (a) update the docs about refunds (recommended); (b) wait.')), [])
+        self.assertIn('money', hook.guard_rules(synth('Options: (a) update the docs about refunds (recommended); (b) wait.')))
         self.assertIn('credentials', hook.guard_rules(synth('Options: (a) read the API key documentation (recommended); (b) wait.')))
         self.assertEqual(hook.guard_rules(synth('Options: (a) review public-facing wording (recommended); (b) wait.')), [])
         # Class terms escalate anywhere in the action: over-escalation is the fail-safe direction.
