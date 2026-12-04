@@ -736,4 +736,58 @@ else
   printf 'skip: treehouse or jq not found; real lease case not run\n'
 fi
 
+# fm_lock_try_acquire_budget on scripted clocks: each clock read pops the next
+# line of clock-reads (the last line repeats), so a reading can change between
+# reads and not only during sleeps or lock calls.
+budget_probe() {  # <budget-ms> <coarse:0|1> [recheck-command]
+  (
+    # shellcheck disable=SC2329 # invoked by the lock-wait budget under test.
+    fm_timing_now_ms() {
+      local first
+      first=$(head -n 1 "$FIX/clock-reads")
+      if [ "$(wc -l < "$FIX/clock-reads")" -gt 1 ]; then
+        sed -i.bak 1d "$FIX/clock-reads"
+      fi
+      printf '%s\n' "$first"
+    }
+    # shellcheck disable=SC2329 # invoked by the lock-wait budget under test.
+    sleep() { printf '%s\n' "$1" >> "$FIX/sleeps"; }
+    if [ "$2" -eq 1 ]; then unset EPOCHREALTIME; else EPOCHREALTIME=1.5; fi
+    FM_LOCK_WAIT_BUDGET_MS=$1
+    shift 2
+    rc=0
+    fm_lock_try_acquire_budget "$TMP_ROOT/budget.lock" "$@" || rc=$?
+    printf '%s %s\n' "$rc" "$FM_LOCK_WAIT_BUDGET_MS"
+  )
+}
+
+reset_fixture
+: > "$FIX/sleeps"
+mkdir "$TMP_ROOT/budget.lock"
+printf '100000\n100800\n100400\n' > "$FIX/clock-reads"
+assert_equals "1 0" "$(budget_probe 1000 0)" "a clock read below the previous one did not spend the budget"
+assert_equals 1 "$(sleep_count)" "a clock that stepped back above the start kept waiting"
+rmdir "$TMP_ROOT/budget.lock"
+pass "a clock read below the previous one ends the wait even above the start"
+
+reset_fixture
+: > "$FIX/sleeps"
+printf '0\n' > "$FIX/clock-reads"
+# shellcheck disable=SC2329 # the recheck under test; it costs 300ms.
+budget_slow_recheck() { printf '300\n' > "$FIX/clock-reads"; }
+assert_equals "0 700" "$(budget_probe 1000 0 budget_slow_recheck)" "the post-acquisition recheck was not charged to the budget"
+rm -rf "$TMP_ROOT/budget.lock"
+pass "the post-acquisition recheck is charged to the shared budget"
+
+reset_fixture
+: > "$FIX/sleeps"
+mkdir "$TMP_ROOT/budget.lock"
+# The whole-second clock reads 100000 until it ticks to 101000 after ten reads.
+printf '100000\n%.0s' 1 2 3 4 5 6 7 8 9 10 > "$FIX/clock-reads"
+printf '101000\n' >> "$FIX/clock-reads"
+assert_equals "1 0" "$(budget_probe 200 1)" "a whole-second clock overran a 200ms budget"
+assert_equals 2 "$(sleep_count)" "a whole-second clock did not end the wait after two tenths"
+rmdir "$TMP_ROOT/budget.lock"
+pass "a whole-second clock ends the wait by counted sleeps within its budget"
+
 printf 'all fm-pane-retire tests passed\n'
