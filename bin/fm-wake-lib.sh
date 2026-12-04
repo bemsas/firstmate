@@ -44,6 +44,13 @@ _fm_wake_require_session_lock() {
   . "$FM_WAKE_LIB_DIR/fm-session-lock-lib.sh"
 }
 
+# Load the native millisecond clock only for the shared lock-wait budget.
+_fm_wake_require_timing() {
+  command -v fm_timing_now_ms >/dev/null 2>&1 && return 0
+  # shellcheck source=bin/fm-timing-lib.sh
+  . "$FM_WAKE_LIB_DIR/fm-timing-lib.sh"
+}
+
 # `rm -f <path>...` that skips the exec when no path exists, for per-poll
 # clean-ups of markers that are normally absent. Same status as rm -f: 0 when
 # nothing exists, otherwise rm's own. A dangling symlink still counts as present.
@@ -1726,6 +1733,118 @@ fm_lock_acquire_wait_max() {  # <lockdir> <max-seconds>
     fi
     sleep 0.1
   done
+}
+
+# fm_lock_wait_budget_begin <requested-tenths-or-empty>
+#
+# Arm one shared in-process wait for fm_lock_try_acquire_budget, measured in
+# elapsed milliseconds (FM_LOCK_WAIT_BUDGET_MS). An empty request arms the
+# default and maximum of 600 tenths (60 seconds). A decimal request is read in
+# base 10, so leading zeros never turn it octal, and anything above 600 tenths,
+# however many digits, is capped at 600. Any other request arms no wait at all
+# and returns 1, so the caller can report the refused override while every lock
+# still gets its ordinary single try.
+#
+# fm_lock_acquire_wait_bounded does not fit a caller that already holds another
+# lock: it acquires in a helper process and only then rewrites the owner pid, so
+# the two locks are not both owned by the waiter for the whole critical section.
+# fm_lock_acquire_wait_max fits the process, but an unpublished pid extends it
+# past the deadline and would let one pane spend more than this shared budget.
+fm_lock_wait_budget_begin() {  # <requested-tenths-or-empty>
+  local requested=${1:-} cap=600 tenths
+  FM_LOCK_WAIT_BUDGET_MS=0
+  case "$requested" in
+    '') tenths=$cap ;;
+    *[!0-9]*) return 1 ;;
+    *)
+      tenths=${requested#"${requested%%[!0]*}"}
+      [ -n "$tenths" ] || tenths=0
+      if [ "${#tenths}" -gt "${#cap}" ] || [ "$tenths" -gt "$cap" ]; then
+        tenths=$cap
+      fi
+      ;;
+  esac
+  FM_LOCK_WAIT_BUDGET_MS=$((tenths * 100))
+}
+
+# fm_lock_try_acquire_budget <lockdir> [recheck-command [arg...]]
+#
+# Hold <lockdir> in this process, retrying every tenth of a second while the
+# shared budget lasts. The budget is charged the real time each call spends,
+# including the final recheck, read from the native clock (fm_timing_now_ms), so
+# slow lock calls and late wakeups count; a wait ends within one retry of the
+# budget running out, and a clock reading below the previous one ends it at
+# once. When the clock has only whole seconds (no EPOCHREALTIME, as on Bash 3.2)
+# a reading can run up to 999 ms ahead of the truth, so the charge is the larger
+# of the clock span less 999 ms and the completed 100 ms sleeps; either one is a
+# lower bound on the real time spent. An uncontended lock returns on the first
+# try. The optional recheck runs about once a second while waiting and again
+# once the lock is held, so a lock whose identity vanished or changed is neither
+# waited on nor kept.
+#
+# Returns 0 when held, 1 when the budget is spent, 2 when the lock's parent
+# directory is gone, and 3 when the recheck refused; on 3 after acquisition the
+# lock is already released. The caller keeps any lock it held before the call.
+fm_lock_try_acquire_budget() {  # <lockdir> [recheck-command [arg...]]
+  local lockdir=$1 budget=${FM_LOCK_WAIT_BUDGET_MS:-0} start prev now spent
+  local coarse=0 backward=0 tries=0 slept=0 rc=1
+  shift
+  _fm_wake_require_timing
+  case "${EPOCHREALTIME:-}" in *[0-9][.,][0-9]*) ;; *) coarse=1 ;; esac
+  start=$(fm_timing_now_ms)
+  prev=$start
+  while :; do
+    if fm_lock_try_acquire "$lockdir"; then
+      rc=0
+      break
+    fi
+    _fm_lock_budget_spent || { rc=1; break; }
+    if [ "$spent" -ge "$budget" ]; then
+      rc=1
+      break
+    fi
+    if fm_lock_parent_gone "$lockdir"; then
+      rc=2
+      break
+    fi
+    tries=$((tries + 1))
+    if [ "$#" -gt 0 ] && [ $((tries % 10)) -eq 0 ] && ! "$@"; then
+      rc=3
+      break
+    fi
+    sleep 0.1
+    slept=$((slept + 1))
+  done
+  if [ "$rc" -eq 0 ] && [ "$#" -gt 0 ] && ! "$@"; then
+    fm_lock_release "$lockdir" || true
+    rc=3
+  fi
+  if _fm_lock_budget_spent && [ "$spent" -lt "$budget" ]; then
+    FM_LOCK_WAIT_BUDGET_MS=$((budget - spent))
+  else
+    FM_LOCK_WAIT_BUDGET_MS=0
+  fi
+  return "$rc"
+}
+
+# Read the clock for fm_lock_try_acquire_budget and set its `spent` to a lower
+# bound on the milliseconds used so far. Returns 1, with the budget to be
+# treated as spent, when the reading is below the previous one, and on every
+# later call, so a clock that recovers never restores a spent budget.
+_fm_lock_budget_spent() {
+  [ "$backward" -eq 0 ] || return 1
+  now=$(fm_timing_now_ms)
+  if [ "$now" -lt "$prev" ]; then
+    backward=1
+    return 1
+  fi
+  prev=$now
+  spent=$((now - start))
+  if [ "$coarse" -eq 1 ]; then
+    spent=$((spent - 999))
+    [ "$spent" -ge $((slept * 100)) ] || spent=$((slept * 100))
+  fi
+  return 0
 }
 
 # Acquire in the timed helper process, then transfer the lock record to the
