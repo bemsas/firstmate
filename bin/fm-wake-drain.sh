@@ -14,8 +14,11 @@
 # .wake-queue.actor-view.*) is created and removed under the queue lock, so one
 # found while taking that lock was left by a drain that died mid-write; each
 # locked drain rotates such leftovers away before doing anything else.
-# FM_STATUS_PRESENTATION_LOCK_TIMEOUT sets the positive whole-second wait for
-# presentation-path locks (default 10); queue mutation locks remain blocking.
+# The status-presentation lock is never waited for: a held lock skips status
+# presentation at once. FM_STATUS_PRESENTATION_LOCK_TIMEOUT sets the positive
+# whole-second wait for the other presentation-path locks (the initial queue
+# lock and the outcome-history lock; default 10); queue mutation locks remain
+# blocking.
 set -u
 
 SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)"
@@ -809,17 +812,18 @@ print_status_sections() {
 
 print_status_presentation() {  # [<deduped-raw-rows>]
   local rows=${1:-} lock="$STATE/.status-presentation-lock" snapshot annotation_manifest fully_presented='' rc=0
-  local lock_rc holder_pid
-  if fm_lock_acquire_wait_bounded "$lock" "$PRESENTATION_LOCK_TIMEOUT"; then
-    :
-  else
-    lock_rc=$?
-    if [ "$lock_rc" -eq 124 ]; then
-      holder_pid=${FM_LOCK_HELD_PID:-unknown}
-      printf 'STATUS PRESENTATION SKIPPED: lock remains held by live pid %s after %ss; retry on the next drain.\n' \
-        "$holder_pid" "$PRESENTATION_LOCK_TIMEOUT"
-    else
+  local holder_pid
+  # Never wait here: a presenter holds this lock for its whole pass, which can
+  # run for minutes on a large fleet, and the drain runs in Main's foreground.
+  # One non-blocking try keeps stale-owner recovery; contention skips at once
+  # and leaves annotations, sections, and cursors retriable on the next drain.
+  if ! fm_lock_try_acquire "$lock"; then
+    if { [ -e "$lock" ] || [ -L "$lock" ]; } && [ ! -d "$lock" ]; then
       printf 'wake drain: status presentation lock could not be acquired safely\n' >&2
+    else
+      holder_pid=${FM_LOCK_HELD_PID:-unknown}
+      printf 'STATUS PRESENTATION SKIPPED: lock remains held by live pid %s; retry on the next drain.\n' \
+        "$holder_pid"
     fi
     return 1
   fi
