@@ -52,7 +52,8 @@
 # --push prints "Macro key not configured" and sends nothing.
 #
 # Endpoint: FM_MACRO_API_BASE, default https://gateway.macro.com/dss. Only
-# that Macro host over https or a loopback host over http or https is accepted.
+# that exact Macro base (optionally with one trailing slash) or a loopback host
+# over http or https is accepted.
 # FM_MACRO_API_TIMEOUT bounds each request in seconds (default 30).
 #
 # Exit status: 0 when every planned item was pushed (or, for --dry-run,
