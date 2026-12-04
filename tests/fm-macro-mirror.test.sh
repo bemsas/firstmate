@@ -31,11 +31,15 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
 
 # The loopback Macro stand-in. EXPECT_KEY is the key it accepts; a file named
 # `fail` beside the log makes every request answer 500 with the received key
-# echoed in the body, as a misbehaving server might.
+# echoed in the body, as a misbehaving server might; `fail_prefix` holding a
+# number N does the same after N filler bytes, so the key can straddle any
+# display limit; `fail_get` makes only the body read answer 500.
 cat > "$TMP_ROOT/stub.py" <<'PY'
 import http.server, json, os, re, sys, threading
 port_file, log = sys.argv[1], sys.argv[2]
 fail_flag = os.path.join(os.path.dirname(log), 'fail')
+prefix_flag = os.path.join(os.path.dirname(log), 'fail_prefix')
+get_flag = os.path.join(os.path.dirname(log), 'fail_get')
 bodies, counter, lock = {}, [0], threading.Lock()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -53,6 +57,10 @@ class H(http.server.BaseHTTPRequestHandler):
                                  'body': json.loads(raw) if raw else None}) + '\n')
         if os.path.exists(fail_flag):
             return self.reply(500, {'error': 'rejected key %s' % key})
+        if os.path.exists(prefix_flag):
+            return self.reply(500, {'error': 'x' * int(open(prefix_flag).read()) + str(key)})
+        if os.path.exists(get_flag) and self.command == 'GET':
+            return self.reply(500, {'error': 'body read unavailable'})
         if key != os.environ['EXPECT_KEY']:
             return self.reply(401, {'error': 'unauthorized'})
         body = json.loads(raw) if raw else None
@@ -112,7 +120,7 @@ stub_start() {  # <dir>
   local dir=$1 i
   mkdir -p "$dir"
   : > "$dir/requests.jsonl"
-  rm -f "$dir/port" "$dir/fail"
+  rm -f "$dir/port" "$dir/fail" "$dir/fail_prefix" "$dir/fail_get"
   EXPECT_KEY="$SECRET_KEY" python3 "$TMP_ROOT/stub.py" "$dir/port" "$dir/requests.jsonl" &
   STUB_PID=$!
   STUB_DIR=$dir
@@ -293,6 +301,72 @@ test_key_redacted_and_never_written() {
   pass "the key is redacted from error output and written nowhere"
 }
 
+test_key_redacted_across_display_limit() {
+  local home err n
+  home=$(make_home redact-limit with-key)
+  write_export "$home/export.json"
+  stub_start "$TMP_ROOT/redact-limit-stub"
+  # The error line keeps a bounded slice of the response; place the echoed key
+  # at every offset around that bound so no cut can leave a partial key behind.
+  for n in $(seq 270 305); do
+    printf '%s' "$n" > "$STUB_DIR/fail_prefix"
+    err=$(mirror "$home" --push --input "$home/export.json" 2>&1 >/dev/null)
+    assert_contains "$err" "create al-queued failed: HTTP 500" "the failure must be reported (prefix $n)"
+    assert_not_contains "$err" "mak_" "part of the key leaked at prefix $n"
+    assert_not_contains "$err" "TESTsec" "part of the key leaked at prefix $n"
+  done
+  stub_stop
+  pass "an echoed key is redacted even when the display limit would cut it"
+}
+
+test_failed_update_is_retried() {
+  local home out log
+  home=$(make_home retry-update with-key)
+  write_export "$home/export.json"
+  stub_start "$TMP_ROOT/retry-update-stub"
+  mirror "$home" --push --input "$home/export.json" >/dev/null || fail "seed push failed"
+  write_export "$home/export.json" in_flight "alpha renamed once"
+  : > "$STUB_DIR/fail_get"
+  mirror "$home" --push --input "$home/export.json" >/dev/null 2>&1 && fail "a push whose body read fails must report failure"
+  unlink "$STUB_DIR/fail_get"
+  # The rename reached Macro before the failure; going back to the original
+  # title must still be sent, or Macro would keep the half-applied name.
+  write_export "$home/export.json"
+  out=$(mirror "$home" --input "$home/export.json")
+  assert_contains "$out" "update al-flight -> task-2 [in_progress] alpha in flight" "a half-applied update must be planned again"
+  : > "$STUB_DIR/requests.jsonl"
+  mirror "$home" --push --input "$home/export.json" >/dev/null || fail "retry push failed"
+  log=$(cat "$STUB_DIR/requests.jsonl")
+  assert_equals 'alpha in flight' "$(jq -rs '[.[] | select(.method == "PATCH")][0].body.documentName' <<<"$log")" \
+    "the retry must restore the name"
+  : > "$STUB_DIR/requests.jsonl"
+  mirror "$home" --push --input "$home/export.json" >/dev/null || fail "repeat after retry failed"
+  assert_equals 0 "$(requests)" "a repeat after a completed retry must send nothing"
+  stub_stop
+  pass "an update that fails part way is sent again on the next push"
+}
+
+test_exported_key_variable_not_inherited() {
+  local home real fakebin
+  home=$(make_home inherit with-key)
+  write_export "$home/export.json"
+  real=$(command -v curl) || fail "curl not found"
+  fakebin="$TMP_ROOT/inherit-bin"
+  mkdir -p "$fakebin"
+  # The probe script must expand KEY and "$@" itself, so they stay literal here.
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${KEY-unset}" >> %q\nexec %q "$@"\n' \
+    "$fakebin/seen" "$real" > "$fakebin/curl"
+  chmod +x "$fakebin/curl"
+  stub_start "$TMP_ROOT/inherit-stub"
+  KEY=caller-value PATH="$fakebin:$PATH" mirror "$home" --push --input "$home/export.json" >/dev/null \
+    || fail "push with an exported KEY failed"
+  [ -s "$fakebin/seen" ] || fail "the curl probe never ran"
+  assert_not_contains "$(cat "$fakebin/seen")" "$SECRET_KEY" "the key reached a child environment"
+  stub_stop
+  pass "the key never reaches a child environment even when the caller exported KEY"
+}
+
 test_excluded_project_never_sent() {
   local home out log
   home=$(make_home exclude with-key)
@@ -404,7 +478,9 @@ command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found; Macro sta
 if command -v tasks-axi >/dev/null 2>&1; then
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
     test_create_then_idempotent_repeat test_held_push_lock_refuses_before_mapping_or_request test_update_changed_item_only \
-    test_key_redacted_and_never_written test_excluded_project_never_sent \
+    test_key_redacted_and_never_written test_key_redacted_across_display_limit \
+    test_failed_update_is_retried test_exported_key_variable_not_inherited \
+    test_excluded_project_never_sent \
     test_missing_allowlist_blocks_handmade_input test_stand_in_rejects_wrong_create_shape \
     test_excluded_project_through_export test_refuses_plain_http_remote \
     test_refuses_non_macro_https_before_reading_key
@@ -412,7 +488,9 @@ else
   echo "skip: tasks-axi not found; live-export case not run"
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
     test_create_then_idempotent_repeat test_held_push_lock_refuses_before_mapping_or_request test_update_changed_item_only \
-    test_key_redacted_and_never_written test_excluded_project_never_sent test_missing_allowlist_blocks_handmade_input \
+    test_key_redacted_and_never_written test_key_redacted_across_display_limit \
+    test_failed_update_is_retried test_exported_key_variable_not_inherited \
+    test_excluded_project_never_sent test_missing_allowlist_blocks_handmade_input \
     test_stand_in_rejects_wrong_create_shape \
     test_refuses_plain_http_remote test_refuses_non_macro_https_before_reading_key
 fi

@@ -81,6 +81,9 @@ STATUS_PROPERTY_ID=00000001-0000-0000-0000-000000000002
 # shellcheck source=bin/fm-env-lib.sh
 . "$SCRIPT_DIR/fm-env-lib.sh"
 
+# Drop any export attribute a caller set on KEY, so the key never reaches a
+# child environment.
+export -n KEY
 KEY=''
 WORK=''
 LOCKED=0
@@ -251,12 +254,14 @@ macro_call() {
 
 call_error() {  # <what>: one redacted line describing the last failed call
   local detail
+  # Redact the whole text before shortening it: a cut through the key would
+  # leave a partial key that redact can no longer match.
   if [ "$HTTP" = 000 ]; then
-    detail=$(tr '\n' ' ' < "$WORK/curl.err" | head -c 300)
+    detail=$(redact "$(tr '\n' ' ' < "$WORK/curl.err")")
   else
-    detail="HTTP $HTTP: $(tr '\n' ' ' < "$WORK/resp" | head -c 300)"
+    detail="HTTP $HTTP: $(redact "$(tr '\n' ' ' < "$WORK/resp")")"
   fi
-  say "$1 failed: $detail"
+  say "$1 failed: ${detail:0:300}"
 }
 
 save_map() {  # <item id> <macro id> <pushed json or null>
@@ -303,6 +308,9 @@ push_update() {  # <plan line>
   mid=$(jq -r .macro_id <<<"$line")
   desired=$(jq -c .desired <<<"$line")
   [[ $mid =~ ^[A-Za-z0-9-]+$ ]] || { say "update $id failed: unusable Macro id in $MAP_FILE"; return 1; }
+  # Forget the last pushed snapshot before the first write, so an update that
+  # fails part way is planned again even if the item reverts to that snapshot.
+  save_map "$id" "$mid" null || { say "update $id: could not clear the recorded push in $MAP_FILE"; return 1; }
   macro_call PATCH "/documents/$mid" "$(jq -c '{documentName:.name}' <<<"$desired")" \
     || { call_error "rename $id"; return 1; }
   macro_call GET "/documents/$mid/markdown" || { call_error "read body of $id"; return 1; }
