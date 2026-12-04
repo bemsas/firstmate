@@ -16,8 +16,11 @@ TMP_ROOT=$(fm_test_tmproot fm-wake-drain-presentation-nowait-tests)
 mkdir -p "$TMP_ROOT/config"
 : > "$TMP_ROOT/config/supervision-host-off"
 export FM_CONFIG_OVERRIDE="$TMP_ROOT/config"
-# Exercise the default deadline: the presentation lock must not consume it.
-unset FM_STATUS_PRESENTATION_LOCK_TIMEOUT
+# A long deadline makes any wait on the held lock dwarf ordinary drain cost,
+# so the timing check compares against an uncontended baseline drain instead
+# of an absolute bound that a slow or loaded host could exceed.
+LOCK_DEADLINE=30
+export FM_STATUS_PRESENTATION_LOCK_TIMEOUT=$LOCK_DEADLINE
 
 HOLDER=
 
@@ -60,25 +63,38 @@ fm_test_now_ms() {
   fi
 }
 
+seed_case() {  # <name> -> case dir with one queued status wake
+  local dir
+  dir=$(make_case "$1")
+  printf 'needs-decision [key=fixture]: presentation stays retriable\n' > "$dir/state/task.status"
+  append_wake "$dir/state" signal task.status "signal: $dir/state/task.status" \
+    || fail "could not seed the wake for $1"
+  printf '%s\n' "$dir"
+}
+
 test_held_presentation_lock_skips_without_waiting() {
-  local dir state status out err start elapsed count
-  dir=$(make_case held-presentation-lock)
+  local dir state out err start elapsed baseline count base
+  base=$(seed_case uncontended-baseline)
+  start=$(fm_test_now_ms)
+  FM_STATE_OVERRIDE="$base/state" "$DRAIN" > "$base/drain.out" 2> "$base/drain.err" \
+    || fail "uncontended baseline drain failed: $(cat "$base/drain.err")"
+  baseline=$(elapsed_ms_since "$start")
+
+  dir=$(seed_case held-presentation-lock)
   state="$dir/state"
-  status="$state/task.status"
   out="$dir/drain.out"
   err="$dir/drain.err"
-
-  printf 'needs-decision [key=fixture]: presentation stays retriable\n' > "$status"
-  append_wake "$state" signal task.status "signal: $status" \
-    || fail "could not seed the wake"
   hold_lock "$state" "$state/.status-presentation-lock" "$dir/holder.ready"
 
   start=$(fm_test_now_ms)
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2> "$err" \
     || fail "drain failed while the presentation lock was held: $(cat "$err")"
   elapsed=$(elapsed_ms_since "$start")
-  [ "$elapsed" -lt 3000 ] \
-    || fail "held presentation lock delayed the drain for ${elapsed}ms"
+  # An uncontended drain does strictly more work (it presents the status), so
+  # a contended drain that skips at once stays near the baseline, while any
+  # wait on the held lock adds the whole ${LOCK_DEADLINE}s deadline.
+  [ "$elapsed" -lt $((baseline + LOCK_DEADLINE * 1000 / 2)) ] \
+    || fail "held presentation lock delayed the drain: ${elapsed}ms against an uncontended ${baseline}ms"
 
   count=$(grep -Fc "STATUS PRESENTATION SKIPPED: lock remains held by live pid $HOLDER; retry on the next drain." "$out" || true)
   [ "$count" -eq 1 ] || fail "drain did not print exactly one skip line naming the holder: $(cat "$out")"

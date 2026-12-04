@@ -307,6 +307,9 @@ An ordinary presentation drain bounds its initial queue-lock acquire at the dead
 
 Acknowledgement invocations and every other mutation-critical queue-lock acquire retain blocking semantics, so acknowledgement atomicity is unchanged.
 
+Compatibility: `FM_STATUS_PRESENTATION_LOCK_TIMEOUT` no longer bounds the status-presentation lock, and that lock's skip notice no longer names a wait in seconds.
+A script or operator that parsed the former `after <n>s` suffix, or raised the variable to wait longer for status presentation, should match the `STATUS PRESENTATION SKIPPED: lock remains held by live pid` prefix instead and rely on the next drain to present the skipped status.
+
 ### Guard counts for branch-held rows
 
 Because the main drain's exclusion makes branch-granted rows invisible to main, `bin/fm-guard.sh`'s queued-wake warning counts only the rows the calling actor can itself present or retire.
