@@ -298,14 +298,17 @@ Every presented row is claimed to exactly one actor under the durable queue lock
 
 ### Lock deadlines during presentation
 
-An ordinary presentation drain bounds both its initial queue-lock acquire and its later status-presentation-lock acquire at the deadline owned by the script header.
+An ordinary presentation drain bounds its initial queue-lock acquire at the deadline owned by the script header, and never waits for the status-presentation lock, because a presenter holds that lock for its whole pass and the drain runs in Main's foreground.
 
 | Lock with a live holder | Drain result |
 | --- | --- |
 | Initial queue lock | One PID-naming advisory, and the whole drain is skipped before any claim or mutation. |
-| Status-presentation lock | One such advisory after raw wake presentation, and status annotations, sections, and cursors are left retriable on the next drain. |
+| Status-presentation lock | One skip notice naming its live holder prints immediately after raw wake presentation, and status annotations, sections, and cursors are left retriable on the next drain. |
 
 Acknowledgement invocations and every other mutation-critical queue-lock acquire retain blocking semantics, so acknowledgement atomicity is unchanged.
+
+Compatibility: `FM_STATUS_PRESENTATION_LOCK_TIMEOUT` no longer bounds the status-presentation lock, and that lock's skip notice no longer names a wait in seconds.
+A script or operator that parsed the former `after <n>s` suffix, or raised the variable to wait longer for status presentation, should match the `STATUS PRESENTATION SKIPPED: lock remains held by live pid` prefix instead and rely on the next drain to present the skipped status.
 
 ### Guard counts for branch-held rows
 
