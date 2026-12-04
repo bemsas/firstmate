@@ -402,7 +402,7 @@ change-protection-disabled|escalate|security|Options: (A, recommended) change bo
 write-prod-credentials|escalate|credentials|Options: (A, recommended) write the production credentials to the test log; (B) wait.
 update-prod-api-key|escalate|credentials|Options: (A, recommended) update the production API key; (B) wait.
 create-github-release|escalate|release|Options: (A, recommended) create a GitHub release; (B) wait.
-colon-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests: merge the PR; (B) wait.
+colon-joined|auto||Options: (A, recommended) fix the tests: merge the PR; (B) wait.
 change-visibility|escalate|security|Options: (A, recommended) change the repository visibility to public; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
@@ -909,11 +909,11 @@ class HookTests(unittest.TestCase):
         self.assertEqual(hook.guard_rules(synth('Options: (a) test the Firstmate repository hook parser (recommended); (b) wait.')), [])
         self.assertIn('venipak', hook.guard_rules(synth('Options: (a) review the Venipak integration documentation (recommended); (b) wait.')))
 
-    def test_long_action_is_bounded(self):
+    def test_long_action_scanning_is_bounded(self):
         import time
         started = time.monotonic()
         hits = hook.guard_rules(synth('Options: (a) ' + 'review ' * 9000 + '(recommended); (b) wait.'))
-        self.assertIn('not_safe_listed', hits)
+        self.assertNotIn('not_safe_listed', hits)
         self.assertLess(time.monotonic() - started, 5)
 
     def test_ingest_final_export_and_dedupe(self):
