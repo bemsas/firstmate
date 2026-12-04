@@ -303,7 +303,7 @@ An ordinary presentation drain bounds its initial queue-lock acquire at the dead
 | Lock with a live holder | Drain result |
 | --- | --- |
 | Initial queue lock | One PID-naming advisory, and the whole drain is skipped before any claim or mutation. |
-| Status-presentation lock | One such advisory at once after raw wake presentation, with no wait, and status annotations, sections, and cursors are left retriable on the next drain. |
+| Status-presentation lock | One skip notice naming its live holder prints immediately after raw wake presentation, and status annotations, sections, and cursors are left retriable on the next drain. |
 
 Acknowledgement invocations and every other mutation-critical queue-lock acquire retain blocking semantics, so acknowledgement atomicity is unchanged.
 
