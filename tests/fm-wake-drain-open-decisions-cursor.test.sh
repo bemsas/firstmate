@@ -645,6 +645,46 @@ test_exact_cursor_reuse_refuses_every_mismatch() {
   pass "exact cursor reuse equals the whole-file fold and refuses every mismatch without writing"
 }
 
+test_cursor_resume_equals_whole_fold_and_refuses_every_mismatch() {
+  local dir state status cursor before whole
+  dir=$(make_case cursor-resume)
+  state="$dir/state"; status="$state/task.status"; cursor="$state/.task.open-decisions-cursor"
+  printf 'kind=secondmate\n' > "$state/task.meta"
+  printf 'needs-decision [key=route]: pick a route\nneeds-decision [key=cost]: approve the cost\nblocked [key=access]: waiting\n' > "$status"
+  classify status_open_decisions_incremental "$status" >/dev/null || fail "bootstrap fold failed"
+  before=$(cat "$cursor")
+  resume() {  # [VAR=value...]
+    classify "$@" status_open_decisions_cursor_resume "$status"
+  }
+  assert_equals "$(classify status_open_decisions "$status")" "$(resume)" \
+    "a resume at the cursor's own extent must equal the whole-file fold"
+  # Appends after the cursor: a resolution, a new decision, and a trailing
+  # fragment the whole-file fold also reads.
+  printf 'resolved [key=route]: went left\nworking: routine note\nneeds-decision [key=scope]: pick a scope\nblocked [key=late]: unterminated' >> "$status"
+  whole=$(classify status_open_decisions "$status")
+  assert_equals "$whole" "$(resume)" "a resume across appends must equal the whole-file fold"
+  assert_not_contains "$whole" route "the fixture's resolution did not close its decision"
+  assert_contains "$whole" late "the fixture's trailing fragment was not folded"
+  assert_equals "$before" "$(cat "$cursor")" "a resume must never write the cursor"
+  resume FM_CLASSIFY_RESOLVE_VERB=answered >/dev/null && fail "a default cursor was resumed under a classification override"
+  printf 'kind=ship\n' > "$state/task.meta"
+  resume >/dev/null && fail "a cursor folded for another kind was resumed"
+  printf 'kind=secondmate\n' > "$state/task.meta"
+  cp "$cursor" "$cursor.real"
+  sed '1s/=.*:/=10:/' "$cursor.real" > "$cursor"
+  resume >/dev/null && fail "a cursor from the previous fold version was resumed"
+  sed '2s/=.*/=999999/' "$cursor.real" > "$cursor"
+  resume >/dev/null && fail "a cursor past the log's end was resumed"
+  ln -sf "$cursor.real" "$cursor"
+  resume >/dev/null && fail "a symlinked cursor was resumed"
+  rm -f "$cursor"
+  resume >/dev/null && fail "a missing cursor was resumed"
+  cp "$cursor.real" "$cursor"
+  cp "$status" "$status.copy" && mv -f "$status.copy" "$status"
+  resume >/dev/null && fail "a cursor for a replaced file was resumed"
+  pass "a cursor resume equals the whole-file fold, never writes the cursor, and refuses every mismatch"
+}
+
 test_classification_override_owns_its_own_cursor() {
   local dir state status size
   dir=$(make_case cursor-override)
@@ -676,5 +716,6 @@ test_buried_decision_survives_many_growing_drains_and_resolution_clears_it
 test_partial_append_is_reported_but_never_persisted
 test_cursor_never_certifies_bytes_from_another_file
 test_exact_cursor_reuse_refuses_every_mismatch
+test_cursor_resume_equals_whole_fold_and_refuses_every_mismatch
 test_classification_override_owns_its_own_cursor
 test_interrupted_cold_fold_resumes_from_its_checkpoint

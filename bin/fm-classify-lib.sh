@@ -1078,9 +1078,18 @@ EOF
 # subprocess read, which exists for that function's much narrower payload-driven
 # path resolution rather than this directory-local glob.
 status_open_decisions() {  # <status-file> [<kind>] [raw]
-  local f=$1 kind=${2:-} view=${3:-} line resolve held open='' folded verb number=0
+  local f=$1 kind=${2:-} view=${3:-}
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   kind=$(_fm_status_kind "$f" "$kind")
+  _fm_open_decisions_fold_stream '' "$kind" "$view" < "$f"
+}
+
+# Fold the status lines on stdin, a final unterminated one included, onto
+# <open-set> and print the result: the loop status_open_decisions runs over a
+# whole file, shared with status_open_decisions_cursor_resume so a resumed fold
+# can never differ from a whole-file one.
+_fm_open_decisions_fold_stream() {  # <open-set> <kind> [raw]
+  local open=$1 kind=$2 view=${3:-} line resolve held folded verb number=0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
@@ -1093,7 +1102,7 @@ status_open_decisions() {  # <status-file> [<kind>] [raw]
         open=$folded
         ;;
     esac
-  done < "$f"
+  done
   printf '%s' "$open"
 }
 
@@ -1794,6 +1803,51 @@ status_open_decisions_cursor_exact() {  # <status-file> <kind> <ident> <size>
       [ "$cursor_ident" = "ident=$ident" ] &&
       LC_ALL=C command cat
   } < "$cf" 2>/dev/null
+}
+
+# Read-only resume of the persisted open-decision cursor: print the open set of
+# the status file's current bytes by folding only the bytes appended after the
+# cursor's offset onto the set the cursor persisted. That is exactly the
+# whole-file fold (the incremental fold's own invariant), but its cost is bounded
+# by the appends since the last cursor write rather than by the log's lifetime,
+# which for a long-lived secondmate log is minutes of shell folding. Never writes
+# the cursor, so it is safe where the plain cursor's offset still serves as the
+# status presentation baseline. Refuses, printing nothing and returning 1, on a
+# classification override, an unreadable or other-version cursor, a changed file
+# identity, an offset past the file's end, or any failed read, so the caller
+# keeps status_open_decisions as the canonical fallback.
+status_open_decisions_cursor_resume() {  # <status-file>
+  local f=$1 kind cf version offset cursor_ident open size ident chunk length result
+  [ -z "${FM_CLASSIFY_RESOLVE_VERB:-}${FM_CLASSIFY_CAPTAIN_HELD_VERB:-}${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-}" ] || return 1
+  [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+  kind=$(_fm_status_kind "$f")
+  cf=$(_fm_open_decisions_cursor_path "$f")
+  [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ] || return 1
+  {
+    IFS= read -r version && IFS= read -r offset && IFS= read -r cursor_ident &&
+      open=$(LC_ALL=C command cat)
+  } < "$cf" 2>/dev/null || return 1
+  [ "$version" = "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" ] || return 1
+  offset=${offset#offset=}
+  case "$offset" in ''|*[!0-9]*) return 1 ;; esac
+  _fm_status_read_ident_size "$f" || return 1
+  ident=$_FM_STAT_IDENTITY size=${_FM_STAT_SIZE//[[:space:]]/}
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  [ -n "$ident" ] && [ "$cursor_ident" = "ident=$ident" ] && [ "$offset" -le "$size" ] || return 1
+  if [ "$offset" -eq "$size" ]; then
+    printf '%s' "$open"
+    return 0
+  fi
+  length=$((size - offset))
+  chunk=$(_fm_status_span_scratch "$f")
+  if ! _fm_status_read_span_certified "$f" "$offset" "$length" "$ident" > "$chunk" 2>/dev/null \
+    || [ "$(LC_ALL=C wc -c < "$chunk" 2>/dev/null | tr -d '[:space:]')" != "$length" ]; then
+    rm -f "$chunk"
+    return 1
+  fi
+  result=$(_fm_open_decisions_fold_stream "$open" "$kind" < "$chunk")
+  rm -f "$chunk"
+  printf '%s' "$result"
 }
 
 # Incremental sibling of scan_open_decisions: same fleet-wide directory walk and

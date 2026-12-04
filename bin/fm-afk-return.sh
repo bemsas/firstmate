@@ -180,26 +180,19 @@ status_path_readable() {
   [ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ]
 }
 
-# The wake drain just folded the status histories. Use its result only when
-# the cursor covers this exact inode and every byte. A missing, stale,
-# truncated or differently configured cursor falls back to the original fold.
+# The wake drain and the watcher keep each status history's open-decision
+# cursor current, but a live log keeps growing after them, and the drain skips
+# its fold entirely when another holder has the presentation lock. Resume from
+# the cursor read-only, folding only the bytes appended since it was written:
+# a whole-file refold of a long-lived secondmate log costs minutes, enough to
+# outlast a caller's timeout on every retry and leave the gate pending forever.
+# A missing, stale, rotated or differently configured cursor falls back to the
+# whole-file fold.
 status_open_at_return() {
-  local status=$1 kind cursor version offset ident open
-  if [ -z "${FM_CLASSIFY_RESOLVE_VERB:-}${FM_CLASSIFY_CAPTAIN_HELD_VERB:-}${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-}" ]; then
-    kind=$(_fm_status_kind "$status")
-    cursor=$(_fm_open_decisions_cursor_path "$status")
-    if status_path_readable "$cursor" && _fm_status_read_ident_size "$status"; then
-      if open=$({
-        IFS= read -r version && IFS= read -r offset && IFS= read -r ident &&
-          [ "$version" = "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" ] &&
-          [ "$offset" = "offset=$_FM_STAT_SIZE" ] &&
-          [ "$ident" = "ident=$_FM_STAT_IDENTITY" ] &&
-          cat
-      } < "$cursor"); then
-        printf '%s' "$open"
-        return 0
-      fi
-    fi
+  local status=$1 open
+  if open=$(status_open_decisions_cursor_resume "$status"); then
+    printf '%s' "$open"
+    return 0
   fi
   status_open_decisions "$status"
 }
