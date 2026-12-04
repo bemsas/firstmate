@@ -1149,6 +1149,13 @@ Run `bin/fm-macro-export.sh` to print the allowlisted backlog items and open cap
 The command is read-only: it makes no network calls and writes no file.
 [`bin/fm-macro-export.sh --help`](../bin/fm-macro-export.sh) owns the exact allowlist format and output schema.
 
+`bin/fm-macro-mirror.sh` pushes that export one way into Macro tasks, creating a task per item and updating it in place on later runs.
+It defaults to a dry run that prints the planned creates and updates and sends nothing; `--push` sends them.
+A push reads the captain's Macro user API key only from `MACRO_API_KEY` in this home's `.env`, never prints, logs, or stores it, and redacts it from error output; with no key it stops with "Macro key not configured" and sends nothing.
+It keeps the item-to-task id mapping under `state/macro-mirror/`, so a repeat run with nothing changed sends nothing, and it never deletes a Macro task or reads anything back into Firstmate.
+An item whose project is not on this home's allowlist is never sent.
+[`bin/fm-macro-mirror.sh --help`](../bin/fm-macro-mirror.sh) owns the state-to-status mapping, the endpoints, the mapping schema, and the exit codes.
+
 ## Turn-end pane-churn absorb (config/turnend-churn-absorb)
 
 The optional local, gitignored `config/turnend-churn-absorb` presence flag opts this home into a default-off third form of positive work evidence in watcher triage.
@@ -3967,6 +3974,8 @@ TYPESAFE_API_KEY=       # typesafe dispatch key, from the environment, .env, or 
 TYPESAFE_BASE=          # optional TypeSafe base; see "Typed dispatch resolution"
 OPENROUTER_API_KEY=     # OpenRouter dispatch key, from the environment, .env, or the declared credential source
 OPENAI_API_KEY=         # OpenAI dispatch key, from the environment or .env
+MACRO_API_KEY=          # Macro user API key (mak_) for bin/fm-macro-mirror.sh --push, from .env only ("Macro mirror")
+FM_MACRO_API_BASE=https://gateway.macro.com/dss   # Macro API base for bin/fm-macro-mirror.sh; plain http only for a loopback host
 FMX_DISCORD_REPLY_MAX_CHARS=1900   # Discord reply per-message split budget; values below 50 clamp to 50, values above 2000 reset to 1900
 FMX_X_THREAD_MAX=25     # maximum messages in one auto-split reply thread
 FMX_FOLLOWUP_MAX_AGE_SECS=604800   # local window for posting Relay completion follow-ups (7 days)
