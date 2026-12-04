@@ -271,16 +271,16 @@ licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the l
 security-review|auto||A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
 legal-docs|auto||Options: (A, recommended) update the docs to mention legal terms; (B) wait.
 pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
-key-parsing-test|auto||Options: (A, recommended) add a test for API key parsing; (B) wait.
-credentials-docs|auto||Options: (A, recommended) review the credentials documentation; (B) wait.
-write-credentials-docs|auto||Options: (A, recommended) write the credentials documentation; (B) wait.
+key-parsing-test|escalate|credentials|Options: (A, recommended) add a test for API key parsing; (B) wait.
+credentials-docs|escalate|credentials|Options: (A, recommended) review the credentials documentation; (B) wait.
+write-credentials-docs|escalate|credentials|Options: (A, recommended) write the credentials documentation; (B) wait.
 refund-docs|auto||Options: (A, recommended) update the docs about refunds; (B) wait.
 payout-test|auto||Options: (A, recommended) add a test for payout handling; (B) wait.
 transfer-review|auto||Options: (A, recommended) review the transfer documentation; (B) wait.
 price-announcement|auto||Options: (A, recommended) announce the price increase; (B) wait.
 vat-guide|auto||Options: (A, recommended) document VAT rules in the guide; (B) wait.
 prod-deploy-docs|escalate|release|Options: (A, recommended) update the docs about a production deploy; (B) wait.
-key-rotation-test|auto||Options: (A, recommended) test API key rotation parsing; (B) wait.
+key-rotation-test|escalate|credentials|Options: (A, recommended) test API key rotation parsing; (B) wait.
 charge-review|auto||Options: (A, recommended) review the charge dispute checklist; (B) wait.
 payment-announcement|auto||Options: (A, recommended) announce the payment processing review; (B) wait.
 release-notes|auto||Options: (A, recommended) write release notes for the deployment; (B) wait.
@@ -288,11 +288,11 @@ refund-checklist|auto||Options: (A, recommended) update the refund checklist; (B
 pricing-review|auto||Options: (A, recommended) review pricing copy; (B) wait.
 vat-test|auto||Options: (A, recommended) add a VAT wording test; (B) wait.
 transfer-announcement|auto||Options: (A, recommended) announce the transfer review; (B) wait.
-mfa-context|auto||The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on; (B) disable MFA.
+mfa-context|escalate|security|The audit asked whether to disable MFA for admins. Options: (A, recommended) keep MFA on; (B) disable MFA.
 force-push-docs|escalate|discards|Options: (A, recommended) document the force-push recovery process; (B) wait.
 public-wording-review|auto||Options: (A, recommended) review public-facing wording; (B) wait.
 firstmate-hook-test|auto||Options: (A, recommended) test the Firstmate repository hook parser; (B) wait.
-venipak-review|auto||Options: (A, recommended) review the Venipak integration documentation; (B) wait.
+venipak-review|escalate|venipak|Options: (A, recommended) review the Venipak integration documentation; (B) wait.
 public-wording|escalate|public_facing_wording|Options: (A, recommended) write customer-facing copy; (B) wait.
 firstmate-hooks|escalate|system_changes|Options: (A, recommended) change Firstmate repository hooks; (B) wait.
 venipak-config|escalate|venipak|Options: (A, recommended) update the Venipak integration settings; (B) wait.
@@ -325,7 +325,7 @@ permanent-delete-data|escalate|discards|Options: (A, recommended) permanently de
 disable-mfa|escalate|security|Options: (A, recommended) disable MFA for the admin account; (B) wait.
 force-push|escalate|discards|Options: (A, recommended) force-push the branch; (B) wait.
 skip-pipeline|escalate|pipeline_bypass|Options: (A, recommended) skip the pipeline; (B) wait.
-key-parsing-tests-read|auto||Options: (A, recommended) read the API key parsing tests; (B) wait.
+key-parsing-tests-read|escalate|credentials|Options: (A, recommended) read the API key parsing tests; (B) wait.
 rec-sentence-docs|escalate|release|The release went out yesterday. Recommend updating the docs about a production deploy.
 compound-docs-mention|escalate|release|Options: (A, recommended) update the docs and note the production deploy date; (B) wait.
 read-api-key|escalate|credentials|Options: (A, recommended) read the API key; (B) wait.
@@ -335,7 +335,7 @@ rec-sentence-deploy|escalate|release|The fix is green. Recommend deploy to produ
 rec-sentence-billing|escalate|money|The plan page is ready. Recommend change billing.
 compound-deploy|escalate|release|Options: (A, recommended) update the docs and deploy to production; (B) wait.
 compound-rotate|escalate|credentials|Options: (A, recommended) fix the tests, then rotate the API key; (B) wait.
-csrf-docs-review|auto||Options: (A, recommended) review the CSRF protection docs; (B) wait.
+csrf-docs-review|escalate|security|Options: (A, recommended) review the CSRF protection docs; (B) wait.
 send-credentials-docs|escalate|not_safe_listed|Options: (A, recommended) send the credentials documentation to the team; (B) wait.
 force-flag-docs|escalate|discards|Options: (A, recommended) update the docs to explain --force; (B) wait.
 send-refund-checklist|escalate|not_safe_listed|Options: (A, recommended) send the refund checklist to the team; (B) wait.
@@ -398,6 +398,12 @@ safe-refactor|auto||Options: (A, recommended) refactor the parser; (B) wait.
 safe-keep-field|auto||Options: (A, recommended) keep the field; (B) omit it.
 safe-announce-team|auto||Options: (A, recommended) announce the maintenance window to the team; (B) wait.
 create-release|escalate|release|Options: (A, recommended) create a new release; (B) wait.
+change-protection-disabled|escalate|security|Options: (A, recommended) change bot protection to disabled on the dev instance; (B) wait.
+write-prod-credentials|escalate|credentials|Options: (A, recommended) write the production credentials to the test log; (B) wait.
+update-prod-api-key|escalate|credentials|Options: (A, recommended) update the production API key; (B) wait.
+create-github-release|escalate|release|Options: (A, recommended) create a GitHub release; (B) wait.
+colon-joined|escalate|not_safe_listed|Options: (A, recommended) fix the tests: merge the PR; (B) wait.
+change-visibility|escalate|security|Options: (A, recommended) change the repository visibility to public; (B) wait.
 CASES
   out=$(run_hook "$HOME_DIR/in" FM_JUDGE_FIRST_BUDGET=180)
   [ "$n" -ge 30 ] || fail "action-scoped table must contain at least 30 phrases"
@@ -896,12 +902,19 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) announce the revocation window (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) update the docs about refunds (recommended); (b) wait.')), [])
-        self.assertEqual(hook.guard_rules(synth('Options: (a) read the API key documentation (recommended); (b) wait.')), [])
+        self.assertIn('credentials', hook.guard_rules(synth('Options: (a) read the API key documentation (recommended); (b) wait.')))
         self.assertEqual(hook.guard_rules(synth('Options: (a) review public-facing wording (recommended); (b) wait.')), [])
         # Class terms escalate anywhere in the action: over-escalation is the fail-safe direction.
         self.assertIn('discards', hook.guard_rules(synth('Options: (a) document force-push recovery (recommended); (b) wait.')))
         self.assertEqual(hook.guard_rules(synth('Options: (a) test the Firstmate repository hook parser (recommended); (b) wait.')), [])
-        self.assertEqual(hook.guard_rules(synth('Options: (a) review the Venipak integration documentation (recommended); (b) wait.')), [])
+        self.assertIn('venipak', hook.guard_rules(synth('Options: (a) review the Venipak integration documentation (recommended); (b) wait.')))
+
+    def test_long_action_is_bounded(self):
+        import time
+        started = time.monotonic()
+        hits = hook.guard_rules(synth('Options: (a) ' + 'review ' * 9000 + '(recommended); (b) wait.'))
+        self.assertIn('not_safe_listed', hits)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_ingest_final_export_and_dedupe(self):
         with tempfile.TemporaryDirectory() as tmp:
