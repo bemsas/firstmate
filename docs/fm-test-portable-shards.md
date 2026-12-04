@@ -102,6 +102,13 @@ Replace these local packing inputs with Ubuntu timing-artifact maxima on the nex
 | `tests/fm-pick-element.test.sh` | 1842 |
 | `tests/fm-tool-ring.test.sh` | 1776 |
 
+### Upstream Ubuntu samples for unchanged subjects
+
+Twenty-three serial hints come from upstream CI runs [43359484992](https://github.com/kunchenguid/firstmate/actions/runs/43359484992), [43331691300](https://github.com/kunchenguid/firstmate/actions/runs/43331691300), and [43209319634](https://github.com/kunchenguid/firstmate/actions/runs/43209319634), refreshed upstream 2026-11-13.
+Each covers a test file identical in this repository and upstream when imported, and carries the slowest successful `duration_ms` in the uploaded timing artifacts.
+`tests/fm-backend-hc-appdetect-smoke.test.sh` uses its non-skipped `hc` lane sample; the other values come from portable lanes, where a live-guard capability skip is a portable-runner measurement only.
+These are packing inputs measured on upstream code, not timings of this repository's lanes.
+
 ## Parallel lanes
 
 The two parallel lanes use longest-processing-time assignment over those hints.

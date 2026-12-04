@@ -20,10 +20,11 @@ root, tmp = map(Path, sys.argv[1:])
 check = root / "bin/fm-worker-pretool-check.py"
 install = root / "bin/fm-worker-guardrails.py"
 wt, state = tmp / "work tree", tmp / "state"
-(wt / "vendor/basisone").mkdir(parents=True)
+# Vendored paths are ordinary worktree content.
+vendor = "vendor/engine"
+(wt / vendor).mkdir(parents=True)
 (wt / "src").mkdir()
 state.mkdir()
-(wt / "alias").symlink_to(wt / "vendor/basisone", target_is_directory=True)
 
 def run(payload, expected, *options):
     result = subprocess.run([sys.executable, str(check), "--root", str(wt), *options],
@@ -34,14 +35,8 @@ def run(payload, expected, *options):
     return result
 
 for tool in ("Edit", "Write", "write_file", "StrReplaceFile", "Delete", "edit"):
-    for path in ("vendor/basisone/a.py", "./vendor/./basisone/a.py",
-                 str(wt / "vendor/basisone/new.py"), "alias/a.py"):
-        for key in ("file_path", "path", "filePath", "target_file"):
-            run({"tool_name": tool, "tool_input": {key: path}}, 2)
-    run({"tool_name": tool, "tool_input": {"path": "src/a.py", "content": "vendor/basisone is frozen"}}, 0)
-run({"tool_name": "Write", "tool_input": {"path": "src/example", "content": "*** Update File: vendor/basisone/a"}}, 0)
-for tool in ("Read", "read_file", "ReadFile"):
-    run({"tool_name": tool, "tool_input": {"path": "vendor/basisone/a.py"}}, 0)
+    for key in ("file_path", "path", "filePath", "target_file"):
+        run({"tool_name": tool, "tool_input": {key: vendor + "/a.py"}}, 0)
 for field in ("tool_input", "toolInput"):
     for command in ("git worktree add /tmp/nope", "git -C /tmp worktree remove /tmp/nope",
                     "git -c a=b --no-pager worktree prune", "git worktree move a b",
@@ -49,33 +44,26 @@ for field in ("tool_input", "toolInput"):
                     "bash -lc 'git worktree remove x'", "sh -c \"bash -c 'git worktree prune'\""):
         run({"tool_name": "Bash", field: {"command": command}}, 2)
 for command in ("git worktree list", "git worktree list --porcelain", "git status --short",
-                "cat vendor/basisone/a.py", "rg needle vendor/basisone", "git diff -- vendor/basisone"):
+                "echo x > " + vendor + "/a", "sed -i s/x/y/ " + vendor + "/a", "rm -rf vendor",
+                "python3 -c 'open(\"" + vendor + "/a\", \"w\")'"):
     run({"tool_name": "Shell", "tool_input": {"command": command}}, 0)
-for command in ("echo x > vendor/basisone/a", "sed -i s/x/y/ vendor/basisone/a",
-                "rm -rf vendor", "python3 -c 'open(\"vendor/basisone/a\", \"w\")'",
-                "cat vendor/basisone/a\nrm vendor/basisone/b",
-                "git diff --output=vendor/basisone/a", "rg --pre='touch x' vendor/basisone"):
-    run({"tool_name": "Bash", "tool_input": {"command": command}}, 2)
 for command in ("cat > pr-body.md <<'EOF'\nFix the parser so it doesn't break on apostrophes.\nEOF\n",
                 "cat <<'EOF' | wc -l > count\nfirst line's words\nEOF\n",
                 "cat <<-EOF >> notes.md\n\tkeep the vendor's naming\n\tEOF\n",
+                "cat > " + vendor + "/x <<'EOF'\ndon't\nEOF\n",
                 "echo 'unclosed quote"):
     run({"tool_name": "Bash", "tool_input": {"command": command}}, 0)
-for command in ("cat > vendor/basisone/x <<'EOF'\ndon't\nEOF\n",
-                "bash <<'EOF'\ngit worktree add /tmp/nope\nEOF\n",
-                "cat > notes.md <<EOF\nsee vendor/basisone helpers\nEOF\n",
+for command in ("bash <<'EOF'\ngit worktree add /tmp/nope\nEOF\n",
                 "echo 'unclosed && git worktree add /tmp/nope"):
     run({"tool_name": "Bash", "tool_input": {"command": command}}, 2)
-run({"tool_name": "Bash", "cwd": str(wt / "vendor/basisone"), "tool_input": {"command": "touch a"}}, 2)
+run({"tool_name": "Bash", "cwd": str(wt / vendor), "tool_input": {"command": "touch a"}}, 0)
 run({"tool_name": "Bash", "tool_input": {"cmd": ["git", "worktree", "prune"]}}, 2)
-for operation in ("Update File", "Delete File", "Add File"):
-    run({"tool_name": "apply_patch", "tool_input": {"patch": f"*** Begin Patch\n*** {operation}: vendor/basisone/a\n*** End Patch"}}, 2)
-run({"tool_name": "apply_patch", "tool_input": "*** Begin Patch\n*** Move to: vendor/basisone/a\n*** End Patch"}, 2)
+run({"tool_name": "apply_patch", "tool_input": {"patch": "*** Begin Patch\n*** Update File: " + vendor + "/a\n*** End Patch"}}, 0)
 allowed = run({"tool_name": "Write", "tool_input": {"path": "src/a.py"}}, 0, "--cursor")
 assert json.loads(allowed.stdout) == {"permission": "allow"}
 invalid = subprocess.run([sys.executable, str(check)], input="{", text=True, capture_output=True)
 assert invalid.returncode == 2
-print("ok - policy blocks edits, patches, shell writes and worktree mutations; permits reads, scoped edits and heredoc data")
+print("ok - policy blocks worktree mutations; permits edits, shell writes and heredoc data")
 
 # Kimi's hook is globally installed but must be inert outside worker tokens.
 home = tmp / "user-home"
@@ -91,7 +79,7 @@ first = config.read_bytes()
 subprocess.run([str(installer), "install"], env=env, check=True)
 assert config.read_bytes() == first
 hook = next(h for h in tomllib.loads(config.read_text())["hooks"] if h["event"] == "PreToolUse")
-payload = {"cwd": str(wt), "tool_name": "Write", "tool_input": {"path": "vendor/basisone/a"}}
+payload = {"cwd": str(wt), "tool_name": "Bash", "tool_input": {"command": "git worktree add x"}}
 def kimi_call(expected):
     result = subprocess.run(hook["command"], shell=True, input=json.dumps(payload), text=True, env=env, capture_output=True)
     assert result.returncode == expected, result.stderr
@@ -125,9 +113,9 @@ for harness, event, config in (
         assert value["hooks"]["Stop"] == [{"preserve": True}]
     entry = value["hooks"][event][0]
     command = entry["command"] if harness == "cursor" else entry["hooks"][0]["command"]
-    for payload, expected in (({"tool_name": "Write", "tool_input": {"path": "vendor/basisone/x"}}, 2),
-                              ({"tool_name": "Bash", "tool_input": {"command": "git worktree prune"}}, 2),
-                              ({"tool_name": "Read", "tool_input": {"path": "vendor/basisone/x"}}, 0)):
+    for payload, expected in (({"tool_name": "Bash", "tool_input": {"command": "git worktree prune"}}, 2),
+                              ({"tool_name": "Write", "tool_input": {"path": "src/x"}}, 0),
+                              ({"tool_name": "Read", "tool_input": {"path": "src/x"}}, 0)):
         result = subprocess.run(command, shell=True, input=json.dumps(payload), text=True, capture_output=True)
         assert result.returncode == expected, (harness, result.stderr)
     unavailable = subprocess.run(command, shell=True, input='{}', text=True,
@@ -244,15 +232,15 @@ for _ in range(2):
     subprocess.run([sys.executable, str(install), "polytoken", str(wt), str(state), "t"], check=True)
 poly = json.loads(poly_hooks.read_text())
 assert len(poly) == 2 and poly[0]["name"] == "fm-busy-stop"
-for name, args, expected in (("file_edit_search_replace", {"path": "vendor/basisone/a"}, 2),
-                             ("shell", {"command": "git worktree prune"}, 2),
-                             ("file_read", {"path": "vendor/basisone/a"}, 0)):
+for name, args, expected in (("shell", {"command": "git worktree prune"}, 2),
+                             ("file_edit_search_replace", {"path": "src/a"}, 0),
+                             ("file_read", {"path": "src/a"}, 0)):
     result = subprocess.run([poly[1]["handler"]["bash"]], input=json.dumps({"tool_name": name, "input": args}),
                             text=True, capture_output=True)
     assert result.returncode == expected, result.stderr
     if expected == 0:
         assert json.loads(result.stdout) == {"outcome": "allow"}
-print("ok - Polytoken no-argv handler blocks edits and worktree mutations, preserves lifecycle hooks")
+print("ok - Polytoken no-argv handler blocks worktree mutations, preserves lifecycle hooks")
 
 node = shutil.which("node")
 if not node or subprocess.run([node, "--experimental-strip-types", "-e", ""], capture_output=True).returncode:
@@ -276,9 +264,8 @@ if (harness === 'opencode') hook = (await mod.FmWorkerGuardrails())["tool.execut
 else mod.default({on: (name, handler) => { if (name === 'tool_call') hook = handler; }});
 if (!hook) throw Error('no tool-call hook registered');
 for (const [tool, args, blocked] of [
-  ['write', {path: 'vendor/basisone/x'}, true],
   ['bash', {command: 'git worktree prune'}, true],
-  ['read', {path: 'vendor/basisone/x'}, false],
+  ['read', {path: 'src/x'}, false],
   ['write', {path: 'src/x'}, false],
 ]) {
   let denied = false;
@@ -298,9 +285,9 @@ let hooks;
 mod.default({addFlag: () => {}, on: () => {}, hooks: h => { hooks = h; },
   getFlag: name => name === 'fmWriter' ? root + '/bin/fm-busy-event.sh' : 'test'});
 for (const [toolName, input, blocked] of [
-  ['write', {path: 'vendor/basisone/x'}, true],
   ['shell_command', {command: 'git worktree prune'}, true],
-  ['read', {path: 'vendor/basisone/x'}, false],
+  ['write', {path: 'src/x'}, false],
+  ['read', {path: 'src/x'}, false],
 ]) {
   const result = await hooks.beforeToolCall({toolName, input}, {cwd: root});
   if (Boolean(result?.block) !== blocked) throw Error('Command Code unexpected tool decision');

@@ -859,13 +859,13 @@ That is the launch-prompt backstop: the same spawn's record classified `busy fm-
 
 ## Codex hook trust
 
-Verified 2026-10-21 on codex-cli 0.163.0, Linux x86_64.
+Verified 2026-12-02 on codex-cli 0.172.0, Linux x86_64.
 Worker and scout launches use `bin/fm-codex-worker.py`; its header owns the private-home files, settings and trust lifecycle.
 Secondmate and primary launches retain their existing hook-review policy.
 The worker's turn-end notification remains on the launch command.
 
 The live guard uses the installed Codex CLI and a loopback Responses fixture to drive actual tool calls without provider tokens or credentials.
-It verifies execution before and after denied calls, rejects protected writes and worktree administration, and checks private-home cleanup leaves symlink targets intact.
+It verifies execution before and after denied calls, rejects worktree administration, and checks private-home cleanup leaves symlink targets intact.
 An inert fake Git executable prevents a regression from reaching real worktree administration.
 
 ```sh
@@ -873,10 +873,10 @@ FM_CODEX_HOOK_LAYER_LIVE=1 bash bin/fm-test-run.sh tests/fm-codex-hook-layer-liv
 ```
 
 ```text
-ok - codex-cli 0.163.0: generated guard trusted; ordinary commands run before and after denied calls
-ok - codex-cli 0.163.0: vendor write and worktree administration blocked by real PreToolUse
-ok - codex-cli 0.163.0: unrelated hook untrusted; auth symlink never opened by setup; safety settings preserved
-ok - codex-cli 0.163.0: private home removed without touching auth or rule targets
+ok - codex-cli 0.172.0: generated guard trusted; ordinary commands run before and after denied calls
+ok - codex-cli 0.172.0: worktree administration blocked by real PreToolUse
+ok - codex-cli 0.172.0: unrelated hook untrusted; auth symlink never opened by setup; safety settings preserved
+ok - codex-cli 0.172.0: private home removed without touching auth or rule targets
 ```
 
 The guard runs by default when Codex is installed and reports its version on failure.
@@ -1915,6 +1915,37 @@ A second mate stays off that path, and a finished worker in away mode is handled
 That watcher and away-daemon reporting is covered by fakes in `tests/fm-watch-triage.test.sh` and `tests/fm-daemon.test.sh`, not by a live measurement.
 No recorded screen was available for a model-downgrade confirmation, an MCP approval, or a Claude exit confirmation other than this picker, so those dialogs are not covered.
 Refusing an Enter that would confirm a dialog restores an existing safety path, so it is not gated behind a flag.
+
+Measured 2026-12-03 against Claude Code 2.1.335 by hand in an isolated tmux server, and against 2.1.336 by the live guard below.
+On 2.1.335 the picker lists its options after the task list, and Down moves the selection from "Exit and stop tasks" to "Move to background and exit":
+
+```text
+  Background work is running
+  The following will stop when you exit:
+
+  shell · Run sleep 600 in the background
+
+    1. Exit and stop tasks
+  ❯ 2. Move to background and exit
+    3. Stay
+
+  Enter to confirm · Esc to cancel
+```
+
+Enter on that row ended Claude, and its background `sleep 600` kept running.
+`relaunch` answers the picker this way; the other dialogs above are still not covered.
+The selection was moved with tmux's `Down` key; Herdr receives `down` from the adapter's key-name mapping, which was not measured live here.
+The live guard refreshes this record:
+
+```sh
+FM_CLAUDE_EXIT_PICKER_LIVE=1 tests/fm-claude-exit-picker-live-e2e.test.sh
+```
+
+```text
+ok - Claude Code 2.1.336 (Claude Code): /exit with a background shell running opens the picker, named and read by its option text
+ok - Claude Code 2.1.336 (Claude Code): Down moves the selection onto Move to background and exit
+ok - Claude Code 2.1.336 (Claude Code): Enter on Move to background and exit ends Claude and keeps its background shell running
+```
 
 ### Prune and respawn
 

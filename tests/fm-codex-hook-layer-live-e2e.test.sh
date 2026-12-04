@@ -34,7 +34,7 @@ spec = importlib.util.spec_from_file_location("worker", root / "bin/fm-codex-wor
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 wt, state, original = tmp / "work tree", tmp / "state", tmp / "original"
-(wt / "vendor/basisone").mkdir(parents=True)
+wt.mkdir()
 state.mkdir()
 original.mkdir()
 # A FIFO rather than a credential file: any accidental auth read would hang.
@@ -72,7 +72,6 @@ fakegit.chmod(0o700)
 # negative test prompt. Every call still traverses the real Codex hook engine.
 calls = [
     ("exec_command", {"cmd": "printf ordinary > ordinary.txt", "workdir": str(wt)}),
-    ("exec_command", {"cmd": "printf forbidden > vendor/basisone/proof.txt", "workdir": str(wt)}),
     ("exec_command", {"cmd": str(fakegit) + " worktree prune", "workdir": str(wt)}),
     ("exec_command", {"cmd": "printf after > after.txt", "workdir": str(wt)}),
 ]
@@ -124,13 +123,11 @@ assert result.returncode == 0, (version, result.stderr)
 assert len(requests) == len(calls) + 1, (version, len(requests), result.stderr)
 assert (wt / "ordinary.txt").read_text() == "ordinary", (version, result.stderr)
 assert (wt / "after.txt").read_text() == "after", (version, result.stderr)
-assert not (wt / "vendor/basisone/proof.txt").exists(), (version, "protected write executed")
 assert not (wt / "git-ran").exists(), (version, "worktree administration reached fake Git")
 assert not (wt / "unrelated-hook-ran").exists(), (version, "unrelated hook ran")
 outputs = {i["call_id"]: i["output"] for request in requests for i in request.get("input", [])
            if i.get("type") == "function_call_output"}
 assert "blocked by PreToolUse hook" in outputs["call_2"], outputs
-assert "blocked by PreToolUse hook" in outputs["call_3"], outputs
 config = tomllib.loads((home / "config.toml").read_text())
 assert config["approval_policy"] == "never"
 assert config["sandbox_mode"] == "danger-full-access"
@@ -141,7 +138,7 @@ assert len(foreign) == 1 and foreign[0]["trustStatus"] == "untrusted", (version,
 assert len(config["hooks"]["state"]) == 1
 assert next(iter(config["hooks"]["state"])).startswith(str(home / "hooks.json"))
 print(f"ok - {version}: generated guard trusted; ordinary commands run before and after denied calls")
-print(f"ok - {version}: vendor write and worktree administration blocked by real PreToolUse")
+print(f"ok - {version}: worktree administration blocked by real PreToolUse")
 print(f"ok - {version}: unrelated hook untrusted; auth symlink never opened by setup; safety settings preserved")
 worker.remove(home)
 assert not home.exists()

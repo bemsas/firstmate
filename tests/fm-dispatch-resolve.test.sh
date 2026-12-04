@@ -1375,6 +1375,134 @@ cp "$QUOTA.base" "$QUOTA"
 cp "$BASE_RULES" "$RULES"
 pass "quota_scope binds an agy candidate to its declared tier row"
 
+# A stale provider keeps its raw windows beside unknown effective availability.
+# Those windows are the vendor's own last reading: the resolver discloses the
+# lowest bounding one, and blocks at 0% or below a declared profile floor.
+write_agy_stale() {  # <path> <gemini_5h percentRemaining> <gemini_weekly percentRemaining>
+  jq -n --argjson h "$2" --argjson w "$3" '{
+    generatedAt: "2030-01-01T00:00:00Z",
+    schemaVersion: 5,
+    providers: [{ provider: "agy", state: { status: "stale", stale: true },
+      windows: [
+        { id: "gemini_5h", percentRemaining: $h },
+        { id: "gemini_weekly", percentRemaining: $w },
+        { id: "claude_gpt_weekly", percentRemaining: 81 }
+      ],
+      quotaSemantics: { status: "unknown", effectiveAvailability: [
+        { scope: "gemini", status: "unknown", boundedBy: ["gemini_5h", "gemini_weekly"], runway: { status: "unknown" } },
+        { scope: "claude_gpt", status: "unknown", boundedBy: ["claude_gpt_weekly"], runway: { status: "unknown" } }
+      ] } }]
+  }' > "$1"
+}
+cp "$QUOTA" "$QUOTA.base"
+printf '%s\n' '{"rules":[{"when":"Agy work.","use":{"harness":"agy","model":"gemini-4-neon-high","provider":"agy"}}]}' > "$RULES"
+write_agy_stale "$QUOTA" 85 4
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "eligible, unranked: provider agy unmeasured (unknown); vendor's own unverified reading gemini_weekly 4%: disclosed uncertainty" "a stale provider discloses its lowest bounding window"
+assert_not_contains "$out" 'claude_gpt_weekly' "a stale reading never borrows the other AGY pool"
+
+write_agy_stale "$QUOTA" 85 0
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "not eligible: provider agy unmeasured, but its own unverified reading shows gemini_weekly at 0% remaining" "a stale reading at 0% blocks the candidate"
+assert_not_contains "$out" '  profile:' "a stale 0% reading emits no profile"
+
+printf '%s\n' '{"rules":[{"when":"Agy work.","use":{"harness":"agy","model":"gemini-4-neon-high","provider":"agy","floor":{"scope":"gemini","min_percent":10}}}]}' > "$RULES"
+write_agy_stale "$QUOTA" 85 4
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "not eligible: profile floor gemini below 10% per the provider's own unverified reading gemini_weekly 4%" "a declared floor is enforced against the stale reading"
+write_agy_stale "$QUOTA" 85 40
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_not_contains "$out" 'not eligible' "a stale reading above the floor never blocks"
+assert_contains "$out" 'eligible, unranked' "a stale reading above the floor stays unranked, never ranked"
+
+cp "$QUOTA.base" "$QUOTA"
+cp "$BASE_RULES" "$RULES"
+pass "a stale provider's own reading is disclosed, blocks at 0%, and enforces a declared floor"
+
+# quota-axi keeps `partial` semantics on a stale provider when an unfamiliar
+# window sits beside recognized ones, but its stale conversion leaves the
+# affected rows unknown. The same stale gate must apply, a fresh partial
+# provider must keep its ranking, and a blocked preferred provider must fall back.
+write_agy_stale_partial() {  # <path> <gemini_weekly percentRemaining> <stale true|false> [gemini row unknown true|false]
+  jq -n --argjson w "$2" --argjson stale "$3" --argjson unknown "${4:-false}" '{
+    generatedAt: "2030-01-01T00:00:00Z",
+    schemaVersion: 5,
+    providers: [
+      { provider: "agy", state: (if $stale then { status: "stale", stale: true } else { status: "fresh" } end),
+        windows: [ { id: "gemini_weekly", percentRemaining: $w }, { id: "tier_mystery", percentRemaining: 50 } ],
+        quotaSemantics: { status: "partial", effectiveAvailability: [
+          (if $stale or $unknown then { scope: "gemini", status: "unknown", boundedBy: ["gemini_weekly"], runway: { status: "unknown" } }
+           else { scope: "gemini", status: "known", boundedBy: ["gemini_weekly"], effectivePercentRemaining: $w,
+                  runway: { status: "through_reset" }, selection: { status: "known", spendPriority: 0.9 } } end)
+        ] } },
+      { provider: "codex", state: { status: "fresh" },
+        quotaSemantics: { status: "known", effectiveAvailability: [
+          { scope: "all_models", status: "known", effectivePercentRemaining: 87, runway: { status: "through_reset" }, selection: { status: "known", spendPriority: 0.04 } }
+        ] } }
+    ]
+  }' > "$1"
+}
+PARTIAL_RULE='{"preferred_provider":"agy","rules":[{"when":"Agy work.","use":[{"harness":"agy","model":"gemini-4-neon-high","provider":"agy"},{"harness":"codex","model":"gpt-6.1-terra","provider":"codex"}]}]}'
+printf '%s\n' "$PARTIAL_RULE" > "$RULES"
+write_agy_stale_partial "$QUOTA" 0 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "not eligible: provider agy unmeasured, but its own unverified reading shows gemini_weekly at 0% remaining" "a stale partial provider at 0% is blocked"
+assert_contains "$out" "  profile: --harness 'codex' --model 'gpt-6.1-terra'" "a blocked preferred stale provider falls back to the ranked candidate"
+
+write_agy_stale_partial "$QUOTA" 4 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "vendor's own unverified reading gemini_weekly 4%" "a stale partial provider discloses its own reading"
+assert_not_contains "$out" "tier_mystery" "an unbound window never becomes the disclosed reading"
+
+printf '%s\n' '{"rules":[{"when":"Agy work.","use":{"harness":"agy","model":"gemini-4-neon-high","provider":"agy","floor":{"scope":"gemini","min_percent":10}}}]}' > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "not eligible: profile floor gemini below 10% per the provider's own unverified reading gemini_weekly 4%" "a declared floor applies to a stale partial provider"
+
+write_agy_stale_partial "$QUOTA" 40 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "eligible, unranked: profile floor gemini is unverifiable: not rankable; vendor's own unverified reading gemini_weekly 40%" "a stale partial provider above its floor still discloses its own reading"
+
+# A profile with no model has no model-bound rows, so its floor is judged on
+# the floor scope's own rows, and a blocked preferred provider still falls back.
+printf '%s\n' '{"preferred_provider":"agy","rules":[{"when":"Agy work.","use":[{"harness":"agy","provider":"agy","floor":{"scope":"gemini","min_percent":10}},{"harness":"codex","model":"gpt-6.1-terra","provider":"codex"}]}]}' > "$RULES"
+write_agy_stale_partial "$QUOTA" 4 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "not eligible: profile floor gemini below 10% per the provider's own unverified reading gemini_weekly 4%" "a model-less profile floor applies to a stale partial provider"
+assert_contains "$out" "  profile: --harness 'codex' --model 'gpt-6.1-terra'" "a model-less stale preferred provider below its floor falls back"
+write_agy_stale_partial "$QUOTA" 40 true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_not_contains "$out" "agy  -> not eligible" "a model-less stale reading above its floor never blocks"
+printf '%s\n' '{"rules":[{"when":"Agy work.","use":{"harness":"agy","model":"gemini-4-neon-high","provider":"agy","floor":{"scope":"gemini","min_percent":10}}}]}' > "$RULES"
+
+printf '%s\n' "$PARTIAL_RULE" > "$RULES"
+write_agy_stale_partial "$QUOTA" 40 false
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "  profile: --harness 'agy' --model 'gemini-4-neon-high'" "a fresh partial provider keeps its measured ranking"
+assert_not_contains "$out" "unverified reading" "a fresh partial provider never reports a stale reading"
+
+# A fresh partial provider with an unknown row is not a stale reading: its raw
+# 0% window neither blocks it nor appears as the provider's unverified reading.
+write_agy_stale_partial "$QUOTA" 0 false true
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+assert_contains "$out" "quota row gemini unknown: not rankable: disclosed uncertainty" "a fresh partial unknown row stays unranked"
+assert_not_contains "$out" "unverified reading" "a fresh partial unknown row never reports a stale reading"
+
+cp "$QUOTA.base" "$QUOTA"
+cp "$BASE_RULES" "$RULES"
+pass "a stale partial provider takes the same stale gate and a blocked preferred provider falls back"
+
 GEMINI_RULE="$TMP_ROOT/gemini-rule.json"
 printf '%s\n' '{"rules":[{"when":"Gemini work.","use":{"harness":"gemini","model":"gemini-3.8-flash-high","provider":"google"}}]}' > "$GEMINI_RULE"
 cp "$GEMINI_RULE" "$RULES"

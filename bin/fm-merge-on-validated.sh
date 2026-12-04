@@ -9,7 +9,11 @@
 #   fm-merge-on-validated.sh --help
 #
 # The hook is OFF unless config/merge-on-validated exists in this home. The
-# file holds one word: `dry-run` (also what an empty file means) or `live`.
+# file holds one word: `staged` (also what an empty file means), `dry-run`, or
+# `live`. `staged` is dry-run for its first day and live after it: the first
+# staged scan records its epoch in state/.merge-on-validated.staged-since, and
+# from 24 hours after that every staged scan is live, logged once as
+# `staged: live from now`. Remove that file to restart the dry-run day.
 # Anything else is refused and the hook stays inert. The file is local,
 # gitignored, and never inherited by a secondmate home (docs/configuration.md
 # "Merge on validated").
@@ -43,7 +47,30 @@
 #   - no review thread is unresolved (outdated or not), and at most 100 exist;
 #   - the PR is MERGEABLE (an UNKNOWN answer is re-read a few times);
 #   - VISION.md at the head is byte-identical (same blob) to VISION.md at the
-#     base tip, or absent from both.
+#     base tip, or absent from both;
+#   - the change is not money, billing, secrets, security, or a release: no PR
+#     label matches SENSITIVE_LABEL_RE, the head branch does not start with
+#     release or hotfix, and the complete file list of the validated commit
+#     itself (base...<sha>, rename sources too) has no path matching
+#     SENSITIVE_PATH_RE. An unreadable or incomplete list is retried, never
+#     treated as clean.
+# The base rule is what keeps production out: only `dev` is ever merged, so a
+# main or master base - CommercialEye's main included - and any production
+# deploy or release branch are refused before anything else is read.
+#
+# The same test also covers this home's own ship tasks (kind=ship), read from
+# their own status logs with the same cursor rules, except that a ship's
+# current ready report is evaluated when the hook first sees its log. Their trigger is a `done`
+# line naming one GitHub PR URL, optionally `checks green`, then
+# ` head <40-hex sha>` (the ready-report grammar); the task that wrote the line
+# must be the one task that records the PR, its newest crew-declared status
+# line must still be that line, and bin/fm-crew-state.sh must read it as done
+# now (check_ship_ready), on every retry too. A worker's own line is never review
+# or test authority, so for this source the VM attestation and the test-only
+# review exemption do not apply, and a test verdict is also required: the
+# latest state/done-check.log row (bin/fm-done-check.sh) for this task, PR,
+# and exact head must say verdict pass with its tests check pass. Where
+# supervisor acceptance applies, that acceptance stands in for both verdicts.
 # Every failing condition that could be read is reported, joined with "; ".
 #
 # Dry-run only appends to state/merge-on-validated.log:
@@ -99,6 +126,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/merge-on-validated"
 LOG="$STATE/merge-on-validated.log"
 CURSOR="$STATE/.merge-on-validated.cursor"
 PENDING="$STATE/.merge-on-validated.pending"
+STAGED_SINCE="$STATE/.merge-on-validated.staged-since"
+STAGED_SECS=86400
 LOCK="$STATE/.merge-on-validated.lock"
 CHECK_ID=merge-on-validated
 CHECK_SHIM="$STATE/$CHECK_ID.check.sh"
@@ -108,6 +137,12 @@ MAX_ATTEMPTS=3
 MIN_LINE_SECS=10
 MAX_THREADS=100
 HEAD_RE='(https://[^[:space:])]+/pull/[0-9]+)[[:space:]]+head[[:space:]]+([0-9a-f]{40})([^0-9a-f]|$)'
+SHIP_HEAD_RE='(https://[^[:space:])]+/pull/[0-9]+)([[:space:]]+checks[[:space:]]+green)?[[:space:]]+head[[:space:]]+([0-9a-f]{40})([^0-9a-f]|$)'
+# Changes the hook never merges, whatever else passes. Labels match anywhere in
+# the name, case-insensitively; paths match by whole path segment or file-name
+# word, case-insensitively, against every changed path and rename source.
+SENSITIVE_LABEL_RE='security|secret|credential|billing|payment|pricing|invoice|money|release|deploy|production|hotfix'
+SENSITIVE_PATH_RE='(^|[/._-])(billing|payments?|invoices?|stripe|paypal|checkout|subscriptions?|pricing|refunds?|payouts?|secrets?|credentials?|passwords?|auth|security)([/._-]|$)|(^|/)\.env($|\.)|\.(pem|key|p12|pfx|jks|keystore)$|(^|/)id_(rsa|dsa|ecdsa|ed25519)|(^|/)\.github/workflows/'
 # shellcheck disable=SC2016  # GraphQL variables, not shell expansions.
 THREADS_QUERY='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100){totalCount nodes{isResolved}}}}}'
 
@@ -117,16 +152,19 @@ THREADS_QUERY='query($owner:String!,$repo:String!,$number:Int!){repository(owner
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 
 usage() {
   cat <<'EOF'
 Usage:
-  fm-merge-on-validated.sh [scan]   act on new `validated` lines from secondmate status logs
+  fm-merge-on-validated.sh [scan]   act on new secondmate `validated` and own ship `done` lines
   fm-merge-on-validated.sh arm      write and register state/merge-on-validated.check.sh
   fm-merge-on-validated.sh disarm   remove the check shim and its trust binding
   fm-merge-on-validated.sh --help   print this help
 
-Off unless config/merge-on-validated exists; its one word is `dry-run` (default) or `live`.
+Off unless config/merge-on-validated exists; its one word is `staged` (the default:
+dry-run for the first day, then live), `dry-run`, or `live`.
 See docs/configuration.md "Merge on validated".
 EOF
 }
@@ -157,12 +195,35 @@ config_mode() {
     [ -n "$line" ] || continue
     [ -z "$setting" ] || return 2
     setting=$line
-  done < "$CONFIG"
+  done < "$CONFIG" || return 2
   case "$setting" in
-    ''|dry-run) printf 'dry-run\n' ;;
+    ''|staged) printf 'staged\n' ;;
+    dry-run) printf 'dry-run\n' ;;
     live) printf 'live\n' ;;
     *) return 2 ;;
   esac
+}
+
+# staged_mode: dry-run for the first day after the first staged scan, then
+# live. An unreadable start record keeps it dry-run.
+staged_mode() {
+  local since now
+  now=$(now_epoch)
+  if [ ! -f "$STAGED_SINCE" ]; then
+    printf '%s\n' "$now" > "$STAGED_SINCE" 2>/dev/null || { printf 'dry-run\n'; return 0; }
+    log_line "staged: dry-run until $(date -u -d "@$((now + STAGED_SECS))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '24 hours from now'), then live"
+  fi
+  since=$(head -n 1 "$STAGED_SINCE" 2>/dev/null)
+  case "$since" in ''|*[!0-9]*|0*) printf 'dry-run\n'; return 0 ;; esac
+  if [ $((now - since)) -lt "$STAGED_SECS" ]; then
+    printf 'dry-run\n'
+    return 0
+  fi
+  if [ ! -f "$STAGED_SINCE.live" ]; then
+    : > "$STAGED_SINCE.live" 2>/dev/null || true
+    log_line "staged: live from now"
+  fi
+  printf 'live\n'
 }
 
 meta_value() {  # <meta-file> <key>
@@ -219,6 +280,8 @@ EV_JSON=
 EV_RETRY=0
 EV_PERMANENT=0
 EV_HEAD_CHANGED=0
+EV_SHIP=      # the own ship task whose done line is evaluated; empty for a secondmate line
+EV_FILES=     # the complete forge file list, once read
 
 add_retry() {
   EV_RETRY=1
@@ -303,16 +366,55 @@ vision_blob() {  # <ref> -> blob sha, or "absent"; returns 1 when unreadable
   return 1
 }
 
+# load_files: read the complete file list of the exact validated commit once
+# into EV_FILES (one page: [[files]]). It compares the base branch with EV_SHA
+# itself, never the PR's mutable head, so a head that moves and returns cannot
+# leave another commit's files screened. Returns 1 when it cannot be read or
+# does not hold exactly the changedFiles entries of the snapshot whose head was
+# EV_SHA (the compare API lists at most 300, so a larger PR never passes).
+load_files() {
+  local count base files
+  [ -z "$EV_FILES" ] || return 0
+  count=$(jqf '.changedFiles // 0')
+  base=$(jqf '.baseRefName // ""')
+  [ -n "$base" ] || return 1
+  files=$(gh_run api "repos/$FM_PR_OWNER/$FM_PR_REPO/compare/$base...$EV_SHA" --jq '[.files]') || return 1
+  printf '%s' "$files" | jq -e --argjson count "$count" 'add | length == $count and length > 0' >/dev/null 2>&1 || return 1
+  EV_FILES=$files
+}
+
+# check_sensitive: refuse money, billing, secrets, security, and release
+# changes by label, head branch, and every changed path (SENSITIVE_*_RE).
+check_sensitive() {
+  local hits
+  if [ "$(printf '%s' "$EV_JSON" | jq -r --arg re "$SENSITIVE_LABEL_RE" \
+      'any(.labels[]?; (.name // "") | test($re; "i"))' 2>/dev/null)" != false ]; then
+    add_reason "a label marks it security, money, billing, secrets, or a release"
+  fi
+  if printf '%s\n' "$(jqf '.headRefName // ""')" | grep -qiE '^(release|hotfix)([/_-]|$)'; then
+    add_reason "head branch is a release or hotfix branch"
+  fi
+  if ! load_files; then
+    add_retry "could not read the complete changed-file list"
+    return 0
+  fi
+  hits=$(printf '%s' "$EV_FILES" | jq -r --arg re "$SENSITIVE_PATH_RE" '
+    add | [.[] | .filename, (.previous_filename // empty)] | map(select(test($re; "i")))
+    | unique | .[:3] | join(", ")' 2>/dev/null) || hits=unreadable
+  [ -z "$hits" ] || add_reason "changes money, billing, secrets, security, or workflow paths ($hits)"
+}
+
 # The latest valid verdict for this canonical PR and exact head is authoritative.
 # Test-only exemptions require a complete forge file list, including rename sources.
 check_review_verdict() {
-  local verdict='' files count review_text
+  local verdict='' review_text
   if fm_dod_acceptance_required "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$EV_TASK" "$EV_URL"; then
     fm_run_timed "$GH_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       "$SCRIPT_DIR/fm-done-check.sh" assert "$EV_TASK" "$EV_URL" "$EV_SHA" >/dev/null 2>&1 ||
       add_retry "missing current supervisor acceptance for this head"
     return 0
   fi
+  [ -z "$EV_SHIP" ] || check_test_verdict
   review_text=${EV_LINE#*" head $EV_SHA"}
   if [ -f "$STATE/review-verdicts.jsonl" ]; then
     verdict=$(jq -Rrs --arg pr "$EV_URL" --arg head "$EV_SHA" '
@@ -325,25 +427,63 @@ check_review_verdict() {
     merge) return 0 ;;
     fix) add_reason "second-model review says fix for this head"; return 0 ;;
   esac
+  if [ -n "$EV_SHIP" ]; then
+    add_retry "missing second-model merge verdict for this head"
+    return 0
+  fi
   # A registered validator can attest that its independent review verdict was
   # applied to this exact validated head. Require a standalone affirmative
   # clause, so "not applied", instructions, and incidental prose do not count.
   if printf '%s\n' "$review_text" | grep -qiE '(^|[;|,:])[[:space:]]*review verdict (was )?applied[[:space:]]*([;|,.]|$)'; then
     return 0
   fi
-  count=$(jqf '.changedFiles // 0')
-  if files=$(gh_run api "repos/$FM_PR_OWNER/$FM_PR_REPO/pulls/$FM_PR_NUMBER/files?per_page=100" --paginate --slurp) \
-    && printf '%s' "$files" | jq -e --argjson count "$count" '
-      add | length == $count and length > 0' >/dev/null 2>&1; then
-    if printf '%s' "$files" | jq -e '
+  if load_files && printf '%s' "$EV_FILES" | jq -e '
       def testfile: type == "string" and
         test("(^|/)(test_[^/]+\\.[^/]+|[^/]+[._-](test|spec)\\.[^/]+)$|(^|/)(tests?|specs?)/.*\\.(sh|[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|c|cpp)$");
       add | all(.[]; (.filename | testfile) and
         (if has("previous_filename") then (.previous_filename | testfile) else true end))' >/dev/null 2>&1; then
-      return 0
-    fi
+    return 0
   fi
   add_retry "missing second-model merge verdict for this head (diff is not verified test-only)"
+}
+
+# check_ship_ready: a ready report authorizes nothing once the ship has moved
+# on. The ship's newest crew-declared status line (last_crew_status_line) must
+# still be this exact line, or the refusal is permanent and the newer report is
+# its own event; and bin/fm-crew-state.sh, the owner of current-state
+# reconciliation, must read `state: done`, or the line is retried.
+check_ship_ready() {
+  local last crew
+  last=$(last_crew_status_line "$STATE/$EV_SHIP.status")
+  if [ "$last" != "$EV_LINE" ]; then
+    add_reason "task $EV_SHIP reported a newer status after this ready report"
+    return 0
+  fi
+  crew=$(fm_run_timed "$GH_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-crew-state.sh" "$EV_SHIP" 2>/dev/null </dev/null | head -n 1) || crew=
+  case "$crew" in
+    "state: done "*|"state: done") ;;
+    *) add_retry "task $EV_SHIP is not currently done (${crew:-crew state unreadable})" ;;
+  esac
+}
+
+# check_test_verdict: an own ship's test verdict is the latest done-check row
+# for this task, PR, and exact head; it passes only with verdict pass and a
+# tests check that passed (not skipped or unknown).
+check_test_verdict() {
+  local row=''
+  if [ -f "$STATE/done-check.log" ]; then
+    row=$(jq -Rrs --arg task "$EV_TASK" --arg pr "$EV_URL" --arg head "$EV_SHA" '
+      [split("\n")[] | fromjson? | select(.task == $task and .pr == $pr and .head == $head)]
+      | last // empty
+      | if .verdict == "pass" and any(.checks[]?; .name == "tests" and .result == "pass") then "pass"
+        elif .verdict == "fail" then "fail" else "incomplete" end' "$STATE/done-check.log" 2>/dev/null) || row=''
+  fi
+  case "$row" in
+    pass) ;;
+    fail) add_reason "the done check failed for this head" ;;
+    *) add_retry "no passing test verdict for this head (done check with a passing tests check)" ;;
+  esac
 }
 
 # Reads the live pull request and appends every failing condition to EV_REASON.
@@ -394,6 +534,7 @@ check_live() {
   if [ "$(jqf 'any(.labels[]?; (.name // "") | test("security"; "i"))')" = true ]; then
     add_reason "marked security-sensitive on the pull request"
   fi
+  check_sensitive
   if red=$(fm_pr_github_checks_not_green "$EV_JSON"); then
     nchecks=$(jqf '.statusCheckRollup | length')
     if [ "${nchecks:-0}" -eq 0 ]; then
@@ -448,8 +589,10 @@ check_live() {
 
 # Parses one status line, then runs the test. Returns 0 when the test passes,
 # 1 when it refuses (EV_REASON set), 2 when the live state could not be read.
-evaluate() {  # <status-line>
+evaluate() {  # <status-line> [<own-ship-task>]
   local line=$1 body urls nurls
+  EV_SHIP=${2:-}
+  EV_FILES=
   EV_URL=
   EV_SHA=
   EV_TASK=
@@ -466,7 +609,10 @@ evaluate() {  # <status-line>
     EV_REASON="the validated line names more than one pull request"
     return 1
   fi
-  if [[ "$body" =~ $HEAD_RE ]]; then
+  if [ -n "$EV_SHIP" ] && [[ "$body" =~ $SHIP_HEAD_RE ]]; then
+    EV_URL=${BASH_REMATCH[1]}
+    EV_SHA=${BASH_REMATCH[3]}
+  elif [ -z "$EV_SHIP" ] && [[ "$body" =~ $HEAD_RE ]]; then
     EV_URL=${BASH_REMATCH[1]}
     EV_SHA=${BASH_REMATCH[2]}
   else
@@ -496,6 +642,11 @@ evaluate() {  # <status-line>
     add_retry "could not read the live pull request branch"
     return 2
   elif [ "$find_rc" -eq 0 ]; then
+    if [ -n "$EV_SHIP" ] && [ "$EV_TASK" != "$EV_SHIP" ]; then
+      add_reason "the done line is from $EV_SHIP, but task $EV_TASK records this pull request"
+    elif [ -n "$EV_SHIP" ]; then
+      check_ship_ready
+    fi
     check_task
     if [ "$(jqf '.baseRefName // ""')" = "$DEV_BASE" ] && [ "$EV_HEAD_CHANGED" -eq 0 ]; then
       check_review_verdict
@@ -525,8 +676,8 @@ pending_set() {  # <line>; empty line removes this PR
   tmp=$(umask 077; mktemp "$STATE/.merge-on-validated.pending.XXXXXX") || return 1
   if { [ ! -f "$PENDING" ] || jq -c --arg pr "$EV_URL" 'select(.pr != $pr)' "$PENDING"; } > "$tmp"; then
     if [ -n "$1" ]; then
-      jq -nc --arg pr "$EV_URL" --arg head "$EV_SHA" --arg line "$1" \
-        '{pr:$pr,head:$head,line:$line}' >> "$tmp" || { rm -f "$tmp"; return 1; }
+      jq -nc --arg pr "$EV_URL" --arg head "$EV_SHA" --arg line "$1" --arg ship "$EV_SHIP" \
+        '{pr:$pr,head:$head,line:$line} + (if $ship == "" then {} else {ship:$ship} end)' >> "$tmp" || { rm -f "$tmp"; return 1; }
     fi
     mv -f -- "$tmp" "$PENDING" && return 0
   fi
@@ -594,15 +745,16 @@ handle_verdict() {  # <rc> <line> <is-pending> <advance-command...>
 }
 
 scan_pending() {
-  local snapshot row line rc
+  local snapshot row line rc ship
   [ -s "$PENDING" ] || return 0
   snapshot=$(mktemp "$STATE/.merge-on-validated.retry.XXXXXX") || return 1
   cp "$PENDING" "$snapshot" || { rm -f "$snapshot"; return 1; }
   while IFS= read -r row; do
     [ "$(budget_left)" -ge "$MIN_LINE_SECS" ] || break
     line=$(printf '%s' "$row" | jq -er .line) || continue
+    ship=$(printf '%s' "$row" | jq -r '.ship // ""') || continue
     rc=0
-    evaluate "$line" || rc=$?
+    evaluate "$line" "$ship" || rc=$?
     handle_verdict "$rc" "$line" 1 true || break
   done < "$snapshot"
   rm -f -- "$snapshot"
@@ -610,13 +762,30 @@ scan_pending() {
 
 # --- scan -------------------------------------------------------------------
 
-scan_log() {  # <secondmate-id>; returns 1 to stop the whole scan
-  local id=$1 file size cur off att chunk line newoff rc stop=0
+# A secondmate log is read for `validated` lines; an own ship's log (ship) for
+# `done` lines, evaluated as that ship's ready report.
+scan_log() {  # <task-id> [ship]; returns 1 to stop the whole scan
+  local id=$1 ship=${2:-} file size cur off att chunk line newoff rc stop=0 trigger
   file="$STATE/$id.status"
   [ -f "$file" ] || return 0
   size=$(wc -c < "$file" | tr -d '[:space:]')
   cur=$(cursor_get "$id")
   if [ -z "$cur" ]; then
+    # History is not replayed, except an own ship's current ready report: its
+    # newest crew-declared line, when that is a done line, is evaluated once
+    # (check_ship_ready requires exactly that), so a ship that finished before
+    # this hook first saw its log is not skipped.
+    if [ -n "$ship" ]; then
+      line=$(last_crew_status_line "$file")
+      case "$line" in
+        "done ["*|"done:"*)
+          [ "$(budget_left)" -ge "$MIN_LINE_SECS" ] || return 1
+          rc=0
+          evaluate "$line" "$id" || rc=$?
+          handle_verdict "$rc" "$line" 0 cursor_set "$id" "$size" 0 || return 1
+          ;;
+      esac
+    fi
     cursor_set "$id" "$size" 0
     log_line "watching the status log of $id from now (byte $size)"
     return 0
@@ -634,15 +803,19 @@ scan_log() {  # <secondmate-id>; returns 1 to stop the whole scan
   tail -c +$((off + 1)) "$file" | head -c $((size - off)) > "$chunk"
   while IFS= read -r line <&3; do
     newoff=$((off + ${#line} + 1))
-    case "$line" in
-      "validated ["*|"validated:"*)
+    trigger=0
+    case "$ship:$line" in
+      ":validated ["*|":validated:"*|"ship:done ["*|"ship:done:"*) trigger=1 ;;
+    esac
+    case "$trigger" in
+      1)
         if [ "$(budget_left)" -lt "$MIN_LINE_SECS" ]; then
-          log_line "scan budget exhausted; validated line deferred ($id byte $off)"
+          log_line "scan budget exhausted; ${ship:-validated} line deferred ($id byte $off)"
           stop=1
           break
         fi
         rc=0
-        evaluate "$line" || rc=$?
+        evaluate "$line" "${ship:+$id}" || rc=$?
         if [ "$rc" -eq 2 ]; then
           att=$((att + 1))
           if [ "$att" -lt "$MAX_ATTEMPTS" ]; then
@@ -675,7 +848,7 @@ action_scan() {
     0) ;;
     1) return 0 ;;
     *)
-      printf 'fm-merge-on-validated: %s must hold one word, dry-run or live; the hook is inert\n' "$CONFIG" >&2
+      printf 'fm-merge-on-validated: %s must hold one word, staged, dry-run, or live; the hook is inert\n' "$CONFIG" >&2
       return 2
       ;;
   esac
@@ -688,6 +861,10 @@ action_scan() {
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   fm_lock_try_acquire "$LOCK" || return 0
   trap 'fm_lock_release "$LOCK"' EXIT
+  if [ "$MODE" = staged ]; then
+    MODE=$(staged_mode) || MODE=dry-run
+    [ "$MODE" = live ] || MODE=dry-run
+  fi
 
   budget=${FM_MERGE_ON_VALIDATED_BUDGET_SECS:-45}
   check_timeout=${FM_CHECK_TIMEOUT:-50}
@@ -704,6 +881,14 @@ action_scan() {
     id=$(basename "$f" .meta)
     fm_pr_task_id_valid "$id" || continue
     scan_log "$id" || break
+  done
+  for f in "$STATE"/*.meta; do
+    [ -f "$f" ] || continue
+    [ "$(meta_value "$f" kind)" = ship ] || continue
+    id=$(basename "$f" .meta)
+    fm_pr_task_id_valid "$id" || continue
+    [ "$(budget_left)" -ge "$MIN_LINE_SECS" ] || break
+    scan_log "$id" ship || break
   done
   [ -z "$WAKES" ] || printf '%s\n' "$WAKES"
   return 0

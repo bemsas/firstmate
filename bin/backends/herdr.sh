@@ -3335,6 +3335,10 @@ fm_backend_herdr_normalize_key() {  # <key>
     # C-u clears a composer line. fm-send.sh's muse interrupt path needs it to
     # drop the prompt muse restores into the composer after Escape.
     C-u|c-u|ctrl+u|Ctrl+U) printf 'ctrl+u' ;;
+    # Up and Down move the selection on Claude's background-task exit picker
+    # (bin/fm-control.sh move_exit_picker_to_background).
+    Up|up) printf 'up' ;;
+    Down|down) printf 'down' ;;
     *) printf '%s' "$1" ;;
   esac
 }
