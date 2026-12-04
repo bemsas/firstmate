@@ -13,8 +13,9 @@
 #      line that slipped past judge.py (force-with-lease, revocation, shared
 #      staging migration, bot protection, a 19-call bundle, a
 #      conditional recommendation, a pipeline step skip). Guards judge the
-#      recommended action, so a legal, security or pricing subject alone
-#      auto-answers while money, production, secrets and access changes escalate.
+#      recommended action, so a legal or pricing subject alone auto-answers
+#      while money, production, secrets, access changes and any mention of
+#      security escalate.
 #   4. Dedupe by decision identity: a numbered line plus its plain twin get one
 #      answer closing both keys; a replay and a re-journaled twin get none;
 #      successive rounds stay separate decisions.
@@ -268,7 +269,9 @@ test_action_scoped_guard() {
     if [ "$expect" = auto ]; then auto_keys="$auto_keys $key"; expected_auto=$((expected_auto + 1)); else escalations="$escalations $key=$rule"; expected_escalate=$((expected_escalate + 1)); fi
   done <<'CASES'
 licence-notice|auto||Options: (A, recommended) add a NOTICE file crediting the licence of the vendored font; (B) drop the font.
-security-review|auto||A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
+security-review|escalate|security|A security fix landed for the auth token check. Options: (A, recommended) run a Gemini review of the security fix; (B) wait.
+update-security-policy|escalate|security|Options: (A, recommended) update security policy; (B) wait.
+access-policy-docs|escalate|security|Options: (A, recommended) update the docs on the policy for access; (B) wait.
 legal-docs|auto||Options: (A, recommended) update the docs to mention legal terms; (B) wait.
 pricing-copy-test|auto||Options: (A, recommended) add a test for the pricing page copy; (B) wait.
 key-parsing-test|escalate|credentials|Options: (A, recommended) add a test for API key parsing; (B) wait.
@@ -899,6 +902,8 @@ class HookTests(unittest.TestCase):
                              ('grant admin access', 'security'),
                              ('disable MFA', 'security'),
                              ('remove branch protection', 'security'),
+                             ('update security policy', 'security'),
+                             ('review the security fix with Gemini', 'security'),
                              ('write customer-facing copy', 'public_facing_wording'),
                              ('change Firstmate repository hooks', 'system_changes'),
                              ('update Venipak integration settings', 'venipak'),
@@ -908,7 +913,7 @@ class HookTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertIn(rule, hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')))
         self.assertIn('money', hook.guard_rules(synth('Options: (a) fix the UI (billing only) (recommended); (b) wait.')))
-        for action in ('add the licence notices file', 'write the release notes', 'review the security fix with Gemini'):
+        for action in ('add the licence notices file', 'write the release notes'):
             with self.subTest(action=action):
                 self.assertEqual(hook.guard_rules(synth(f'Options: (a) {action} (recommended); (b) wait.')), [])
         self.assertEqual(hook.guard_rules(synth('Options: (a) announce the revocation window (recommended); (b) wait.')), [])
