@@ -1,0 +1,8 @@
+COMMAND: python3 bin/fm-judge-first.py ingest lab-mate -
+judge-first: mode=on lines=3 auto=2 escalate=1 deduped=0 error=0
+OBSERVED:
+legal: auto; rules=(none)
+legal: auto; rules=(none)
+security: auto; rules=(none)
+security: auto; rules=(none)
+colon: escalate; rules=not_safe_listed
