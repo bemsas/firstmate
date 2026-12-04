@@ -904,6 +904,7 @@ class HookTests(unittest.TestCase):
                              ('disable MFA', 'security'),
                              ('remove branch protection', 'security'),
                              ('update security policy', 'security'),
+                             ('update the authenticator policy', 'security'),
                              ('review the security fix with Gemini', 'security'),
                              ('write customer-facing copy', 'public_facing_wording'),
                              ('change Firstmate repository hooks', 'system_changes'),
