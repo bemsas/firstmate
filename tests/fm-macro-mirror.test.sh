@@ -56,11 +56,35 @@ class H(http.server.BaseHTTPRequestHandler):
         if key != os.environ['EXPECT_KEY']:
             return self.reply(401, {'error': 'unauthorized'})
         body = json.loads(raw) if raw else None
-        if self.command == 'POST' and self.path == '/documents/create_task':
+        # Independent oracle: macro-inc/macro at ee29d2da6127fb1b04fdf05b3478db5faae24737,
+        # packages/sdk/generated/storage/types.gen.ts (CreateTaskRequest,
+        # EditDocumentServiceArgs, WriteDocumentMarkdownRequest),
+        # packages/sdk/generated/properties/types.gen.ts (SetEntityPropertyRequest,
+        # SetPropertyValue), packages/sdk/src/utils/client.ts (x-macro-user-api-key),
+        # and packages/sdk/src/entities/tasks/task.ts (five status option ids).
+        def exact(value, keys): return isinstance(value, dict) and set(value) == set(keys)
+        json_type = self.headers.get_content_type() == 'application/json'
+        create = self.command == 'POST' and self.path == '/documents/create_task'
+        rename = self.command == 'PATCH' and re.fullmatch(r'/documents/[A-Za-z0-9-]+', self.path)
+        read_body = self.command == 'GET' and re.fullmatch(r'/documents/[A-Za-z0-9-]+/markdown', self.path)
+        write_body = self.command == 'PUT' and re.fullmatch(r'/documents/[A-Za-z0-9-]+/markdown', self.path)
+        status = self.command == 'PUT' and re.fullmatch(r'/properties/entities/DOCUMENT/[A-Za-z0-9-]+/00000001-0000-0000-0000-000000000002', self.path)
+        status_ids = {'00000001-0000-0000-0002-00000000000%d' % n for n in range(1, 6)}
+        if create and (not json_type or not exact(body, ['taskName', 'markdown']) or not isinstance(body['taskName'], str) or not body['taskName'] or not isinstance(body['markdown'], str)):
+            return self.reply(400, {'error': 'invalid CreateTaskRequest'})
+        if rename and (not json_type or not exact(body, ['documentName']) or not isinstance(body['documentName'], str)):
+            return self.reply(400, {'error': 'invalid EditDocumentServiceArgs'})
+        if write_body and (not json_type or not exact(body, ['expectedRevision', 'markdown']) or not isinstance(body['expectedRevision'], str) or not isinstance(body['markdown'], str)):
+            return self.reply(400, {'error': 'invalid WriteDocumentMarkdownRequest'})
+        if status and (not json_type or not exact(body, ['value']) or not exact(body['value'], ['type', 'option_id']) or body['value']['type'] != 'select_option' or body['value']['option_id'] not in status_ids):
+            return self.reply(400, {'error': 'invalid SetEntityPropertyRequest'})
+        if not (create or rename or read_body or write_body or status):
+            return self.reply(404, {'error': 'no route'})
+        if create:
             with lock:
                 counter[0] += 1
                 doc = 'task-%d' % counter[0]
-                bodies[doc] = body.get('markdown') or ''
+                bodies[doc] = body['markdown']
             return self.reply(200, {'documentId': doc, 'documentMetadata': {}, 'initialSnapshot': ''})
         m = re.fullmatch(r'/documents/([A-Za-z0-9-]+)/markdown', self.path)
         if m and self.command == 'GET':
@@ -70,9 +94,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.reply(409, {'error': 'stale'})
             bodies[m.group(1)] = body['markdown']
             return self.reply(200, {})
-        if self.command == 'PATCH' and re.fullmatch(r'/documents/[A-Za-z0-9-]+', self.path):
+        if rename:
             return self.reply(200, {})
-        if self.command == 'PUT' and self.path.startswith('/properties/entities/DOCUMENT/'):
+        if status:
             return self.reply(200, {})
         self.reply(404, {'error': 'no route'})
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
@@ -103,6 +127,7 @@ requests() { jq -s length "$STUB_DIR/requests.jsonl"; }
 make_home() {  # <name> [with-key]; prints the home directory
   local home="$TMP_ROOT/$1"
   mkdir -p "$home/data" "$home/state" "$home/config"
+  printf '  alpha  # allowed project\n' > "$home/config/macro-mirror"
   [ "${2:-}" != with-key ] || printf 'OTHER=1\nMACRO_API_KEY="%s"\n' "$SECRET_KEY" > "$home/.env"
   printf '%s\n' "$home"
 }
@@ -268,6 +293,38 @@ test_excluded_project_never_sent() {
   pass "an item from a project outside the allowlist never reaches the API"
 }
 
+test_missing_allowlist_blocks_handmade_input() {
+  local home out
+  home=$(make_home missing-allowlist with-key)
+  rm "$home/config/macro-mirror"
+  write_export "$home/export.json"
+  stub_start "$TMP_ROOT/missing-allowlist-stub"
+  out=$(mirror "$home" --input "$home/export.json")
+  assert_not_contains "$out" "alpha" "dry run printed a project absent from config"
+  assert_contains "$out" "0 create, 0 update, 0 unchanged, 5 not allowlisted" "empty config summary"
+  mirror "$home" --push --input "$home/export.json" >/dev/null || fail "empty-config push failed"
+  assert_equals 0 "$(requests)" "an empty config allowlist must send nothing"
+  stub_stop
+  pass "a hand-made export cannot bypass a missing config allowlist"
+}
+
+test_stand_in_rejects_wrong_create_shape() {
+  local home code
+  home=$(make_home wrong-shape with-key)
+  stub_start "$TMP_ROOT/wrong-shape-stub"
+  code=$(python3 - "$STUB_DIR/port" "$SECRET_KEY" <<'PY'
+import http.client, json, sys
+c = http.client.HTTPConnection('127.0.0.1', int(open(sys.argv[1]).read()))
+c.request('POST', '/documents/create_task', json.dumps({'name':'wrong field','markdown':''}),
+          {'Content-Type':'application/json','x-macro-user-api-key':sys.argv[2]})
+r = c.getresponse(); r.read(); print(r.status)
+PY
+)
+  assert_equals 400 "$code" "the published CreateTaskRequest contract rejects name in place of taskName"
+  stub_stop
+  pass "the Macro contract stand-in rejects a plausible wrong payload"
+}
+
 test_excluded_project_through_export() {
   local home log
   home=$(make_home through-export with-key)
@@ -305,11 +362,13 @@ if command -v tasks-axi >/dev/null 2>&1; then
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
     test_create_then_idempotent_repeat test_update_changed_item_only \
     test_key_redacted_and_never_written test_excluded_project_never_sent \
+    test_missing_allowlist_blocks_handmade_input test_stand_in_rejects_wrong_create_shape \
     test_excluded_project_through_export test_refuses_plain_http_remote
 else
   echo "skip: tasks-axi not found; live-export case not run"
   fm_test_run test_dry_run_sends_nothing test_missing_key_pushes_nothing \
     test_create_then_idempotent_repeat test_update_changed_item_only \
-    test_key_redacted_and_never_written test_excluded_project_never_sent \
+    test_key_redacted_and_never_written test_excluded_project_never_sent test_missing_allowlist_blocks_handmade_input \
+    test_stand_in_rejects_wrong_create_shape \
     test_refuses_plain_http_remote
 fi

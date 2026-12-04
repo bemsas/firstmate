@@ -8,9 +8,9 @@
 # Input is the JSON document bin/fm-macro-export.sh prints (schema
 # fm-macro-export.v1); the script runs the exporter itself unless --input names
 # a saved export (`-` reads stdin). Only items whose project is in the export's
-# own `projects` allowlist are considered; any other item is skipped without
-# being sent or printed, so a project missing from config/macro-mirror never
-# leaves the machine even when a hand-made input carries it.
+# own `projects` allowlist and this home's config/macro-mirror allowlist are
+# both required; blank lines, # comments, and surrounding whitespace in the
+# configured list are ignored. Missing or empty config plans nothing.
 #
 # --dry-run (the default) prints the planned creates and updates and sends
 # nothing; it neither reads the API key nor touches the network. --push sends
@@ -70,6 +70,8 @@ MIRROR_DIR="$STATE/macro-mirror"
 MAP_FILE="$MIRROR_DIR/tasks.json"
 LOCK_DIR="$MIRROR_DIR/push.lock"
 ENV_FILE="$FM_HOME/.env"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+ALLOWLIST="$CONFIG/macro-mirror"
 BASE="${FM_MACRO_API_BASE:-https://gateway.macro.com/dss}"
 TIMEOUT="${FM_MACRO_API_TIMEOUT:-30}"
 EXPORT_SCHEMA=fm-macro-export.v1
@@ -162,6 +164,18 @@ jq -e --arg schema "$EXPORT_SCHEMA" \
   '.schema == $schema and (.projects | type) == "array" and (.items | type) == "array"' \
   "$WORK/export.json" >/dev/null 2>&1 || fail 2 "input is not an $EXPORT_SCHEMA export"
 
+PROJECTS=()
+if [ -e "$ALLOWLIST" ]; then
+  [ -f "$ALLOWLIST" ] && [ -r "$ALLOWLIST" ] || fail 2 "cannot read $ALLOWLIST"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [ -n "$line" ] && PROJECTS+=("$line")
+  done < "$ALLOWLIST"
+fi
+projects_json=$(printf '%s\n' "${PROJECTS[@]+"${PROJECTS[@]}"}" | jq -R . | jq -sc 'map(select(. != "")) | unique')
+
 if [ -e "$MAP_FILE" ]; then
   jq -e --arg schema "$MAP_SCHEMA" '.schema == $schema and (.tasks | type) == "object"' \
     "$MAP_FILE" >/dev/null 2>&1 || fail 2 "unreadable id mapping $MAP_FILE"
@@ -171,7 +185,7 @@ else
 fi
 
 # One JSON line per allowlisted item: its desired Macro task and the action.
-jq -c --slurpfile map "$WORK/map.json" '
+jq -c --argjson configured "$projects_json" --slurpfile map "$WORK/map.json" '
   def status:
     if .state == "queued" then "not_started"
     elif .state == "in_flight" then "in_progress"
@@ -189,7 +203,7 @@ jq -c --slurpfile map "$WORK/map.json" '
   ($map[0].tasks) as $m
   | .projects as $allow
   | .items[]
-  | select(.project as $p | $p != null and ($allow | index($p)) != null)
+  | select(.project as $p | $p != null and ($allow | index($p)) != null and ($configured | index($p)) != null)
   | {id, desired:{name:((.title // "") | if . == "" then null else . end), status:status, markdown:body}}
   | .desired.name //= .id
   | .macro_id = ($m[.id].macro_id // null)
@@ -198,8 +212,7 @@ jq -c --slurpfile map "$WORK/map.json" '
 ' "$WORK/export.json" > "$WORK/plan.jsonl" 2> "$WORK/plan.err" \
   || fail 1 "could not plan the push: $(sed -n '1p' "$WORK/plan.err")"
 
-skipped=$(jq '.projects as $a | [.items[] | select(.project as $p | $p == null or ($a | index($p)) == null)] | length' \
-  "$WORK/export.json")
+skipped=$(jq --argjson configured "$projects_json" '.projects as $a | [.items[] | select(.project as $p | $p == null or ($a | index($p)) == null or ($configured | index($p)) == null)] | length' "$WORK/export.json")
 creates=$(jq -s '[.[] | select(.action == "create")] | length' "$WORK/plan.jsonl")
 updates=$(jq -s '[.[] | select(.action == "update")] | length' "$WORK/plan.jsonl")
 unchanged=$(jq -s '[.[] | select(.action == "unchanged")] | length' "$WORK/plan.jsonl")
