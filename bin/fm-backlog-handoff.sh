@@ -635,11 +635,18 @@ outbox_item_keys() { # <path>
 }
 
 remote_deliver_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending
+  local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending key
+  local -a keys
   [ -f "$outbox" ] && [ ! -L "$outbox" ] || {
     echo "error: pending outbox is unavailable or unsafe: $outbox" >&2
     return 1
   }
+  validate_backlog_file "main backlog" "$MAIN_BACKLOG" || return 1
+  keys=()
+  while IFS= read -r key; do keys+=("$key"); done < <(outbox_item_keys "$outbox")
+  if [ "${#keys[@]}" -gt 0 ]; then
+    remove_interrupted_source_duplicates "$outbox" "${keys[@]}" || return 1
+  fi
   snapshot=$(
     umask 077
     mktemp "${TMPDIR:-/tmp}/fm-handoff-payload.XXXXXX"
@@ -853,7 +860,6 @@ remote_handoff() { # <secondmate-id> <keys...>
   # A hard local kill can land tasks-axi's target persist before its source
   # persist. The outbox is already authoritative in that state, so converge by
   # deleting only duplicates that tasks-axi itself confirms are dependency-safe.
-  remove_interrupted_source_duplicates "$outbox" "${requested[@]}" || return 1
   remote_deliver_outbox "$id" "$outbox" || return 1
   echo "handed off ${#requested[@]} item(s) to remote secondmate $id: ${requested[*]}"
   [ "${#already[@]}" -eq 0 ] || echo "  already staged (recovered): ${already[*]}"
@@ -883,20 +889,11 @@ with_remote_route_locks() { # <secondmate-id> <function> <args...>
 }
 
 resume_remote_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2 key
-  local -a keys
+  local id=$1 outbox=$2
   [ -e "$outbox" ] || [ -L "$outbox" ] || return 0
   if [ ! -f "$outbox" ] || [ -L "$outbox" ]; then
     echo "error: unsafe pending handoff outbox: $outbox" >&2
     return 1
-  fi
-  validate_backlog_file "main backlog" "$MAIN_BACKLOG" || return 1
-  # Automatic resume never names the items, so take them from the outbox: a
-  # torn staging move must not leave a dispatchable sender copy behind.
-  keys=()
-  while IFS= read -r key; do keys+=("$key"); done < <(outbox_item_keys "$outbox")
-  if [ "${#keys[@]}" -gt 0 ]; then
-    remove_interrupted_source_duplicates "$outbox" "${keys[@]}" || return 1
   fi
   remote_deliver_outbox "$id" "$outbox"
 }
