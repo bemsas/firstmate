@@ -19,7 +19,7 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
   FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
   FM_MACRO_API_BASE MACRO_API_KEY FM_MACRO_POLL_INTERVAL
 
-echo "1..6"
+echo "1..7"
 
 # Loopback fake Macro server supporting:
 # - mirror endpoints (POST /documents/create_task, PUT /properties/...)
@@ -142,6 +142,7 @@ trap 'stub_stop; fm_test_cleanup' EXIT
 make_home() {
   local home="$TMP_ROOT/$1"
   mkdir -p "$home/data" "$home/state" "$home/config"
+  printf '  # configured Macro users\n\n captain-user  \n' > "$home/config/macro-commenters"
   fm_test_tasks_toml "$home/.tasks.toml"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
   printf 'alpha\n' > "$home/config/macro-mirror"
@@ -199,13 +200,19 @@ printf '3\n' > "$STUB_DIR/sse_hold_secs"
 cat > "$STUB_DIR/sse_queue.jsonl" <<EOF
 {"event_type":"message.posted","metadata":{"message_id":"msg-unmapped","content":"ignore me","created_at":"2026-12-05T14:00:00Z","parent":{"type":"document","id":"doc-unknown"}}}
 {"event_type":"message.posted","metadata":{"message_id":"msg-flight","content":"ignore flight","created_at":"2026-12-05T14:00:01Z","parent":{"type":"document","id":"$doc_flight"}}}
-{"event_type":"message.posted","metadata":{"message_id":"msg-sse-1","content":"Ship it!\nWith tests.","created_at":"2026-12-05T14:00:02Z","parent":{"type":"document","id":"$doc_held"}}}
+{"event_type":"message.posted","metadata":{"message_id":"msg-sse-unknown","content":"UNKNOWN_AUTHOR_SECRET","created_at":"2026-12-05T14:00:02Z","sender":{"type":"user","id":"unknown-user"},"parent":{"type":"document","id":"$doc_held"}}}
+{"event_type":"message.posted","metadata":{"message_id":"msg-sse-bot","content":"BOT_AUTHOR_SECRET","created_at":"2026-12-05T14:00:03Z","sender":{"type":"bot","id":"captain-user"},"parent":{"type":"document","id":"$doc_held"}}}
+{"event_type":"message.posted","metadata":{"message_id":"msg-sse-1","content":"Ship it!\nWith tests.","created_at":"2026-12-05T14:00:04Z","sender":{"type":"user","id":"captain-user"},"parent":{"type":"document","id":"$doc_held"}}}
 EOF
 
-poll_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 5 --once) \
+poll_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 5 --once 2>"$TMP_ROOT/sse-rejected.log") \
   || fail "poll failed on SSE stream"
 jq -e '.schema == "fm-macro-comments.v1" and (.comments | length) == 1 and .comments[0].id == "msg-sse-1" and .comments[0].task_id == "t-held" and .comments[0].content == "Ship it! With tests."' <<<"$poll_out" >/dev/null \
   || fail "unexpected poll output from SSE: $poll_out"
+grep -q 'msg-sse-unknown' "$TMP_ROOT/sse-rejected.log" || fail "unknown SSE author was not logged"
+grep -q 'msg-sse-bot' "$TMP_ROOT/sse-rejected.log" || fail "bot SSE author was not logged"
+[[ "$(cat "$TMP_ROOT/sse-rejected.log")" != *UNKNOWN_AUTHOR_SECRET* ]] || fail "unknown SSE comment text was logged"
+[[ "$(cat "$TMP_ROOT/sse-rejected.log")" != *BOT_AUTHOR_SECRET* ]] || fail "bot SSE comment text was logged"
 
 # Feed through autohandle (simulating fm-procevent capture + autohandle).
 mkdir -p "$home/state/procevent-inbox"
@@ -227,7 +234,26 @@ jq -e '.seen["msg-sse-1"] == true' "$home/state/macro-mirror/seen-comments.json"
   || fail "msg-sse-1 not recorded in seen-comments.json"
 pass "SSE comment on mirrored held task closes captain hold with --source macro and ignores non-held docs"
 
-# 3. A terminally skipped answer is seen, while an unresolved task stays retryable.
+# 3. Missing and empty commenter allowlists admit no answers.
+home_no_allow=$(make_home no-commenters with-key)
+setup_backlog_and_mirror "$home_no_allow" "$port"
+doc_no_allow=$(jq -r '.tasks["t-held"].macro_id' "$home_no_allow/state/macro-mirror/tasks.json")
+printf '0.1\n' > "$STUB_DIR/sse_hold_secs"
+printf '{}' > "$STUB_DIR/messages.json"
+cat > "$STUB_DIR/sse_queue.jsonl" <<EOF
+{"event_type":"message.posted","metadata":{"message_id":"msg-no-allow","content":"NO_ALLOW_SECRET","created_at":"2026-12-05T14:00:10Z","sender":{"type":"user","id":"captain-user"},"parent":{"type":"document","id":"$doc_no_allow"}}}
+EOF
+for allow_state in absent empty; do
+  if [ "$allow_state" = absent ]; then rm "$home_no_allow/config/macro-commenters"; else : > "$home_no_allow/config/macro-commenters"; fi
+  no_allow_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home_no_allow" bash "$MACRO_ADAPTER" poll --interval 1 --once 2>"$TMP_ROOT/no-allow-$allow_state.log") \
+    || fail "poll failed with $allow_state commenter allowlist"
+  jq -e '.comments == []' <<<"$no_allow_out" >/dev/null || fail "$allow_state commenter allowlist admitted a comment"
+  grep -q 'msg-no-allow' "$TMP_ROOT/no-allow-$allow_state.log" || fail "$allow_state commenter rejection was not logged"
+  [[ "$(cat "$TMP_ROOT/no-allow-$allow_state.log")" != *NO_ALLOW_SECRET* ]] || fail "$allow_state commenter log exposed comment text"
+done
+pass "missing and empty commenter allowlists reject comments without logging their text"
+
+# 4. A terminally skipped answer is seen, while an unresolved task stays retryable.
 home3=$(make_home answer-failure)
 FM_HOME="$home3" bash "$HOLD" hold t-terminal --reason "Already resolved?" --title "Terminal answer" --repo alpha >/dev/null
 printf 't-terminal\tpreclosed\ttest\n' | run_in_home "$home3" bash "$HOLD" answers --source test >/dev/null
@@ -243,38 +269,44 @@ jq -e '.seen["msg-terminal"] == true and (.seen["msg-retry"] // false) == false'
   || fail "handle did not keep per-comment seen state for mixed answer outcomes"
 pass "handle records terminal skips individually and leaves failed answers unseen"
 
-# 4. Periodic re-read deduplicates already-ingested comments and ingests missed + thread replies
+# 5. Periodic re-read deduplicates already-ingested comments and ingests missed + thread replies
 printf '0.1\n' > "$STUB_DIR/sse_hold_secs"
 : > "$STUB_DIR/sse_queue.jsonl"
 doc_held2=$(jq -r '.tasks["t-held-2"].macro_id' "$home/state/macro-mirror/tasks.json")
 cat > "$STUB_DIR/messages.json" <<EOF
 {
   "$doc_held": [
-    {"id": "msg-sse-1", "content": "Ship it!\nWith tests.", "created_at": "2026-12-05T14:00:02Z", "deleted_at": null, "thread": {"reply_count": 0, "preview": []}}
+    {"id": "msg-sse-1", "content": "Ship it!\nWith tests.", "created_at": "2026-12-05T14:00:04Z", "deleted_at": null, "sender_id": "captain-user", "bot_profile": null, "thread": {"reply_count": 0, "preview": []}}
   ],
   "$doc_held2": [
+    {"id": "msg-reread-unknown", "content": "REREAD_UNKNOWN_SECRET", "created_at": "2026-12-05T14:00:05Z", "deleted_at": null, "sender_id": "unknown-user", "bot_profile": null, "thread": {"reply_count": 0, "preview": []}},
+    {"id": "msg-reread-bot", "content": "REREAD_BOT_SECRET", "created_at": "2026-12-05T14:00:06Z", "deleted_at": null, "sender_id": "captain-user", "bot_profile": {"id": "bot-1"}, "thread": {"reply_count": 0, "preview": []}},
     {"id": "msg-deleted", "content": "Ignore deleted", "created_at": "2026-12-05T14:01:00Z", "deleted_at": "2026-12-05T14:01:05Z", "thread": {"reply_count": 0, "preview": []}},
-    {"id": "msg-root-2", "content": "Yes, keep 8080", "created_at": "2026-12-05T14:02:00Z", "deleted_at": null, "thread": {"reply_count": 2, "preview": []}}
+    {"id": "msg-root-2", "content": "Yes, keep 8080", "created_at": "2026-12-05T14:02:00Z", "deleted_at": null, "sender_id": "captain-user", "bot_profile": null, "thread": {"reply_count": 2, "preview": []}}
   ]
 }
 EOF
 cat > "$STUB_DIR/threads.json" <<EOF
 {
   "$doc_held2:msg-root-2": {
-    "root": {"id": "msg-root-2", "content": "Yes, keep 8080", "created_at": "2026-12-05T14:02:00Z", "deleted_at": null},
+    "root": {"id": "msg-root-2", "content": "Yes, keep 8080", "created_at": "2026-12-05T14:02:00Z", "deleted_at": null, "sender_id": "captain-user", "bot_profile": null},
     "replies": [
-      {"id": "msg-reply-2", "content": "Confirmed", "created_at": "2026-12-05T14:02:10Z", "deleted_at": null}
+      {"id": "msg-reply-2", "content": "Confirmed", "created_at": "2026-12-05T14:02:10Z", "deleted_at": null, "sender_id": "captain-user", "bot_profile": null}
     ],
     "state": {}
   }
 }
 EOF
 
-reread_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 1 --once) \
+reread_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 1 --once 2>"$TMP_ROOT/reread-rejected.log") \
   || fail "periodic re-read poll failed"
 # msg-sse-1 must NOT be returned again; msg-deleted must be skipped; msg-root-2 & msg-reply-2 returned.
 jq -e '(.comments | map(.id) | sort) == ["msg-reply-2", "msg-root-2"]' <<<"$reread_out" >/dev/null \
   || fail "unexpected re-read output (dedup or thread expansion failed): $reread_out"
+grep -q 'msg-reread-unknown' "$TMP_ROOT/reread-rejected.log" || fail "unknown re-read author was not logged"
+grep -q 'msg-reread-bot' "$TMP_ROOT/reread-rejected.log" || fail "bot re-read author was not logged"
+[[ "$(cat "$TMP_ROOT/reread-rejected.log")" != *REREAD_UNKNOWN_SECRET* ]] || fail "unknown re-read comment text was logged"
+[[ "$(cat "$TMP_ROOT/reread-rejected.log")" != *REREAD_BOT_SECRET* ]] || fail "bot re-read comment text was logged"
 
 printf '%s\n' "$reread_out" > "$home/state/procevent-inbox/macro.2.result"
 printf 'macro\n' > "$home/state/procevent-inbox/macro.2.adapter"
@@ -290,7 +322,7 @@ printf '%s\n' "$empty_out" > "$TMP_ROOT/empty.result"
 bash "$MACRO_ADAPTER" silent "$TMP_ROOT/empty.result" || fail "expected silent exit 0 on empty result"
 pass "periodic re-read deduplicates seen comments, expands threads, skips deleted, and stays silent when empty"
 
-# 5. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
+# 6. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
 home2=$(make_home procevent-e2e with-key)
 setup_backlog_and_mirror "$home2" "$port"
 # Use a short-lived single-task hold for e2e: close t-held-2 first so only t-held is open.
@@ -299,7 +331,7 @@ doc_e2e=$(jq -r '.tasks["t-held"].macro_id' "$home2/state/macro-mirror/tasks.jso
 cat > "$STUB_DIR/messages.json" <<EOF
 {
   "$doc_e2e": [
-    {"id": "msg-e2e-1", "content": "Approved via procevent", "created_at": "2026-12-05T14:05:00Z", "deleted_at": null, "thread": {"reply_count": 0, "preview": []}}
+    {"id": "msg-e2e-1", "content": "Approved via procevent", "created_at": "2026-12-05T14:05:00Z", "deleted_at": null, "sender_id": "captain-user", "bot_profile": null, "thread": {"reply_count": 0, "preview": []}}
   ]
 }
 EOF
@@ -323,12 +355,13 @@ run_in_home "$home2" bash "$MACRO_ADAPTER" retire >/dev/null 2>&1 || true
 kill "$pe_pid" 2>/dev/null || true
 wait "$pe_pid" 2>/dev/null || true
 
-run_in_home "$home2" bash "$HOLD" open t-held >/dev/null 2>&1 && fail "t-held should be closed by fm-procevent autohandle"
+run_in_home "$home2" bash "$HOLD" open t-held >/dev/null 2>&1 \
+  && fail "t-held should be closed by fm-procevent autohandle: $(cat "$TMP_ROOT/procevent.err")"
 [ ! -e "$home2/state/checks.pending" ] || ! grep -q "procevent:macro:" "$home2/state/checks.pending" \
   || fail "self-announcing autohandled capture should not leave a procevent:macro check wake"
 pass "fm-procevent.sh arm, start, autohandle, and retire work end-to-end"
 
-# 6. Key redaction: a 401/500 error echoing the key is redacted
+# 7. Key redaction: a 401/500 error echoing the key is redacted
 wrong_home=$(make_home wrong-key)
 printf 'MACRO_API_KEY="mak_WRONGsecret999"\n' > "$wrong_home/.env"
 FM_HOME="$wrong_home" bash "$HOLD" hold t-redact --reason "Redact test" --title "Redact" --repo alpha >/dev/null

@@ -29,6 +29,13 @@
 #            on stdout as `fm-macro-comments.v1` JSON. With --once, runs at most
 #            one stream window plus re-read and emits an empty batch if nothing
 #            arrived.
+#            Only users listed in the local, gitignored
+#            `$CONFIG/macro-commenters` allowlist may answer. It contains one
+#            Macro user ID per line; blank lines and lines beginning with `#`
+#            are ignored, and surrounding whitespace is trimmed. An absent or
+#            empty allowlist admits nobody. Bots and other users are ignored;
+#            rejection logs identify the comment and author but never include
+#            comment text.
 # autohandle / handle
 #            Ingest unseen comments from <result-file> by piping
 #            `<task-id>\t<answer>\tmacro` (never `release`; releasing held work
@@ -69,6 +76,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-$FM_ROOT}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 MIRROR_DIR="$STATE/macro-mirror"
 MAP_FILE="$MIRROR_DIR/tasks.json"
 SEEN_FILE="$MIRROR_DIR/seen-comments.json"
@@ -81,6 +89,7 @@ MAP_SCHEMA=fm-macro-mirror.v1
 RESULT_SCHEMA=fm-macro-comments.v1
 SEEN_SCHEMA=fm-macro-seen.v1
 SOURCE_ID=macro
+COMMENTERS_FILE="$CONFIG/macro-commenters"
 
 # shellcheck source=bin/fm-env-lib.sh
 . "$SCRIPT_DIR/fm-env-lib.sh"
@@ -213,6 +222,19 @@ held_mirrored_map() {
   jq -c 'from_entries' <<<"$entries"
 }
 
+load_commenters() {
+  local line commenters='[]'
+  [ -r "$COMMENTERS_FILE" ] || { printf '[]\n'; return 0; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$line")
+    [ -n "$line" ] || continue
+    [[ $line == \#* ]] && continue
+    commenters=$(jq -cn --argjson current "$commenters" --arg id "$line" \
+      '$current + [$id] | unique')
+  done < "$COMMENTERS_FILE"
+  printf '%s\n' "$commenters"
+}
+
 macro_get() {  # <path> -> sets HTTP, leaves body in $WORK/resp
   local path=$1
   : > "$WORK/resp"
@@ -225,10 +247,10 @@ macro_get() {  # <path> -> sets HTTP, leaves body in $WORK/resp
 
 # Re-read comments for every mirrored held task. Prints fm-macro-comments.v1 JSON
 # and returns 0 when at least one unseen comment is found; returns 1 otherwise.
-reread_comments() {  # <held_map_json> <seen_json>
-  local held_map=$1 seen_json=$2
+reread_comments() {  # <held_map_json> <seen_json> <allowed_commenters_json>
+  local held_map=$1 seen_json=$2 allowed_commenters=$3
   local collected='[]' mid tid cursor query_str page=0 items_count
-  local item_ids item_id thread_json msgs_json
+  local item_ids item_id thread_json msgs_json rejected rejected_row rejected_id rejected_sender
 
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
@@ -266,16 +288,35 @@ reread_comments() {  # <held_map_json> <seen_json>
         done <<< "$item_ids"
       fi
 
+      rejected=$(jq -c --argjson allowed "$allowed_commenters" --argjson seen "$seen_json" '
+        [ .[]
+          | select(. != null and (.id // "") != "" and (.deleted_at // null) == null)
+          | select(($seen.seen[.id] // false) | not)
+          | (.sender_id // "") as $author
+          | select(.bot_profile != null or $author == "" or (($allowed | index($author)) == null))
+          | {id: .id, sender_id: (.sender_id // "")}
+        ][]
+      ' <<<"$msgs_json")
+      while IFS= read -r rejected_row; do
+        [ -n "$rejected_row" ] || continue
+        rejected_id=$(jq -r '.id' <<<"$rejected_row")
+        rejected_sender=$(jq -r '.sender_id' <<<"$rejected_row")
+        say "ignored Macro comment $rejected_id on $mid from non-allowlisted author $rejected_sender"
+      done <<<"$rejected"
+
       collected=$(jq -c \
         --arg mid "$mid" \
         --arg tid "$tid" \
         --argjson seen "$seen_json" \
+        --argjson allowed "$allowed_commenters" \
         --argjson msgs "$msgs_json" \
         '
         def clean: gsub("[\r\n\t]+"; " ") | gsub("^ +| +$"; "");
         . + [
           $msgs[]
           | select(. != null and (.id // "") != "" and (.deleted_at // null) == null)
+          | (.sender_id // "") as $author
+          | select(.bot_profile == null and $author != "" and (($allowed | index($author)) != null))
           | select(($seen.seen[.id] // false) | not)
           | .content as $raw
           | (($raw // "") | clean) as $txt
@@ -300,9 +341,9 @@ reread_comments() {  # <held_map_json> <seen_json>
 # Listen on Macro's SSE stream for up to <interval> seconds. Prints
 # fm-macro-comments.v1 JSON and returns 0 on the first unseen comment on a
 # mirrored held task; returns 1 when the stream closes without one.
-stream_comments() {  # <interval> <held_map_json> <seen_json>
-  local interval=$1 held_map=$2 seen_json=$3
-  local fifo="$WORK/sse.fifo" line payload parsed matched=''
+stream_comments() {  # <interval> <held_map_json> <seen_json> <allowed_commenters_json>
+  local interval=$1 held_map=$2 seen_json=$3 allowed_commenters=$4
+  local fifo="$WORK/sse.fifo" line payload parsed matched='' rejected rejected_id rejected_sender
 
   rm -f "$fifo"
   mkfifo "$fifo" || return 1
@@ -324,9 +365,31 @@ stream_comments() {  # <interval> <held_map_json> <seen_json>
     payload=${payload# }
     [ -n "$payload" ] && [ "$payload" != "[DONE]" ] || continue
 
+    rejected=$(jq -c \
+      --argjson held "$held_map" \
+      --argjson seen "$seen_json" \
+      --argjson allowed "$allowed_commenters" \
+      '
+      select(.event_type == "message.posted" and .metadata.parent.type == "document")
+      | .metadata as $m
+      | ($m.parent.id // "") as $mid
+      | ($held[$mid] // "") as $tid
+      | ($m.message_id // "") as $id
+      | ($m.sender.id // "") as $author
+      | select($tid != "" and $id != "" and (($seen.seen[$id] // false) | not))
+      | select($m.sender.type != "user" or $author == "" or (($allowed | index($author)) == null))
+      | {id: $id, macro_id: $mid, sender_id: $author, sender_type: ($m.sender.type // "")}
+      ' <<<"$payload" 2>/dev/null || true)
+    if [ -n "$rejected" ]; then
+      rejected_id=$(jq -r '.id' <<<"$rejected")
+      rejected_sender=$(jq -r '.sender_id' <<<"$rejected")
+      say "ignored Macro comment $rejected_id on $(jq -r '.macro_id' <<<"$rejected") from non-allowlisted author $rejected_sender"
+    fi
+
     parsed=$(jq -c \
       --argjson held "$held_map" \
       --argjson seen "$seen_json" \
+      --argjson allowed "$allowed_commenters" \
       '
       def clean: gsub("[\r\n\t]+"; " ") | gsub("^ +| +$"; "");
       select(.event_type == "message.posted" and .metadata.parent.type == "document")
@@ -334,6 +397,8 @@ stream_comments() {  # <interval> <held_map_json> <seen_json>
       | ($m.parent.id // "") as $mid
       | ($held[$mid] // "") as $tid
       | select($tid != "")
+      | ($m.sender.id // "") as $author
+      | select($m.sender.type == "user" and $author != "" and (($allowed | index($author)) != null))
       | ($m.message_id // "") as $id
       | select($id != "" and (($seen.seen[$id] // false) | not))
       | (($m.content // "") | clean) as $txt
@@ -379,7 +444,7 @@ cmd_arm() {
 }
 
 cmd_poll() {
-  local interval=$DEFAULT_INTERVAL once=0 held_map seen_json out
+  local interval=$DEFAULT_INTERVAL once=0 held_map seen_json allowed_commenters out
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --interval)
@@ -395,10 +460,11 @@ cmd_poll() {
   positive_int "$interval" || fail 2 "--interval must be a positive integer: $interval"
   validate_endpoint_and_key
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-procevent-macro.XXXXXX") || fail 1 "cannot create work directory"
+  allowed_commenters=$(load_commenters)
 
   held_map=$(held_mirrored_map)
   seen_json=$(load_seen_json)
-  if [ "$held_map" != "{}" ] && out=$(reread_comments "$held_map" "$seen_json"); then
+  if [ "$held_map" != "{}" ] && out=$(reread_comments "$held_map" "$seen_json" "$allowed_commenters"); then
     printf '%s\n' "$out"
     return 0
   fi
@@ -406,14 +472,14 @@ cmd_poll() {
   while true; do
     held_map=$(held_mirrored_map)
     seen_json=$(load_seen_json)
-    if [ "$held_map" != "{}" ] && out=$(stream_comments "$interval" "$held_map" "$seen_json"); then
+    if [ "$held_map" != "{}" ] && out=$(stream_comments "$interval" "$held_map" "$seen_json" "$allowed_commenters"); then
       printf '%s\n' "$out"
       return 0
     fi
 
     held_map=$(held_mirrored_map)
     seen_json=$(load_seen_json)
-    if [ "$held_map" != "{}" ] && out=$(reread_comments "$held_map" "$seen_json"); then
+    if [ "$held_map" != "{}" ] && out=$(reread_comments "$held_map" "$seen_json" "$allowed_commenters"); then
       printf '%s\n' "$out"
       return 0
     fi
