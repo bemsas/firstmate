@@ -2290,6 +2290,9 @@ Only fresh no-mistakes and direct-PR ships whose publication target is a GitHub 
 A worker on another machine that has not opened its pull request yet is invisible to this count, so two machines spawning for one repository at the same moment can each take the last place.
 [`bin/fm-review-capacity-lib.sh`](../bin/fm-review-capacity-lib.sh) owns which spawns are judged, what holds a place, the forge read, and those limits.
 
+Before spending a review refill, use [`bin/fm-review-queue-preview.py`](../bin/fm-review-queue-preview.py) to preview pending refute reviews without launching or recording anything.
+Its header documents the dispositions and selected-home inputs; dispatch still rechecks through its existing owners.
+
 ## Host resource gate
 
 Every local launch - a fresh ship or scout spawn, a local secondmate spawn, and a relaunch through `bin/fm-spawn.sh --relaunch` or `bin/fm-control.sh <task-id> relaunch` - first asks `bin/fm-capacity.sh --host-gate`, which needs no configuration.
