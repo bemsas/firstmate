@@ -2290,9 +2290,8 @@ Only fresh no-mistakes and direct-PR ships whose publication target is a GitHub 
 A worker on another machine that has not opened its pull request yet is invisible to this count, so two machines spawning for one repository at the same moment can each take the last place.
 [`bin/fm-review-capacity-lib.sh`](../bin/fm-review-capacity-lib.sh) owns which spawns are judged, what holds a place, the forge read, and those limits.
 
-Before spending a review refill, `bin/fm-review-queue-preview.py` previews the selected home's pending refute reviews without launching or recording anything.
-It marks each pending review closed, superseded, reviewed, duplicate, pending, or unknown from one read-only forge query per pull request and the home's own review verdict journal, and it reads nothing outside the selected home.
-The preview is advisory, and dispatch still rechecks every condition through its existing owners; the script's header owns the dispositions, inputs, and boundary.
+Before spending a review refill, use [`bin/fm-review-queue-preview.py`](../bin/fm-review-queue-preview.py) to preview pending refute reviews without launching or recording anything.
+Its header documents the dispositions and selected-home inputs; dispatch still rechecks through its existing owners.
 
 ## Host resource gate
 
