@@ -1154,8 +1154,7 @@ It defaults to a dry run that prints the planned creates and updates and sends n
 A push reads the captain's Macro user API key only from `MACRO_API_KEY` in this home's `.env`, never prints, logs, or stores it, and redacts it from error output; with no key it stops with "Macro key not configured" and sends nothing.
 It keeps the item-to-task id mapping under `state/macro-mirror/`, so a repeat run with nothing changed sends nothing, and it never deletes a Macro task or reads anything back into Firstmate.
 `bin/fm-procevent-macro.sh arm` registers a `bin/fm-procevent.sh` source that listens for comments on mirrored held tasks and feeds them into `bin/fm-captain-hold.sh answers --source macro`, with a periodic re-read because the comment stream has no replay.
-Only Macro user IDs listed one per line in the local, gitignored `config/macro-commenters` file may answer; blank lines and `#` comments are ignored, and surrounding whitespace is trimmed.
-A missing or empty file admits nobody, and comments from bots or other users are ignored with a diagnostic that omits comment text.
+Only Macro user IDs listed in the local, gitignored `config/macro-commenters` file may answer; [`bin/fm-procevent-macro.sh --help`](../bin/fm-procevent-macro.sh) owns its exact format and rejection behavior.
 Releasing held work stays attended-only, and [`bin/fm-procevent-macro.sh --help`](../bin/fm-procevent-macro.sh) owns the stream, re-read, deduplication, and endpoint mechanics.
 Known limitation: if Macro commits a create but its response is lost, the next push can create a duplicate task; delete the extra task in Macro by hand.
 An item is sent only when its project appears in both the export's project list and this home's `config/macro-mirror` allowlist; a missing or empty config allowlist plans nothing, including for `--input` exports.
