@@ -216,13 +216,14 @@ test_over_long_decision_note_is_capped_with_a_marker() {
 }
 
 # A fleet with hundreds of open decisions must not pay one captain-hold lookup
-# subprocess per entry: the byte cap shows a few dozen, and the drain timed out
-# when every omitted entry was still looked up. The stub stands in for a slow
-# backlog read and counts its calls; entries the cap omits are never looked up,
-# and the omitted count is worded as an upper bound because an unchecked entry
+# subprocess per entry: the byte cap shows a few dozen, and looking up every
+# omitted entry would exceed the allowed lookup count. The stub stands in for
+# a slow backlog read and counts its calls; the cost bound is proved by counting
+# lookups rather than timing. Entries the cap omits are never looked up, and
+# the omitted count is worded as an upper bound because an unchecked entry
 # could be a pending hold that would have stayed hidden.
 test_hundreds_of_open_decisions_stay_bounded() {
-  local dir state out bin calls t i start elapsed count shown
+  local dir state out bin calls t i count shown
   dir=$(make_case many-open)
   state="$dir/state"
   out="$dir/drain.out"
@@ -250,9 +251,7 @@ SH
     done > "$state/task$t.status"
   done
 
-  start=$(date +%s)
   FM_STATE_OVERRIDE="$state" "$bin/fm-wake-drain.sh" > "$out" || fail "drain failed with hundreds of open decisions"
-  elapsed=$(( $(date +%s) - start ))
 
   # Only entries that fit the cap are looked up: each shown entry plus the one
   # pending hold that fit but stayed hidden.
@@ -260,7 +259,6 @@ SH
   shown=$(grep -cE '^(a-first|task[0-9]+) \[key=' "$out")
   [ "$count" -le $((shown + 1)) ] \
     || fail "the drain ran $count captain-hold lookups to show $shown of 402 open decisions"
-  [ "$elapsed" -le 10 ] || fail "the open-decisions section took ${elapsed}s for 402 open decisions"
   grep -F 'a-first [key=held-one] needs-decision: the captain owns this call' "$out" >/dev/null \
     || fail "a shown captain-held decision is missing: $(cat "$out")"
   grep -F 'requires --captain-answer' "$out" >/dev/null \
