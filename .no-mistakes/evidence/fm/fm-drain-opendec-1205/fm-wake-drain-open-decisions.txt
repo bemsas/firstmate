@@ -1,0 +1,4 @@
+command: bash tests/fm-wake-drain-open-decisions.test.sh
+exit: 1
+failure: not ok - the open-decisions section took 13s for 402 open decisions
+other focused scenarios before the failure: passed
