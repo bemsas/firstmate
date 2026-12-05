@@ -307,7 +307,7 @@ test_retired_reviewer_never_represents_a_duplicate() {
 test_receipts_count_only_what_acceptance_counts() {
   setup acceptance
   local n
-  for n in 20 21 22 23 24 25 27; do forge github.com "$n" OPEN "$H_PEND"; done
+  for n in 20 21 22 23 24 25 27 28; do forge github.com "$n" OPEN "$H_PEND"; done
   ticket "$HOME_DIR/state" ordinary-merge "$URL/20" "$H_PEND"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/20\",\"head\":\"$H_PEND\",\"verdict\":\"merge\",\"reviewer\":\"rv\"}"
   ticket "$HOME_DIR/state" partial-native "$URL/21" "$H_PEND"
@@ -325,6 +325,8 @@ test_receipts_count_only_what_acceptance_counts() {
   ticket "$HOME_DIR/state" unrelated "$URL/25" "$H_PEND"
   ticket "$HOME_DIR/state" missing-base "$URL/27" "$H_PEND"
   receipt "$HOME_DIR/state" "$(native "$URL/27" "$H_PEND" | sed "s/,\\\"base\\\":\\\"$H_OLD\\\"//")"
+  ticket "$HOME_DIR/state" case-variant "$URL/28" "$H_PEND"
+  receipt "$HOME_DIR/state" "{\"pr\":\"https://GitHub.com/Acme/Widget/pull/28\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":$(candidate "$URL/28" "$H_PEND"),\"model\":\"gpt-5\",\"harness\":\"codex\",\"generation\":\"1\",\"ticket\":\"$EVENT\",\"report\":\"$EVENT\",\"event\":\"$EVENT\"}}"
   run_preview --
   expect_code 0 "$RC" "acceptance-aligned receipt preview"
   assert_equals pending "$(disposition 'ticket ordinary-merge')" "an ordinary merge verdict never stands in for a native refute review"
@@ -337,6 +339,7 @@ test_receipts_count_only_what_acceptance_counts() {
   assert_equals unknown "$(disposition 'ticket headless')" "a receipt for this pull request without a head makes it unknown"
   assert_equals pending "$(disposition 'ticket unrelated')" "a headless receipt for another pull request never poisons this one"
   assert_equals unknown "$(disposition 'ticket missing-base')" "a native receipt without a base fails the receipt contract"
+  assert_equals reviewed "$(disposition 'ticket case-variant')" "a case-variant native receipt matches the same pull request identity"
   pass "receipts count only what acceptance would count for the same candidate"
 }
 
