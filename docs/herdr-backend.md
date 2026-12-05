@@ -352,7 +352,7 @@ Ordinary non-projected task removal:
 - Refuses an unlocked close if the lock cannot be acquired.
 
 Task cleanup acquires that session lock before the task's isolated copy is returned.
-So a contended lock refuses up front while the copy, every durable record, and the endpoint are all intact for a plain rerun.
+It waits within the shared `FM_HERDR_PRESENTATION_LOCK_WAIT_BUDGET` (default and cap 600 tenths of a second, 60 seconds) before refusing on contention, while the copy, every durable record, and the endpoint remain intact.
 
 Forced secondmate cleanup recursively preflights every Herdr child endpoint and acquires every affected named-session lock before mutating any child.
 It then retains each child's durable identity unless that exact pane returns structured not-found after its close.
