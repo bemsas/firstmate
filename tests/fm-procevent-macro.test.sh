@@ -19,7 +19,7 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
   FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
   FM_MACRO_API_BASE MACRO_API_KEY FM_MACRO_POLL_INTERVAL
 
-echo "1..13"
+echo "1..14"
 
 # Loopback fake Macro server supporting:
 # - mirror endpoints (POST /documents/create_task, PUT /properties/...)
@@ -102,6 +102,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             doc_id = m.group(1)
             data = json.load(open(msg_file)) if os.path.exists(msg_file) else {}
             items = data.get(doc_id, [])
+            if isinstance(items, dict) and 'pages' in items:
+                selection = json.loads(urllib.parse.parse_qs(parsed.query).get('selection', ['{}'])[0])
+                page = items['pages'].get(selection.get('cursor') or 'first', {})
+                return self.reply(200, page)
             return self.reply(200, {'items': items, 'next_cursor': None, 'previous_cursor': None})
 
         m = re.fullmatch(r'/messages/document/([A-Za-z0-9-]+)/threads/([A-Za-z0-9-]+)', path)
@@ -326,7 +330,31 @@ printf '%s\n' "$empty_out" > "$TMP_ROOT/empty.result"
 bash "$MACRO_ADAPTER" silent "$TMP_ROOT/empty.result" || fail "expected silent exit 0 on empty result"
 pass "periodic re-read deduplicates seen comments, expands threads, skips deleted, and stays silent when empty"
 
-# 6. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
+# 6. Listing pagination survives thread expansion overwriting the response buffer.
+home_pages=$(make_home reread-pagination with-key)
+FM_HOME="$home_pages" bash "$HOLD" hold t-page --reason "Pagination check" --title "Pagination" --repo alpha >/dev/null
+mkdir -p "$home_pages/state/macro-mirror"
+printf '{"schema":"fm-macro-mirror.v1","tasks":{"t-page":{"macro_id":"doc-pages","pushed":null}}}\n' \
+  > "$home_pages/state/macro-mirror/tasks.json"
+page_timestamp=$(date -u -d '+60 seconds' +%Y-%m-%dT%H:%M:%SZ)
+cat > "$STUB_DIR/messages.json" <<EOF
+{
+  "doc-pages": {
+    "pages": {
+      "first": {"items":[{"id":"msg-page-thread","content":"Thread root","created_at":"$page_timestamp","deleted_at":null,"sender_id":"captain-user","bot_profile":null,"thread":{"reply_count":1,"preview":[]}}],"next_cursor":"cursor-2"},
+      "cursor-2": {"items":[{"id":"msg-later-page","content":"answer: Page two approval","created_at":"$page_timestamp","deleted_at":null,"sender_id":"captain-user","bot_profile":null,"thread":{"reply_count":0,"preview":[]}}],"next_cursor":null}
+    }
+  }
+}
+EOF
+printf '{}' > "$STUB_DIR/threads.json"
+pages_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home_pages" bash "$MACRO_ADAPTER" poll --interval 1 --once) \
+  || fail "paginated re-read poll failed"
+jq -e '.comments | any(.id == "msg-later-page")' <<<"$pages_out" >/dev/null \
+  || fail "re-read missed the next page after expanding a thread: $pages_out"
+pass "periodic re-read retains listing cursor across thread expansion"
+
+# 7. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
 home2=$(make_home procevent-e2e with-key)
 setup_backlog_and_mirror "$home2" "$port"
 # Use a short-lived single-task hold for e2e: close t-held-2 first so only t-held is open.

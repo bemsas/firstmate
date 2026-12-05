@@ -38,8 +38,8 @@
 #              `$CONFIG/macro-commenters` allowlist may answer (one Macro user ID
 #              per line; blank lines and `#` comments ignored). An absent or empty
 #              allowlist admits nobody.
-#            - Comments must have `created_at` at or after the hold's opened
-#              timestamp (`fm-captain-hold.sh open <id> --identity`).
+#            - Comments must have an epoch-second `created_at` strictly later
+#              than the hold's opened second (`fm-captain-hold.sh open <id> --identity`).
 #            - Comments carrying Firstmate's own mirror marker
 #              (`Mirrored one way from Firstmate`) are never ingested. Firstmate
 #              never posts Macro comments or messages with `MACRO_API_KEY`.
@@ -296,6 +296,7 @@ reread_comments() {  # <held_map_json> <seen_json> <allowed_commenters_json>
       jq -e '(.items | type) == "array"' "$WORK/resp" >/dev/null 2>&1 || break
       items_count=$(jq '.items | length' "$WORK/resp")
       [ "$items_count" -gt 0 ] || break
+      cursor=$(jq -c '.next_cursor // null' "$WORK/resp")
 
       # Expand threads that have more replies than the inline preview.
       item_ids=$(jq -r '.items[] | select((.thread.reply_count // 0) > ((.thread.preview // []) | length)) | .id' "$WORK/resp")
@@ -371,7 +372,6 @@ reread_comments() {  # <held_map_json> <seen_json> <allowed_commenters_json>
         ] | unique_by(.id) | sort_by(.created_at, .id)
         ' <<<"$collected")
 
-      cursor=$(jq -c '.next_cursor // null' "$WORK/resp")
       [ "$cursor" != "null" ] || break
     done
   done < <(jq -c 'to_entries[]' <<<"$held_map")
