@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Dry-run preview of the review queue: which pending reviews are worth a refill.
 
-Usage: fm-review-queue-preview.py [--json] [--stdin]
+Usage: fm-review-queue-preview.py [--json]
 
 Before a review refill spends reviewer time, this lists every pending review
 and says whether it is still worth running, without launching, recording, or
 changing anything.
-Pending reviews are, by default, the selected home's prepared refute dispatch
-records (state/<reviewer>.refute.json, written by bin/fm-done-acceptance.py
-prepare), each pinned to one exact pull request URL and head.
-With --stdin the caller supplies the queue instead, one `<pr-url> <40-hex-head>`
-per line (blank lines and lines starting with # are skipped), which lets an
-external refill runner preview the batch it is about to spend.
+Pending reviews are the selected home's prepared refute dispatch records
+(state/<reviewer>.refute.json, written by bin/fm-done-acceptance.py prepare),
+each pinned to one exact pull request URL and head.
 
 Each pending review gets exactly one disposition, first match wins:
   closed      the pull request is no longer open (closed or merged)
@@ -110,8 +107,12 @@ def decode(data):
 
 def allowed_hosts(home):
     hosts = {"github.com"}
+    config = home / "config"
     path = home / "config" / "github-hosts"
     try:
+        info = os.lstat(config)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return hosts
         lines = owned_bytes(path, private=False).decode().splitlines()
     except (OSError, UnicodeDecodeError):
         return hosts
@@ -147,21 +148,6 @@ def ticket_candidates(state):
         except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
             rows.append({"source": source, "pr": None, "head": None,
                          "invalid": "the dispatch record is unreadable or not this home's own"})
-    return rows
-
-
-def stdin_candidates():
-    rows = []
-    for number, line in enumerate(sys.stdin.read().splitlines(), 1):
-        text = line.strip()
-        if not text or text.startswith("#"):
-            continue
-        fields = text.split()
-        if len(fields) == 2:
-            rows.append({"source": f"line {number}", "pr": fields[0], "head": fields[1]})
-        else:
-            rows.append({"source": f"line {number}", "pr": None, "head": None,
-                         "invalid": "the line is not <pr-url> <head>"})
     return rows
 
 
@@ -295,9 +281,9 @@ def main(argv):
     if "--help" in argv or "-h" in argv:
         print(__doc__.strip())
         return 0
-    unknown_args = [arg for arg in argv if arg not in ("--json", "--stdin")]
+    unknown_args = [arg for arg in argv if arg != "--json"]
     if unknown_args:
-        print("usage: fm-review-queue-preview.py [--json] [--stdin]", file=sys.stderr)
+        print("usage: fm-review-queue-preview.py [--json]", file=sys.stderr)
         return 2
     home = Path(os.environ.get("FM_HOME") or Path(__file__).resolve().parent.parent)
     state = home / "state"
@@ -309,7 +295,7 @@ def main(argv):
         print("error: the selected home has no usable state directory", file=sys.stderr)
         return 1
     observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    rows = stdin_candidates() if "--stdin" in argv else ticket_candidates(state)
+    rows = ticket_candidates(state)
     hosts = allowed_hosts(home)
     rows = classify(rows, hosts, read_journal(state, hosts))
     if "--json" in argv:

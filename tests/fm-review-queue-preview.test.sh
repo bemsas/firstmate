@@ -14,7 +14,7 @@
 #       allowed only by the selected home's own config/github-hosts
 #   (f) review receipts must meet the journal contract; foreign rows never
 #       suppress an exact local answer; a missing live head stays unknown
-#   (g) a caller-supplied --stdin queue, including duplicates and bad lines
+#   (g) case variants share a pull request identity across queue and receipts
 #   (h) an unusable home fails without printing its path
 
 set -u
@@ -204,6 +204,13 @@ test_forge_host_is_pinned_and_selected_home_authorized() {
   run_preview --
   assert_equals pending "$(disposition 'ticket enterprise')" "the selected home's host list authorizes its host"
   assert_grep "GH_HOST=github.enterprise.test api graphql acme/widget/7" "$LOG" "the Enterprise query goes to its own host"
+  mv "$HOME_DIR/config" "$HOME_DIR/config-own"
+  ln -s "$MATE/config" "$HOME_DIR/config"
+  : > "$LOG"
+  run_preview --
+  assert_equals unknown "$(disposition 'ticket enterprise')" "a symlinked config directory cannot authorize a host"
+  assert_equals 1 "$(wc -l < "$LOG" | tr -d ' ')" "only the public GitHub ticket is queried"
+  assert_no_grep "GH_HOST=github.enterprise.test" "$LOG" "an unauthorized Enterprise host is never queried"
   pass "the forge host is pinned and authorized only by the selected home"
 }
 
@@ -231,21 +238,6 @@ test_receipt_contract_and_unknown_live_head() {
   assert_equals null "$(printf '%s' "$OUT" | jq -r '.reviews[] | select(.source == "ticket nohead") | .live_head')" \
     "a missing live head is not reported as a head"
   pass "receipts must meet the journal contract and a missing live head stays unknown"
-}
-
-test_caller_supplied_queue() {
-  setup stdin
-  forge github.com 4 OPEN false "$H_PEND"
-  ticket "$HOME_DIR/state" ignored "$URL/4" "$H_OLD"
-  RC=0
-  OUT=$(printf '# planned refill\n%s/4 %s\n\n%s/4 %s\nnot a candidate\n' "$URL" "$H_PEND" "$URL" "$H_PEND" \
-    | env -u GH_HOST HOME="$T/ambient" PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" timeout 30 python3 "$PREVIEW" --json --stdin) || RC=$?
-  expect_code 0 "$RC" "stdin preview"
-  assert_equals pending "$(disposition 'line 2')" "the first planned review is pending"
-  assert_equals duplicate "$(disposition 'line 4')" "a repeated planned review is a duplicate"
-  assert_equals unknown "$(disposition 'line 5')" "a malformed line is unknown"
-  assert_equals 3 "$(printf '%s' "$OUT" | jq '.reviews | length')" "stdin replaces the home's dispatch records"
-  pass "a caller-supplied queue is previewed"
 }
 
 test_pull_request_identity_ignores_url_casing() {
@@ -287,6 +279,5 @@ fm_test_run \
   test_ambient_tasks_axi_config_is_never_read \
   test_forge_host_is_pinned_and_selected_home_authorized \
   test_receipt_contract_and_unknown_live_head \
-  test_caller_supplied_queue \
   test_pull_request_identity_ignores_url_casing \
   test_unusable_home_fails_without_its_path
