@@ -1,0 +1,7 @@
+after torn staging: {'sender': 1, 'outbox': 1, 'receiver': 0}
+resume exit: 0
+abandoned lock remains: False
+after resume: {'sender': 0, 'outbox': 0, 'receiver': 1}
+receiver commit before: {'sender': 0, 'outbox': 1, 'receiver': 0}
+receiver commit after: {'sender': 0, 'outbox': 1, 'receiver': 1}
+wake command: ['fm-remote-secondmate-control.sh', 'send-stdin', 'replay-mate']

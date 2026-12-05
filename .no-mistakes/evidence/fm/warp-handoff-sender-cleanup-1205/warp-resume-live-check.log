@@ -1,0 +1,7 @@
+test_torn_staged_move_resumes_automatically_without_a_sender_duplicate (__main__.InterruptedAfterFirstCommit.test_torn_staged_move_resumes_automatically_without_a_sender_duplicate) ... ok
+test_torn_resume_never_deletes_a_newer_record_that_reuses_the_id (__main__.InterruptedAfterFirstCommit.test_torn_resume_never_deletes_a_newer_record_that_reuses_the_id) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 9.812s
+
+OK
