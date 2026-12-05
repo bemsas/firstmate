@@ -203,7 +203,8 @@ def receipt_valid(row):
         return True
     refute = row["refute"]
     candidate = refute.get("candidate") if isinstance(refute, dict) else None
-    return (isinstance(candidate, dict) and candidate.get("pr") == row["pr"]
+    return (isinstance(candidate, dict) and isinstance(candidate.get("base"), str) and candidate["base"]
+            and candidate.get("pr") == row["pr"]
             and candidate.get("head") == row["head"] and digest_field(refute.get("event"))
             and digest_field(refute.get("ticket")) and digest_field(refute.get("report"))
             and isinstance(refute.get("model"), str) and refute["model"]
