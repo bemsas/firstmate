@@ -932,6 +932,11 @@ test_review_capacity_admits_existing_pr_fix() {
   out=$(FM_FAKE_GH_RC=1 review_spawn "$case_dir" task-fix "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a fix with an unobservable PR was admitted: $out"
   rc=0
+  perl -i -pe 's{/pull/11\n}{/pull/11oops\n}' "$case_dir/home/data/task-fix/brief.md"
+  out=$(review_spawn "$case_dir" task-fix) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a malformed PR number was treated as an existing fix: $out"
+  rc=0
+  perl -i -pe 's{/pull/11oops\n}{/pull/11\n}' "$case_dir/home/data/task-fix/brief.md"
   out=$(review_spawn "$case_dir" task-fix) || rc=$?
   expect_code 0 "$rc" "fixing an open pull request at the cap was refused: $out"
   rc=0
