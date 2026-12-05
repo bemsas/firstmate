@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -500,7 +501,7 @@ class InterruptedAfterFirstCommit(Fixture):
             sys.exit(status)
         """)
 
-    def kill_after_staging(self, torn):
+    def kill_after_staging(self, torn, keys=("cut-item",)):
         """Run the handoff and SIGKILL it as soon as the outbox move has persisted."""
         real = shutil.which("tasks-axi")
         before = self.main.read_bytes()
@@ -525,10 +526,20 @@ class InterruptedAfterFirstCommit(Fixture):
             sys.exit(result)
         """)
         interrupted = self.run_cmd(
-            BIN / "fm-backlog-handoff.sh", "replay-mate", "cut-item",
+            BIN / "fm-backlog-handoff.sh", "replay-mate", *keys,
             PATH=f"{crash}{os.pathsep}{self.env['PATH']}", REPLAY_RUNNER=str(os.getpid()),
         )
         self.assertEqual(-signal.SIGKILL, interrupted.returncode, interrupted.stderr)
+
+    def abandon_sender_lock(self):
+        """Leave the lock a killed tasks-axi would: its pid is dead and it is past the stale age."""
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        lock = Path(f"{self.main}.lock")
+        lock.write_text(f"{dead.pid}:abandoned:0:1\n")
+        old = time.time() - 120
+        os.utime(lock, (old, old))
+        return lock
 
     def count(self, path, key):
         return sum(line.startswith(f"- [ ] {key} ") for line in self.lines(path))
@@ -583,6 +594,90 @@ class InterruptedAfterFirstCommit(Fixture):
 
         self.ok(BIN / "fm-backlog-handoff.sh", "replay-mate", "cut-item")
         self.assert_delivered_once()
+
+    def test_torn_staged_move_resumes_automatically_without_a_sender_duplicate(self):
+        self.kill_after_staging(torn=True)
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events))
+        lock = self.abandon_sender_lock()
+
+        # Bootstrap resumes through the generic path, which never names the item.
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertFalse(lock.exists(), "the abandoned sender lock blocked cleanup")
+        self.assert_delivered_once()
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assert_delivered_once()
+
+    def test_torn_resume_never_deletes_a_newer_record_that_reuses_the_id(self):
+        self.kill_after_staging(torn=True)
+        newer = "- [ ] cut-item - a newer record that reuses the id (repo: sample)"
+        self.main.write_text(self.main.read_text().replace(
+            "- [ ] cut-item - synthetic routed work (repo: sample)", newer))
+
+        result = self.run_cmd(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("differs from its pending outbox copy", result.stderr)
+        self.assertIn(newer, self.lines(self.main))
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events), "work left this home despite the conflict")
+
+    def test_torn_resume_removes_a_closed_dependency_cycle(self):
+        self.main.write_text(
+            "## In flight\n\n## Queued\n"
+            "- [ ] cycle-a - first half of a closed set (repo: sample) blocked-by: cycle-b - waits\n"
+            "- [ ] cycle-b - second half of a closed set (repo: sample) blocked-by: cycle-a - waits\n"
+            "- [ ] kept-item - stays with the sender (repo: sample)\n\n## Done\n"
+        )
+        self.kill_after_staging(torn=True, keys=("cycle-a", "cycle-b"))
+        for key in ("cycle-a", "cycle-b"):
+            self.assertEqual((1, 1, 0), (self.count(self.main, key), self.count(self.outbox, key),
+                                         self.count(self.destination, key)))
+
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        for key in ("cycle-a", "cycle-b"):
+            self.assertEqual((0, 1), (self.count(self.main, key), self.count(self.destination, key)))
+        self.assertFalse(self.outbox.exists())
+        self.assertEqual(1, self.count(self.main, "kept-item"))
+
+    def test_torn_resume_keeps_a_sender_copy_that_is_already_in_flight(self):
+        self.kill_after_staging(torn=True)
+        line = "- [ ] cut-item - synthetic routed work (repo: sample)"
+        text = self.main.read_text().replace(line + "\n", "")
+        self.main.write_text(text.replace("## In flight\n", f"## In flight\n{line}\n", 1))
+
+        result = self.run_cmd(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("not a Queued copy", result.stderr)
+        self.assertEqual(["## In flight", line], self.lines(self.main)[:2])
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events), "work left this home while it was in flight")
+
+    def test_torn_resume_accepts_a_header_that_staging_normalized(self):
+        self.main.write_text(self.main.read_text().replace(
+            "synthetic routed work (repo: sample)\n", "synthetic routed work (repo: sample)   \n"))
+        self.kill_after_staging(torn=True)
+        self.assertIn("- [ ] cut-item - synthetic routed work (repo: sample)   ", self.lines(self.main))
+        self.assertNotIn("- [ ] cut-item - synthetic routed work (repo: sample)   ", self.lines(self.outbox))
+
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assert_delivered_once()
+
+    def test_torn_resume_keeps_a_sender_copy_whose_dependency_reason_changed(self):
+        self.main.write_text(self.main.read_text().replace(
+            "- [ ] cut-item - synthetic routed work (repo: sample)",
+            "- [ ] dep-item - routed blocker (repo: sample)\n"
+            "- [ ] cut-item - synthetic routed work (repo: sample) blocked-by: dep-item - original reason"))
+        self.kill_after_staging(torn=True, keys=("dep-item", "cut-item"))
+        newer = "- [ ] cut-item - synthetic routed work (repo: sample) blocked-by: dep-item - newer reason"
+        self.main.write_text(self.main.read_text().replace(
+            "blocked-by: dep-item - original reason", "blocked-by: dep-item - newer reason"))
+
+        result = self.run_cmd(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("differs from its pending outbox copy", result.stderr)
+        self.assertIn(newer, self.lines(self.main))
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events), "the newer dependency reason was discarded")
 
 
 if __name__ == "__main__":
