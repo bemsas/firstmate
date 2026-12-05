@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-procevent-macro.sh: listening for Macro comments on
+# mirrored held tasks via SSE and periodic re-read, deduplicating seen
+# comments, and feeding answers to bin/fm-captain-hold.sh answers --source macro.
+set -u
+
+# shellcheck source=tests/lib.sh disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+MACRO_ADAPTER="$ROOT/bin/fm-procevent-macro.sh"
+MIRROR="$ROOT/bin/fm-macro-mirror.sh"
+PROCEVENT="$ROOT/bin/fm-procevent.sh"
+AXI="$ROOT/bin/fm-tasks-axi.sh"
+HOLD="$ROOT/bin/fm-captain-hold.sh"
+TMP_ROOT=$(fm_test_tmproot fm-procevent-macro)
+SECRET_KEY="mak_TESTsecret0123456789abcdef"
+
+unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
+  FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
+  FM_MACRO_API_BASE MACRO_API_KEY FM_MACRO_POLL_INTERVAL
+
+echo "1..5"
+
+# Loopback fake Macro server supporting:
+# - mirror endpoints (POST /documents/create_task, PUT /properties/...)
+# - SSE stream (GET /webhook/events/stream) reading queued SSE JSON lines from sse_queue.jsonl
+# - comment re-read (GET /messages/document/<id> and /messages/document/<id>/threads/<tid>)
+#   reading per-document messages from messages.json
+cat > "$TMP_ROOT/stub.py" <<'PY'
+import http.server, json, os, re, sys, threading, time, urllib.parse
+
+port_file, dir_path = sys.argv[1], sys.argv[2]
+log_file = os.path.join(dir_path, 'requests.jsonl')
+sse_file = os.path.join(dir_path, 'sse_queue.jsonl')
+msg_file = os.path.join(dir_path, 'messages.json')
+thread_file = os.path.join(dir_path, 'threads.json')
+sse_hold_file = os.path.join(dir_path, 'sse_hold_secs')
+counter, lock = [0], threading.Lock()
+
+class H(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *a): pass
+    def reply(self, code, value):
+        data = json.dumps(value).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def handle_any(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        length = int(self.headers.get('Content-Length') or 0)
+        raw = self.rfile.read(length) if length else b''
+        key = self.headers.get('x-macro-user-api-key')
+        with lock, open(log_file, 'a') as fh:
+            fh.write(json.dumps({
+                'method': self.command,
+                'path': path,
+                'query': parsed.query,
+                'key_ok': key == os.environ['EXPECT_KEY'],
+            }) + '\n')
+        if key != os.environ['EXPECT_KEY']:
+            return self.reply(401, {'error': 'unauthorized key %s' % key})
+
+        if self.command == 'POST' and path == '/documents/create_task':
+            with lock:
+                counter[0] += 1
+                doc = 'doc-%d' % counter[0]
+            return self.reply(200, {'documentId': doc, 'documentMetadata': {}, 'initialSnapshot': ''})
+
+        if self.command == 'PUT' and re.fullmatch(r'/properties/entities/DOCUMENT/[A-Za-z0-9-]+/[0-9a-f-]+', path):
+            return self.reply(200, {})
+
+        if self.command == 'GET' and path == '/webhook/events/stream':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            hold = float(open(sse_hold_file).read().strip()) if os.path.exists(sse_hold_file) else 0.1
+            deadline = time.time() + hold
+            sent = 0
+            while time.time() < deadline:
+                if os.path.exists(sse_file):
+                    with lock:
+                        lines = open(sse_file).read().splitlines()
+                    if sent < len(lines):
+                        for ln in lines[sent:]:
+                            if ln.strip():
+                                self.wfile.write(('data: ' + ln + '\n\n').encode())
+                                self.wfile.flush()
+                        sent = len(lines)
+                time.sleep(0.03)
+            return
+
+        m = re.fullmatch(r'/messages/document/([A-Za-z0-9-]+)', path)
+        if self.command == 'GET' and m:
+            doc_id = m.group(1)
+            data = json.load(open(msg_file)) if os.path.exists(msg_file) else {}
+            items = data.get(doc_id, [])
+            return self.reply(200, {'items': items, 'next_cursor': None, 'previous_cursor': None})
+
+        m = re.fullmatch(r'/messages/document/([A-Za-z0-9-]+)/threads/([A-Za-z0-9-]+)', path)
+        if self.command == 'GET' and m:
+            doc_id, tid = m.group(1), m.group(2)
+            data = json.load(open(thread_file)) if os.path.exists(thread_file) else {}
+            entry = data.get(f'{doc_id}:{tid}', {'root': None, 'replies': [], 'state': {}})
+            return self.reply(200, entry)
+
+        self.reply(404, {'error': 'no route'})
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+server = H(('127.0.0.1', 0), Handler)
+open(port_file, 'w').write(str(server.server_address[1]))
+threading.Timer(float(os.environ.get('LIFETIME', '120')), server.shutdown).start()
+server.serve_forever()
+PY
+
+STUB_PID=''
+STUB_DIR=''
+stub_start() {
+  local dir=$1 i
+  mkdir -p "$dir"
+  : > "$dir/requests.jsonl"
+  : > "$dir/sse_queue.jsonl"
+  printf '{}' > "$dir/messages.json"
+  printf '{}' > "$dir/threads.json"
+  rm -f "$dir/port" "$dir/sse_hold_secs"
+  EXPECT_KEY="$SECRET_KEY" python3 "$TMP_ROOT/stub.py" "$dir/port" "$dir" &
+  STUB_PID=$!
+  STUB_DIR=$dir
+  for i in $(seq 1 100); do [ -s "$dir/port" ] && break; sleep 0.05; done
+  [ -s "$dir/port" ] || fail "Macro stand-in did not start"
+}
+stub_stop() { [ -z "$STUB_PID" ] || { kill "$STUB_PID" 2>/dev/null; wait "$STUB_PID" 2>/dev/null; STUB_PID=''; }; }
+trap 'stub_stop; fm_test_cleanup' EXIT
+
+make_home() {
+  local home="$TMP_ROOT/$1"
+  mkdir -p "$home/data" "$home/state" "$home/config"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  printf 'alpha\n' > "$home/config/macro-mirror"
+  [ "${2:-}" != with-key ] || printf 'MACRO_API_KEY="%s"\n' "$SECRET_KEY" > "$home/.env"
+  printf '%s\n' "$home"
+}
+
+setup_backlog_and_mirror() {
+  local home=$1 port=$2
+  FM_HOME="$home" bash -c '
+    set -eu
+    "$2" hold t-held --reason "Ship PR 3?" --title "Held decision" --repo alpha >/dev/null
+    "$2" hold t-held-2 --reason "Keep port 8080?" --title "Second held decision" --repo alpha >/dev/null
+    "$1" add t-flight "In flight work" --repo alpha >/dev/null
+    "$1" start t-flight >/dev/null
+    FM_MACRO_API_BASE="http://127.0.0.1:$3" "$4" --push >/dev/null
+  ' _ "$AXI" "$HOLD" "$port" "$MIRROR"
+}
+
+run_in_home() {
+  local home=$1; shift
+  FM_HOME="$home" "$@"
+}
+
+# 1. Missing key and untrusted endpoint refusals
+home=$(make_home missing-key)
+rc=0
+err=$(run_in_home "$home" bash "$MACRO_ADAPTER" arm 2>&1) || rc=$?
+[ "$rc" -eq 3 ] || fail "expected exit 3 for missing key, got $rc: $err"
+[[ "$err" == *"Macro key not configured"* ]] || fail "unexpected missing-key message: $err"
+
+rc=0
+err=$(FM_MACRO_API_BASE="https://evil.example.com/dss" run_in_home "$home" bash "$MACRO_ADAPTER" arm 2>&1) || rc=$?
+[ "$rc" -eq 2 ] || fail "expected exit 2 for untrusted endpoint, got $rc: $err"
+
+home=$(make_home bot-key)
+printf 'MACRO_API_KEY="mbot_testtoken"\n' > "$home/.env"
+rc=0
+err=$(FM_MACRO_API_BASE="http://127.0.0.1:9999" run_in_home "$home" bash "$MACRO_ADAPTER" arm 2>&1) || rc=$?
+[ "$rc" -eq 2 ] || fail "expected exit 2 for bot token, got $rc: $err"
+pass "missing key, bot token, and untrusted endpoints are refused before any network call"
+
+# 2. SSE stream comment -> autohandle -> captain hold closed with --source macro
+stub_start "$TMP_ROOT/stub-sse"
+port=$(cat "$STUB_DIR/port")
+home=$(make_home sse with-key)
+setup_backlog_and_mirror "$home" "$port"
+doc_held=$(jq -r '.tasks["t-held"].macro_id' "$home/state/macro-mirror/tasks.json")
+doc_flight=$(jq -r '.tasks["t-flight"].macro_id' "$home/state/macro-mirror/tasks.json")
+[ -n "$doc_held" ] && [ -n "$doc_flight" ] || fail "mirror did not record macro ids"
+
+printf '3\n' > "$STUB_DIR/sse_hold_secs"
+# Queue a comment on an unmapped doc, a comment on an in-flight (non-held) doc,
+# and finally a real comment on the mirrored held doc.
+cat > "$STUB_DIR/sse_queue.jsonl" <<EOF
+{"event_type":"message.posted","metadata":{"message_id":"msg-unmapped","content":"ignore me","created_at":"2026-12-05T14:00:00Z","parent":{"type":"document","id":"doc-unknown"}}}
+{"event_type":"message.posted","metadata":{"message_id":"msg-flight","content":"ignore flight","created_at":"2026-12-05T14:00:01Z","parent":{"type":"document","id":"$doc_flight"}}}
+{"event_type":"message.posted","metadata":{"message_id":"msg-sse-1","content":"Ship it!\nWith tests.","created_at":"2026-12-05T14:00:02Z","parent":{"type":"document","id":"$doc_held"}}}
+EOF
+
+poll_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 5 --once) \
+  || fail "poll failed on SSE stream"
+jq -e '.schema == "fm-macro-comments.v1" and (.comments | length) == 1 and .comments[0].id == "msg-sse-1" and .comments[0].task_id == "t-held" and .comments[0].content == "Ship it! With tests."' <<<"$poll_out" >/dev/null \
+  || fail "unexpected poll output from SSE: $poll_out"
+
+# Feed through autohandle (simulating fm-procevent capture + autohandle).
+mkdir -p "$home/state/procevent-inbox"
+printf '%s\n' "$poll_out" > "$home/state/procevent-inbox/macro.1.result"
+printf 'macro\n' > "$home/state/procevent-inbox/macro.1.adapter"
+
+# Verify `answers` never emits a 4th release field.
+ans_line=$(bash "$MACRO_ADAPTER" answers "$home/state/procevent-inbox/macro.1.result")
+[ "$ans_line" = $'t-held\tShip it! With tests.\tmacro' ] || fail "unexpected answers line: $ans_line"
+
+run_in_home "$home" bash "$MACRO_ADAPTER" autohandle macro 1 "$home/state/procevent-inbox/macro.1.result" \
+  || fail "autohandle failed"
+
+# Captain hold must now be closed with source macro, and not released.
+run_in_home "$home" bash "$HOLD" open t-held >/dev/null 2>&1 && fail "t-held should be closed after answer"
+show_out=$(run_in_home "$home" bash "$AXI" show t-held)
+[[ "$show_out" == *"macro"* ]] || fail "expected --source macro provenance in task body: $show_out"
+jq -e '.seen["msg-sse-1"] == true' "$home/state/macro-mirror/seen-comments.json" >/dev/null \
+  || fail "msg-sse-1 not recorded in seen-comments.json"
+pass "SSE comment on mirrored held task closes captain hold with --source macro and ignores non-held docs"
+
+# 3. Periodic re-read deduplicates already-ingested comments and ingests missed + thread replies
+printf '0.1\n' > "$STUB_DIR/sse_hold_secs"
+: > "$STUB_DIR/sse_queue.jsonl"
+doc_held2=$(jq -r '.tasks["t-held-2"].macro_id' "$home/state/macro-mirror/tasks.json")
+cat > "$STUB_DIR/messages.json" <<EOF
+{
+  "$doc_held": [
+    {"id": "msg-sse-1", "content": "Ship it!\nWith tests.", "created_at": "2026-12-05T14:00:02Z", "deleted_at": null, "thread": {"reply_count": 0, "preview": []}}
+  ],
+  "$doc_held2": [
+    {"id": "msg-deleted", "content": "Ignore deleted", "created_at": "2026-12-05T14:01:00Z", "deleted_at": "2026-12-05T14:01:05Z", "thread": {"reply_count": 0, "preview": []}},
+    {"id": "msg-root-2", "content": "Yes, keep 8080", "created_at": "2026-12-05T14:02:00Z", "deleted_at": null, "thread": {"reply_count": 2, "preview": []}}
+  ]
+}
+EOF
+cat > "$STUB_DIR/threads.json" <<EOF
+{
+  "$doc_held2:msg-root-2": {
+    "root": {"id": "msg-root-2", "content": "Yes, keep 8080", "created_at": "2026-12-05T14:02:00Z", "deleted_at": null},
+    "replies": [
+      {"id": "msg-reply-2", "content": "Confirmed", "created_at": "2026-12-05T14:02:10Z", "deleted_at": null}
+    ],
+    "state": {}
+  }
+}
+EOF
+
+reread_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 1 --once) \
+  || fail "periodic re-read poll failed"
+# msg-sse-1 must NOT be returned again; msg-deleted must be skipped; msg-root-2 & msg-reply-2 returned.
+jq -e '(.comments | map(.id) | sort) == ["msg-reply-2", "msg-root-2"]' <<<"$reread_out" >/dev/null \
+  || fail "unexpected re-read output (dedup or thread expansion failed): $reread_out"
+
+printf '%s\n' "$reread_out" > "$home/state/procevent-inbox/macro.2.result"
+printf 'macro\n' > "$home/state/procevent-inbox/macro.2.adapter"
+run_in_home "$home" bash "$MACRO_ADAPTER" autohandle macro 2 "$home/state/procevent-inbox/macro.2.result" \
+  || fail "autohandle failed on re-read batch"
+run_in_home "$home" bash "$HOLD" open t-held-2 >/dev/null 2>&1 && fail "t-held-2 should be closed"
+
+# Subsequent re-read with no new comments returns empty and classifies as silent.
+empty_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home" bash "$MACRO_ADAPTER" poll --interval 1 --once) \
+  || fail "empty re-read poll failed"
+printf '%s\n' "$empty_out" > "$TMP_ROOT/empty.result"
+[ "$(bash "$MACRO_ADAPTER" classify "$TMP_ROOT/empty.result")" = "empty" ] || fail "expected empty classify"
+bash "$MACRO_ADAPTER" silent "$TMP_ROOT/empty.result" || fail "expected silent exit 0 on empty result"
+pass "periodic re-read deduplicates seen comments, expands threads, skips deleted, and stays silent when empty"
+
+# 4. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
+home2=$(make_home procevent-e2e with-key)
+setup_backlog_and_mirror "$home2" "$port"
+# Use a short-lived single-task hold for e2e: close t-held-2 first so only t-held is open.
+printf 't-held-2\tn/a\ttest\n' | run_in_home "$home2" bash "$HOLD" answers --source test >/dev/null
+doc_e2e=$(jq -r '.tasks["t-held"].macro_id' "$home2/state/macro-mirror/tasks.json")
+cat > "$STUB_DIR/messages.json" <<EOF
+{
+  "$doc_e2e": [
+    {"id": "msg-e2e-1", "content": "Approved via procevent", "created_at": "2026-12-05T14:05:00Z", "deleted_at": null, "thread": {"reply_count": 0, "preview": []}}
+  ]
+}
+EOF
+
+FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home2" bash "$MACRO_ADAPTER" arm --interval 1 >/dev/null \
+  || fail "arm failed"
+list_out=$(run_in_home "$home2" bash "$PROCEVENT" list)
+[[ "$list_out" == *"macro"* ]] || fail "macro source not registered: $list_out"
+
+# Start fm-procevent in background; it should capture msg-e2e-1, autohandle it (closing t-held),
+# emit NO check wake (self-announcing), and relisten.
+FM_MACRO_API_BASE="http://127.0.0.1:$port" run_in_home "$home2" bash "$PROCEVENT" start macro >"$TMP_ROOT/procevent.out" 2>"$TMP_ROOT/procevent.err" &
+pe_pid=$!
+for _ in $(seq 1 60); do
+  if ! run_in_home "$home2" bash "$HOLD" open t-held >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+done
+run_in_home "$home2" bash "$MACRO_ADAPTER" retire >/dev/null 2>&1 || true
+kill "$pe_pid" 2>/dev/null || true
+wait "$pe_pid" 2>/dev/null || true
+
+run_in_home "$home2" bash "$HOLD" open t-held >/dev/null 2>&1 && fail "t-held should be closed by fm-procevent autohandle"
+[ ! -e "$home2/state/checks.pending" ] || ! grep -q "procevent:macro:" "$home2/state/checks.pending" \
+  || fail "self-announcing autohandled capture should not leave a procevent:macro check wake"
+pass "fm-procevent.sh arm, start, autohandle, and retire work end-to-end"
+
+# 5. Key redaction: a 401/500 error echoing the key is redacted
+wrong_home=$(make_home wrong-key)
+printf 'MACRO_API_KEY="mak_WRONGsecret999"\n' > "$wrong_home/.env"
+FM_HOME="$wrong_home" bash "$HOLD" hold t-redact --reason "Redact test" --title "Redact" --repo alpha >/dev/null
+mkdir -p "$wrong_home/state/macro-mirror"
+printf '{"schema":"fm-macro-mirror.v1","tasks":{"t-redact":{"macro_id":"doc-redact","pushed":null}}}\n' \
+  > "$wrong_home/state/macro-mirror/tasks.json"
+err_out=$(FM_MACRO_API_BASE="http://127.0.0.1:$port" FM_HOME="$wrong_home" timeout 15 bash "$MACRO_ADAPTER" poll --interval 1 --once 2>&1 >/dev/null || true)
+[[ "$err_out" != *"mak_WRONGsecret999"* ]] || fail "API key leaked into stderr: $err_out"
+pass "MACRO_API_KEY is never leaked in error output"
+
+stub_stop
+printf 'FM_TEST_COMPLETE\n'

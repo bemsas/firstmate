@@ -1153,6 +1153,8 @@ The command is read-only: it makes no network calls and writes no file.
 It defaults to a dry run that prints the planned creates and updates and sends nothing; `--push` sends them.
 A push reads the captain's Macro user API key only from `MACRO_API_KEY` in this home's `.env`, never prints, logs, or stores it, and redacts it from error output; with no key it stops with "Macro key not configured" and sends nothing.
 It keeps the item-to-task id mapping under `state/macro-mirror/`, so a repeat run with nothing changed sends nothing, and it never deletes a Macro task or reads anything back into Firstmate.
+`bin/fm-procevent-macro.sh arm` registers a `bin/fm-procevent.sh` source that listens for comments on mirrored held tasks and feeds them into `bin/fm-captain-hold.sh answers --source macro`, with a periodic re-read because the comment stream has no replay.
+Releasing held work stays attended-only, and [`bin/fm-procevent-macro.sh --help`](../bin/fm-procevent-macro.sh) owns the stream, re-read, deduplication, and endpoint mechanics.
 Known limitation: if Macro commits a create but its response is lost, the next push can create a duplicate task; delete the extra task in Macro by hand.
 An item is sent only when its project appears in both the export's project list and this home's `config/macro-mirror` allowlist; a missing or empty config allowlist plans nothing, including for `--input` exports.
 [`bin/fm-macro-mirror.sh --help`](../bin/fm-macro-mirror.sh) owns the state-to-status mapping, the endpoints, the mapping schema, and the exit codes.
@@ -3975,7 +3977,7 @@ TYPESAFE_API_KEY=       # typesafe dispatch key, from the environment, .env, or 
 TYPESAFE_BASE=          # optional TypeSafe base; see "Typed dispatch resolution"
 OPENROUTER_API_KEY=     # OpenRouter dispatch key, from the environment, .env, or the declared credential source
 OPENAI_API_KEY=         # OpenAI dispatch key, from the environment or .env
-MACRO_API_KEY=          # Macro user API key (mak_) for bin/fm-macro-mirror.sh --push, from .env only ("Macro mirror")
+MACRO_API_KEY=          # Macro user API key (mak_) for bin/fm-macro-mirror.sh --push and bin/fm-procevent-macro.sh, from .env only ("Macro mirror")
 FM_MACRO_API_BASE=https://gateway.macro.com/dss   # accepts only this exact Macro API base (optional trailing slash) or loopback (http or https)
 FMX_DISCORD_REPLY_MAX_CHARS=1900   # Discord reply per-message split budget; values below 50 clamp to 50, values above 2000 reset to 1900
 FMX_X_THREAD_MAX=25     # maximum messages in one auto-split reply thread
