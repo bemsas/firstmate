@@ -591,7 +591,7 @@ cmd_handle() {
       for i in "${!comment_tasks[@]}"; do
         if [ "${consumed[$i]}" = 0 ] && [ "${comment_tasks[$i]}" = "$outcome_task" ]; then
           index=$i
-          consumed[$i]=1
+          consumed[i]=1
           break
         fi
       done
