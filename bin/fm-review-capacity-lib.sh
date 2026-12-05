@@ -28,7 +28,8 @@
 # recovery path for a task that already exists, so it continues an existing
 # pull request without being refused. A scout promoted in place by
 # bin/fm-promote.sh does not pass through fm-spawn's fresh admission and is not
-# judged either.
+# judged either. A task naming exactly one observed open target PR in its
+# task body is a fix round and does not reserve another queue place.
 #
 # Declaration: config/review-capacity in the local root Firstmate home (the same
 # directory config/project-capacity is read from; fm_project_capacity_config_dir
@@ -321,6 +322,32 @@ fm_review_capacity_record_sources() {  # <record-text> <target>
   esac
 }
 
+# An open target PR explicitly named in the task body identifies a fix round.
+# Require exactly one target PR reference: multiple references are ambiguous. An absent,
+# unreadable, or unobserved brief never grants an exemption.
+fm_review_capacity_fix_pr() {  # <brief> <target> <observed>
+  local brief=$1 target=$2 observed=$3 urls entry num url found=''
+  FM_REVIEW_FIX_PR=''
+  [ "$observed" -eq 0 ] && [ -r "$brief" ] || return 1
+  urls=$(awk '/^# Task[[:space:]]*$/ { in_task=1; next } /^# / { if (in_task) exit } in_task { print }' "$brief" |
+    grep -Eio 'https://[a-z0-9._-]+/[a-z0-9._-]+/[a-z0-9._-]+/pull/[0-9]+' | tr '[:upper:]' '[:lower:]' | sort -u) || return 1
+  while IFS= read -r url; do
+    case "$url" in
+      "https://$target/pull/"*)
+        [ -z "$found" ] || return 1
+        found=${url##*/}
+        ;;
+    esac
+  done <<< "$urls"
+  [ -n "$found" ] || return 1
+  for entry in $FM_REVIEW_INVENTORY; do
+    num=${entry%%:*}
+    [ "$num" != "$found" ] || break
+  done
+  [ "${num:-}" = "$found" ] || return 1
+  FM_REVIEW_FIX_PR=$found
+}
+
 # The machine-wide lock that serializes review-queue admission for one
 # publication target, in the local root home's state/ (fm_firstmate_root_home),
 # so clones with different origins that publish to one repository share it.
@@ -413,6 +440,11 @@ fm_review_capacity_judge() {  # <cap> <observed> <target> <prefixes> <first-stat
           all_keys="$all_keys$src:$branch "
           [ -z "$base" ] || keys="$keys$src:$base:$branch "
         done < <(fm_review_capacity_record_sources "$text" "$want")
+      fi
+      # A fix-round worker already has a place in the observed queue.
+      if fm_review_capacity_fix_pr "$(dirname "$state")/data/$id/brief.md" "$want" "$observed"; then
+        all_nums="$all_nums$FM_REVIEW_FIX_PR "
+        continue
       fi
       pr=$(fm_review_capacity_field "$text" pr)
       prnum=

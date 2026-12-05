@@ -2270,7 +2270,7 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 ## Review capacity (config/review-capacity)
 
 Firstmate's goal is landed pull requests, so it stops starting new publishing work for a project whose review queue is already full.
-Before a fresh ship that will open a GitHub pull request is launched, `bin/fm-spawn.sh` makes one bounded `gh-axi` read of the target repository's open pull requests and counts the project's open fleet pull requests that have no approving review, plus this machine's ship workers for the project that have not opened theirs yet.
+Before a fresh ship that will open a new GitHub pull request is launched, `bin/fm-spawn.sh` makes one bounded `gh-axi` read of the target repository's open pull requests and counts the project's open fleet pull requests that have no approving review, plus this machine's ship workers for the project that have not opened theirs yet.
 At the cap, which is 3 unless `config/review-capacity` says otherwise, the spawn launches nothing, creates no record, leaves the backlog item queued, prints one `deferred:` line naming the holders, and exits 75.
 The optional local, gitignored `config/review-capacity` lives in the machine's root Firstmate home next to `config/project-capacity` and uses exactly that file's format, one `<project-name> <cap>` line per project:
 
@@ -2284,9 +2284,9 @@ When GitHub reports a review decision for a pull request, `APPROVED` frees its p
 When GitHub reports no review decision, only an approval of the current head commit frees the place, draft or not, so a pull request whose only approval is of an older head commit holds it, on any base branch.
 A worker keeps its place when it reports its pull request ready: the place frees only when that pull request is approved, merged, or closed.
 Local workers count by the repository they publish to, so clones of one project with different origins share one queue, a worker that reports its pull request ready while the forge read is in flight keeps its place, and only a worker's own pull request stands in for it: the one it handed off, or before that the one from its own branch into its intended base branch.
-An unreadable, timed-out, or truncated forge read, or a repository with more open pull requests than one read lists, defers the spawn rather than admitting it on a count that may be low.
+An unreadable, timed-out, or truncated forge read defers the spawn, and an incomplete read defers a new pull request rather than admitting it on a count that may be low.
 A malformed or unreadable file refuses every fresh publishing ship until it is fixed.
-Only fresh no-mistakes and direct-PR ships whose publication target is a GitHub repository are judged; scouts, local-only ships, relaunches, Gerrit, Forgejo, and external-review projects, and local-path or non-GitHub remotes are not, and a relaunch remains the way to continue an existing pull request.
+Only fresh no-mistakes and direct-PR ships whose publication target is a GitHub repository are judged; scouts, local-only ships, relaunches, Gerrit, Forgejo, and external-review projects, and local-path or non-GitHub remotes are not, and a task naming exactly one observed open target pull request in its task body does not consume another place.
 A worker on another machine that has not opened its pull request yet is invisible to this count, so two machines spawning for one repository at the same moment can each take the last place.
 [`bin/fm-review-capacity-lib.sh`](../bin/fm-review-capacity-lib.sh) owns which spawns are judged, what holds a place, the forge read, and those limits.
 

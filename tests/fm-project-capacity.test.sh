@@ -921,6 +921,33 @@ test_review_capacity_defers_a_full_queue_without_leaving_anything_behind() {
   pass "a publishing ship at the review cap is deferred before any record, brief, endpoint, worktree, or backlog move exists; drafts, changes requested, and stale approvals hold places"
 }
 
+test_review_capacity_admits_existing_pr_fix() {
+  local case_dir out rc=0
+  case_dir=$(make_case review-fix task-fix task-new task-other)
+  github_target "$case_dir"
+  review_forge "$case_dir"
+  forge_answer "$case_dir" 3 "$(pr_node 11 fm/a false REVIEW_REQUIRED)" \
+    "$(pr_node 12 fm/b false REVIEW_REQUIRED)" "$(pr_node 13 fm/c false REVIEW_REQUIRED)"
+  perl -i -pe 's{^## Firstmate spec$}{## Firstmate spec\nFix https://github.com/acme/widget/pull/11}' "$case_dir/home/data/task-fix/brief.md"
+  out=$(FM_FAKE_GH_RC=1 review_spawn "$case_dir" task-fix "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a fix with an unobservable PR was admitted: $out"
+  rc=0
+  out=$(review_spawn "$case_dir" task-fix) || rc=$?
+  expect_code 0 "$rc" "fixing an open pull request at the cap was refused: $out"
+  rc=0
+  out=$(review_spawn "$case_dir" task-new "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a new pull request at the cap was admitted: $out"
+  perl -i -pe 's{^## Firstmate spec$}{## Firstmate spec\nSee https://github.com/acme/other/pull/11}' "$case_dir/home/data/task-other/brief.md"
+  rc=0
+  out=$(review_spawn "$case_dir" task-other "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a PR in a different repository was treated as the target: $out"
+  printf '%s\n' 'project 4' > "$case_dir/home/config/review-capacity"
+  rc=0
+  out=$(review_spawn "$case_dir" task-new) || rc=$?
+  expect_code 0 "$rc" "the fix round was counted again as unpublished work: $out"
+  pass "an observed fix is admitted at the cap without reserving another place; an unobservable fix and a new PR at the cap defer"
+}
+
 test_review_capacity_counts_unpublished_work_once() {
   local case_dir home out rc=0
   case_dir=$(make_case review-reserve task-c task-d)
@@ -1221,6 +1248,7 @@ test_host_gate_defers_an_overloaded_host_and_keeps_the_task_queued
 test_review_spawns_never_read_this_machines_load_or_memory
 test_review_capacity_admits_below_the_cap_with_one_bounded_call
 test_review_capacity_defers_a_full_queue_without_leaving_anything_behind
+test_review_capacity_admits_existing_pr_fix
 test_review_capacity_counts_unpublished_work_once
 test_review_capacity_keeps_places_across_handoff_heads_and_clones
 test_review_capacity_matches_exact_identity_and_reads_records_coherently
