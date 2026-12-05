@@ -366,6 +366,18 @@ test_unknown_candidate_does_not_represent_duplicate() {
   pass "unknown candidates never represent duplicates"
 }
 
+test_incomplete_candidate_base_is_unknown_before_forge() {
+  setup missing-base
+  forge github.com 31 OPEN "$H_PEND"
+  ticket "$HOME_DIR/state" no-base "$URL/31" "$H_PEND"
+  sed "s/,\"base\":\"$H_OLD\"//" "$HOME_DIR/state/no-base.refute.json" > "$T/no-base.json"
+  mv "$T/no-base.json" "$HOME_DIR/state/no-base.refute.json"
+  run_preview --
+  assert_equals unknown "$(disposition 'ticket no-base')" "a dispatch candidate without a base is incomplete"
+  assert_no_grep '/widget/31' "$LOG" "an incomplete candidate is rejected before forge lookup"
+  pass "incomplete candidates are unknown before forge lookup"
+}
+
 test_unusable_home_fails_without_its_path() {
   setup unusable
   RC=0
@@ -405,4 +417,5 @@ fm_test_run \
   test_receipts_count_only_what_acceptance_counts \
   test_numeric_repository_name_stays_a_string \
   test_unknown_candidate_does_not_represent_duplicate \
+  test_incomplete_candidate_base_is_unknown_before_forge \
   test_unusable_home_fails_without_its_path

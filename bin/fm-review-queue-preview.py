@@ -175,6 +175,8 @@ def ticket_candidates(state):
             candidate = ticket["candidate"]
             if ticket.get("reviewer") != reviewer or not isinstance(candidate, dict):
                 raise ValueError("ticket names another reviewer")
+            if not isinstance(candidate.get("base"), str) or not candidate["base"]:
+                raise ValueError("incomplete candidate")
             rows.append({"source": source, "pr": candidate.get("pr"), "head": candidate.get("head"),
                          "base": json.dumps(candidate.get("base"), sort_keys=True, separators=(",", ":")),
                          "candidate": canonical(candidate), "retired": retired(state.parent, reviewer)})
