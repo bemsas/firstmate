@@ -662,6 +662,23 @@ class InterruptedAfterFirstCommit(Fixture):
         self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
         self.assert_delivered_once()
 
+    def test_torn_resume_keeps_a_sender_copy_whose_dependency_reason_changed(self):
+        self.main.write_text(self.main.read_text().replace(
+            "- [ ] cut-item - synthetic routed work (repo: sample)",
+            "- [ ] dep-item - routed blocker (repo: sample)\n"
+            "- [ ] cut-item - synthetic routed work (repo: sample) blocked-by: dep-item - original reason"))
+        self.kill_after_staging(torn=True, keys=("dep-item", "cut-item"))
+        newer = "- [ ] cut-item - synthetic routed work (repo: sample) blocked-by: dep-item - newer reason"
+        self.main.write_text(self.main.read_text().replace(
+            "blocked-by: dep-item - original reason", "blocked-by: dep-item - newer reason"))
+
+        result = self.run_cmd(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("differs from its pending outbox copy", result.stderr)
+        self.assertIn(newer, self.lines(self.main))
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events), "the newer dependency reason was discarded")
+
 
 if __name__ == "__main__":
     missing = [tool for tool in ("bash", "git", "jq", "tasks-axi") if not shutil.which(tool)]

@@ -755,10 +755,27 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
 
 # Print one item as tasks-axi parses it, so formatting tasks-axi normalizes on a
 # move (such as trailing header spaces) cannot read as a change. The derived
-# `blocked:` field and the file-specific help lines are dropped.
+# `blocked:` field and the file-specific help lines are dropped. `show` names
+# dependencies without their reasons, so the header's raw blocked-by text is
+# appended with whitespace runs collapsed, as a move renders it.
 backlog_key_canonical() { # <file> <key>
   tasks-axi show "$2" --file "$1" --backend markdown --full 2>/dev/null |
     awk '/^help/ { exit } /^  blocked: / { next } { print }'
+  awk -v key="$2" '
+    /^- \[[ x]\] / {
+      rest = $0
+      sub(/^- \[[ x]\] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id != key) next
+      deps = ""
+      if (match(rest, /blocked-by:.*/)) deps = substr(rest, RSTART)
+      gsub(/[ \t]+/, " ", deps)
+      sub(/ $/, "", deps)
+      print "  blocked-by-text: " deps
+      exit
+    }
+  ' "$1"
 }
 
 # A torn staging move leaves each sender copy Queued with the same content as
