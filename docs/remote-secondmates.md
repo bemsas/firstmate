@@ -656,7 +656,7 @@ For a remote route, the handoff takes these steps:
 3. `fm-backlog-receive.sh` atomically ingests every destination-absent key (a key the remote backlog does not already hold) under the remote backlog's own lock.
 
 The [`bin/fm-backlog-handoff.sh`](../bin/fm-backlog-handoff.sh) header owns remote outbox release after receipt and stable wake-correlation retry behavior.
-Bootstrap retries pending outboxes and wakes, cleaning any sender copy left by an interrupted staging move before delivery; the handoff script header owns the cleanup contract.
+Bootstrap retries pending outboxes and wakes; the handoff script header owns the interrupted-staging cleanup contract.
 Bootstrap emits `SECONDMATE_HANDOFF:` only when an outbox remains.
 There is no two-phase journal and no additional tasks-axi release requirement.
 
