@@ -302,10 +302,6 @@ def classify(rows, hosts, journal):
             observed[identity] = observe(pr)
         live = observed[identity]
         key = (identity, row["head"])
-        if row["retired"]:
-            first = seen.get(key + (row["candidate"],), row["source"])
-        else:
-            first = seen.setdefault(key + (row["candidate"],), row["source"])
         if live is not None and live["state"] != "OPEN":
             row.update(disposition="closed", reason=f"the pull request is {live['state'].lower()}")
         elif live is not None and live["head"] != row["head"]:
@@ -314,8 +310,6 @@ def classify(rows, hosts, journal):
             row.update(disposition="unknown", reason="a malformed review receipt names this pull request")
         elif journal is not None and (key + (row["base"],) in journal["native"] or key in journal["fixes"]):
             row.update(disposition="reviewed", reason="a review receipt already exists for this exact head")
-        elif first != row["source"]:
-            row.update(disposition="duplicate", reason=f"same candidate as {first}")
         elif journal is None:
             row.update(disposition="unknown", reason="the review verdict journal is not this home's own record")
         elif journal["undecodable"]:
@@ -323,7 +317,14 @@ def classify(rows, hosts, journal):
         elif live is None:
             row.update(disposition="unknown", reason="the live pull request state could not be read")
         else:
-            row.update(disposition="pending", reason="open on this head with no review yet")
+            duplicate_key = key + (row["candidate"],)
+            first = seen.get(duplicate_key)
+            if first is not None:
+                row.update(disposition="duplicate", reason=f"same candidate as {first}")
+            else:
+                row.update(disposition="pending", reason="open on this head with no review yet")
+                if not row["retired"]:
+                    seen[duplicate_key] = row["source"]
     return rows
 
 

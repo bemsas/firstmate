@@ -353,6 +353,19 @@ test_numeric_repository_name_stays_a_string() {
   pass "a numeric repository name stays a GraphQL string"
 }
 
+test_unknown_candidate_does_not_represent_duplicate() {
+  setup unreadable-journal
+  forge github.com 30 OPEN "$H_PEND"
+  ticket "$HOME_DIR/state" first "$URL/30" "$H_PEND"
+  ticket "$HOME_DIR/state" second "$URL/30" "$H_PEND"
+  printf '{}\n' > "$HOME_DIR/state/review-verdicts.jsonl"
+  chmod 666 "$HOME_DIR/state/review-verdicts.jsonl"
+  run_preview --
+  assert_equals unknown "$(disposition 'ticket first')" "the first candidate has an unreadable journal"
+  assert_equals unknown "$(disposition 'ticket second')" "an unknown candidate never makes a later row a duplicate"
+  pass "unknown candidates never represent duplicates"
+}
+
 test_unusable_home_fails_without_its_path() {
   setup unusable
   RC=0
@@ -391,4 +404,5 @@ fm_test_run \
   test_retired_reviewer_never_represents_a_duplicate \
   test_receipts_count_only_what_acceptance_counts \
   test_numeric_repository_name_stays_a_string \
+  test_unknown_candidate_does_not_represent_duplicate \
   test_unusable_home_fails_without_its_path
