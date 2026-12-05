@@ -64,9 +64,10 @@
 # original batch is retried, so it cannot discard wake intent for work that
 # already moved. No two-phase journal exists.
 # Before any delivery, a named handoff and --resume-pending alike remove each
-# byte-identical sender copy of an outbox item left by a torn staging move, so
-# automatic recovery leaves exactly one queued record; a sender record that
-# reuses an outbox id with other content stops delivery and is kept. If that
+# Queued sender copy of an outbox item with the same content, left by a torn
+# staging move, so automatic recovery leaves exactly one queued record; a sender
+# record that reuses an outbox id with other content or is no longer Queued
+# stops delivery and is kept. If that
 # removal is refused because
 # the killed move left the sender backlog lock behind, a lock whose holder is
 # provably dead is removed once and the removal retried
@@ -752,38 +753,37 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
   printf '%s\n' "$receive_out"
 }
 
-# Print one item's header line and its indented body, without trailing blanks.
-backlog_key_block() { # <file> <key>
-  awk -v key="$2" '
-    /^- \[[ x]\] / {
-      if (capturing) exit
-      rest = $0
-      sub(/^- \[[ x]\] +/, "", rest)
-      id = rest
-      sub(/[ \t].*/, "", id)
-      if (id == key) { capturing = 1; print; next }
-    }
-    capturing && /^  / { while (blanks > 0) { print ""; blanks-- } print; next }
-    capturing && /^[[:space:]]*$/ { blanks++; next }
-    capturing { exit }
-  ' "$1"
+# Print one item as tasks-axi parses it, so formatting tasks-axi normalizes on a
+# move (such as trailing header spaces) cannot read as a change. The derived
+# `blocked:` field and the file-specific help lines are dropped.
+backlog_key_canonical() { # <file> <key>
+  tasks-axi show "$2" --file "$1" --backend markdown --full 2>/dev/null |
+    awk '/^help/ { exit } /^  blocked: / { next } { print }'
 }
 
-# A torn staging move leaves each sender copy byte-identical to its outbox
-# item. Only such copies are removed, together in one tasks-axi move into a
-# discarded scratch backlog, so a closed dependency set leaves at once while a
-# retained sender task that depends on one still refuses the whole cleanup. A
-# sender record that reuses an outbox id with different content is never
-# touched: cleanup and delivery stop with the outbox preserved.
+# A torn staging move leaves each sender copy Queued with the same content as
+# its outbox item, as tasks-axi parses both. Only such copies are removed,
+# together in one tasks-axi move into a discarded scratch backlog, so a closed
+# dependency set leaves at once while a retained sender task that depends on one
+# still refuses the whole cleanup. A sender record that reuses an outbox id with
+# other content, or that is no longer Queued on either side, is never touched:
+# cleanup and delivery stop with the outbox preserved. A sender edit landing
+# between this comparison and the move is a known limit: closing it needs the
+# sender backlog lock held across both steps.
 remove_interrupted_source_duplicates() { # <outbox> <keys...>
-  local outbox=$1 key scratch mv_out rc=0
+  local outbox=$1 key scratch mv_out rc=0 out_section main_section main_task
   local -a dups
   shift
   dups=()
   for key in "$@"; do
-    backlog_key_section "$outbox" "$key" >/dev/null 2>&1 || continue
-    backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1 || continue
-    if [ "$(backlog_key_block "$MAIN_BACKLOG" "$key")" != "$(backlog_key_block "$outbox" "$key")" ]; then
+    out_section=$(backlog_key_section "$outbox" "$key" 2>/dev/null) || continue
+    main_section=$(backlog_key_section "$MAIN_BACKLOG" "$key" 2>/dev/null) || continue
+    if [ "$main_section" != '## Queued' ] || [ "$out_section" != '## Queued' ]; then
+      echo "error: sender backlog item $key is in $main_section, not a Queued copy of its pending outbox item; it was left in place and nothing was delivered; outbox remains authoritative at $outbox" >&2
+      return 1
+    fi
+    main_task=$(backlog_key_canonical "$MAIN_BACKLOG" "$key")
+    if [ -z "$main_task" ] || [ "$main_task" != "$(backlog_key_canonical "$outbox" "$key")" ]; then
       echo "error: sender backlog item $key differs from its pending outbox copy; it was left in place and nothing was delivered; outbox remains authoritative at $outbox" >&2
       return 1
     fi

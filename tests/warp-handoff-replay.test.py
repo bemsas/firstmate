@@ -639,6 +639,29 @@ class InterruptedAfterFirstCommit(Fixture):
         self.assertFalse(self.outbox.exists())
         self.assertEqual(1, self.count(self.main, "kept-item"))
 
+    def test_torn_resume_keeps_a_sender_copy_that_is_already_in_flight(self):
+        self.kill_after_staging(torn=True)
+        line = "- [ ] cut-item - synthetic routed work (repo: sample)"
+        text = self.main.read_text().replace(line + "\n", "")
+        self.main.write_text(text.replace("## In flight\n", f"## In flight\n{line}\n", 1))
+
+        result = self.run_cmd(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("not a Queued copy", result.stderr)
+        self.assertEqual(["## In flight", line], self.lines(self.main)[:2])
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events), "work left this home while it was in flight")
+
+    def test_torn_resume_accepts_a_header_that_staging_normalized(self):
+        self.main.write_text(self.main.read_text().replace(
+            "synthetic routed work (repo: sample)\n", "synthetic routed work (repo: sample)   \n"))
+        self.kill_after_staging(torn=True)
+        self.assertIn("- [ ] cut-item - synthetic routed work (repo: sample)   ", self.lines(self.main))
+        self.assertNotIn("- [ ] cut-item - synthetic routed work (repo: sample)   ", self.lines(self.outbox))
+
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assert_delivered_once()
+
 
 if __name__ == "__main__":
     missing = [tool for tool in ("bash", "git", "jq", "tasks-axi") if not shutil.which(tool)]
