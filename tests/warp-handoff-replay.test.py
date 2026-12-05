@@ -501,7 +501,7 @@ class InterruptedAfterFirstCommit(Fixture):
             sys.exit(status)
         """)
 
-    def kill_after_staging(self, torn):
+    def kill_after_staging(self, torn, keys=("cut-item",)):
         """Run the handoff and SIGKILL it as soon as the outbox move has persisted."""
         real = shutil.which("tasks-axi")
         before = self.main.read_bytes()
@@ -526,14 +526,14 @@ class InterruptedAfterFirstCommit(Fixture):
             sys.exit(result)
         """)
         interrupted = self.run_cmd(
-            BIN / "fm-backlog-handoff.sh", "replay-mate", "cut-item",
+            BIN / "fm-backlog-handoff.sh", "replay-mate", *keys,
             PATH=f"{crash}{os.pathsep}{self.env['PATH']}", REPLAY_RUNNER=str(os.getpid()),
         )
         self.assertEqual(-signal.SIGKILL, interrupted.returncode, interrupted.stderr)
 
     def abandon_sender_lock(self):
         """Leave the lock a killed tasks-axi would: its pid is dead and it is past the stale age."""
-        dead = subprocess.Popen(["true"])
+        dead = subprocess.Popen([sys.executable, "-c", ""])
         dead.wait()
         lock = Path(f"{self.main}.lock")
         lock.write_text(f"{dead.pid}:abandoned:0:1\n")
@@ -607,6 +607,37 @@ class InterruptedAfterFirstCommit(Fixture):
         self.assert_delivered_once()
         self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
         self.assert_delivered_once()
+
+    def test_torn_resume_never_deletes_a_newer_record_that_reuses_the_id(self):
+        self.kill_after_staging(torn=True)
+        newer = "- [ ] cut-item - a newer record that reuses the id (repo: sample)"
+        self.main.write_text(self.main.read_text().replace(
+            "- [ ] cut-item - synthetic routed work (repo: sample)", newer))
+
+        result = self.run_cmd(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("differs from its pending outbox copy", result.stderr)
+        self.assertIn(newer, self.lines(self.main))
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events), "work left this home despite the conflict")
+
+    def test_torn_resume_removes_a_closed_dependency_cycle(self):
+        self.main.write_text(
+            "## In flight\n\n## Queued\n"
+            "- [ ] cycle-a - first half of a closed set (repo: sample) blocked-by: cycle-b - waits\n"
+            "- [ ] cycle-b - second half of a closed set (repo: sample) blocked-by: cycle-a - waits\n"
+            "- [ ] kept-item - stays with the sender (repo: sample)\n\n## Done\n"
+        )
+        self.kill_after_staging(torn=True, keys=("cycle-a", "cycle-b"))
+        for key in ("cycle-a", "cycle-b"):
+            self.assertEqual((1, 1, 0), (self.count(self.main, key), self.count(self.outbox, key),
+                                         self.count(self.destination, key)))
+
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        for key in ("cycle-a", "cycle-b"):
+            self.assertEqual((0, 1), (self.count(self.main, key), self.count(self.destination, key)))
+        self.assertFalse(self.outbox.exists())
+        self.assertEqual(1, self.count(self.main, "kept-item"))
 
 
 if __name__ == "__main__":

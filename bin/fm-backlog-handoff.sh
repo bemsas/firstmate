@@ -63,9 +63,11 @@
 # requested-key batch; an unrelated handoff to that mate refuses until the
 # original batch is retried, so it cannot discard wake intent for work that
 # already moved. No two-phase journal exists.
-# Before any delivery, a named handoff and --resume-pending alike remove a
-# sender copy of an outbox item left by a torn staging move, so automatic
-# recovery leaves exactly one queued record. If that removal is refused because
+# Before any delivery, a named handoff and --resume-pending alike remove each
+# byte-identical sender copy of an outbox item left by a torn staging move, so
+# automatic recovery leaves exactly one queued record; a sender record that
+# reuses an outbox id with other content stops delivery and is kept. If that
+# removal is refused because
 # the killed move left the sender backlog lock behind, a lock whose holder is
 # provably dead is removed once and the removal retried
 # (fm_tasks_axi_remove_dead_lock in bin/fm-tasks-axi-lib.sh owns that proof).
@@ -750,36 +752,62 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
   printf '%s\n' "$receive_out"
 }
 
+# Print one item's header line and its indented body, without trailing blanks.
+backlog_key_block() { # <file> <key>
+  awk -v key="$2" '
+    /^- \[[ x]\] / {
+      if (capturing) exit
+      rest = $0
+      sub(/^- \[[ x]\] +/, "", rest)
+      id = rest
+      sub(/[ \t].*/, "", id)
+      if (id == key) { capturing = 1; print; next }
+    }
+    capturing && /^  / { while (blanks > 0) { print ""; blanks-- } print; next }
+    capturing && /^[[:space:]]*$/ { blanks++; next }
+    capturing { exit }
+  ' "$1"
+}
+
+# A torn staging move leaves each sender copy byte-identical to its outbox
+# item. Only such copies are removed, together in one tasks-axi move into a
+# discarded scratch backlog, so a closed dependency set leaves at once while a
+# retained sender task that depends on one still refuses the whole cleanup. A
+# sender record that reuses an outbox id with different content is never
+# touched: cleanup and delivery stop with the outbox preserved.
 remove_interrupted_source_duplicates() { # <outbox> <keys...>
-  local outbox=$1 key progress remaining pass=0 lock_recovered=0
+  local outbox=$1 key scratch mv_out rc=0
+  local -a dups
   shift
-  while :; do
-    remaining=0
-    progress=0
-    for key in "$@"; do
-      backlog_key_section "$outbox" "$key" >/dev/null 2>&1 || continue
-      if backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1; then
-        remaining=$((remaining + 1))
-        if tasks-axi rm "$key" --file "$MAIN_BACKLOG" --backend markdown >/dev/null 2>&1; then
-          progress=$((progress + 1))
-        fi
-      fi
-    done
-    [ "$remaining" -gt 0 ] || return 0
+  dups=()
+  for key in "$@"; do
+    backlog_key_section "$outbox" "$key" >/dev/null 2>&1 || continue
+    backlog_key_section "$MAIN_BACKLOG" "$key" >/dev/null 2>&1 || continue
+    if [ "$(backlog_key_block "$MAIN_BACKLOG" "$key")" != "$(backlog_key_block "$outbox" "$key")" ]; then
+      echo "error: sender backlog item $key differs from its pending outbox copy; it was left in place and nothing was delivered; outbox remains authoritative at $outbox" >&2
+      return 1
+    fi
+    dups+=("$key")
+  done
+  [ "${#dups[@]}" -gt 0 ] || return 0
+  scratch=$(
+    umask 077
+    mktemp -d "${TMPDIR:-/tmp}/fm-handoff-duplicates.XXXXXX"
+  ) || return 1
+  seed_backlog_scaffold "$scratch/backlog.md"
+  if ! mv_out=$(tasks-axi mv "${dups[@]}" --file "$MAIN_BACKLOG" --to "$scratch/backlog.md" --backend markdown 2>&1); then
     # The kill that tore the staging move can also leave tasks-axi's sender
     # lock behind; recover it once, only when its holder is provably dead.
-    if [ "$progress" -eq 0 ] && [ "$lock_recovered" -eq 0 ] &&
-      fm_tasks_axi_remove_dead_lock "$MAIN_BACKLOG.lock"; then
-      lock_recovered=1
-      continue
-    fi
-    [ "$progress" -gt 0 ] || {
+    if ! fm_tasks_axi_remove_dead_lock "$MAIN_BACKLOG.lock" ||
+      ! mv_out=$(tasks-axi mv "${dups[@]}" --file "$MAIN_BACKLOG" --to "$scratch/backlog.md" --backend markdown 2>&1); then
+      [ -z "$mv_out" ] || printf '%s\n' "$mv_out" >&2
       echo "error: could not complete interrupted source removal; outbox remains authoritative at $outbox" >&2
-      return 1
-    }
-    pass=$((pass + 1))
-    [ "$pass" -le "$#" ] || return 1
-  done
+      rc=1
+    fi
+  fi
+  rm -f -- "$scratch/backlog.md" "$scratch/backlog.md.lock"
+  rmdir -- "$scratch" 2>/dev/null || true
+  return "$rc"
 }
 
 remote_handoff() { # <secondmate-id> <keys...>
@@ -858,8 +886,8 @@ remote_handoff() { # <secondmate-id> <keys...>
     fi
   fi
   # A hard local kill can land tasks-axi's target persist before its source
-  # persist. The outbox is already authoritative in that state, so converge by
-  # deleting only duplicates that tasks-axi itself confirms are dependency-safe.
+  # persist. The outbox is already authoritative in that state;
+  # remote_deliver_outbox converges through remove_interrupted_source_duplicates.
   remote_deliver_outbox "$id" "$outbox" || return 1
   echo "handed off ${#requested[@]} item(s) to remote secondmate $id: ${requested[*]}"
   [ "${#already[@]}" -eq 0 ] || echo "  already staged (recovered): ${already[*]}"
