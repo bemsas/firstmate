@@ -1,0 +1,7 @@
+review queue preview at 2026-12-05T13:46:47Z (dry run; nothing launched)
+closed     ticket closed-17  https://github.com/bemsas/firstmate/pull/17  867ba42b7519  the pull request is closed
+pending    ticket duplicate-41  https://github.com/bemsas/firstmate/pull/41  953cb3edf349  open on this head with no review yet
+duplicate  ticket pending-41  https://github.com/bemsas/firstmate/pull/41  953cb3edf349  same pull request and head as ticket duplicate-41
+reviewed   ticket reviewed-23  https://github.com/bemsas/firstmate/pull/23  bc2817d28733  a review receipt already exists for this exact head
+superseded ticket superseded-19  https://github.com/bemsas/firstmate/pull/19  111111111111  the pull request has moved to a newer head
+total 5: skip 4, pending 1, unknown 0
