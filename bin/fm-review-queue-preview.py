@@ -74,9 +74,9 @@ URL = re.compile(
     r"/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)")
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-         "{pullRequest(number:$number){state isDraft headRefOid}}}")
+         "{pullRequest(number:$number){state headRefOid}}}")
 JQ = ('.data.repository.pullRequest | "fm-review-pr state=\\(.state // "")'
-      ' draft=\\(.isDraft) head=\\(.headRefOid // "")"')
+      ' head=\\(.headRefOid // "")"')
 FORGE_TIMEOUT = 20
 
 
@@ -206,7 +206,7 @@ def read_journal(state, hosts):
 
 
 def observe(pr):
-    """One read-only query for a pull request's state, draft flag and live head; None when unknown."""
+    """One read-only query for a pull request's state and live head; None when unknown."""
     env = {**os.environ, "GH_HOST": pr["host"]}
     try:
         result = subprocess.run(
@@ -219,22 +219,20 @@ def observe(pr):
         return None
     if result.returncode != 0 or "  truncated: false" not in result.stdout.splitlines():
         return None
-    bodies = re.findall(r'^  body: "?fm-review-pr state=(\S*) draft=(\S*) head=(\S*?)"?$',
+    bodies = re.findall(r'^  body: "?fm-review-pr state=(\S*) head=(\S*?)"?$',
                         result.stdout, re.MULTILINE)
     if len(bodies) != 1:
         return None
-    state, draft, head = bodies[0]
-    if state not in ("OPEN", "CLOSED", "MERGED") or draft not in ("true", "false") or not SHA.fullmatch(head):
+    state, head = bodies[0]
+    if state not in ("OPEN", "CLOSED", "MERGED") or not SHA.fullmatch(head):
         return None
-    return {"state": state, "draft": draft == "true", "head": head}
+    return {"state": state, "head": head}
 
 
 def classify(rows, hosts, journal):
     seen = {}
     observed = {}
     for row in rows:
-        row.setdefault("live_head", None)
-        row.setdefault("draft", None)
         if "invalid" in row:
             row.update(disposition="unknown", reason=row.pop("invalid"))
             continue
@@ -249,8 +247,6 @@ def classify(rows, hosts, journal):
         live = observed[identity]
         key = (identity, row["head"])
         first = seen.setdefault(key, row["source"])
-        if live is not None:
-            row.update(live_head=live["head"], draft=live["draft"])
         if live is not None and live["state"] != "OPEN":
             row.update(disposition="closed", reason=f"the pull request is {live['state'].lower()}")
         elif live is not None and live["head"] != row["head"]:

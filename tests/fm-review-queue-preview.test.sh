@@ -56,17 +56,17 @@ done
 printf 'GH_HOST=%s %s %s/%s/%s %s\n' "\${GH_HOST:-}" "\$1 \$2" "\$owner" "\$name" "\$number" "\$query" >> '$LOG'
 fixture='$FORGE'/"\${GH_HOST:-}_\${owner}_\${name}_\${number}"
 [ -f "\$fixture" ] || exit 1
-read -r state draft head < "\$fixture"
-printf 'api_response:\n  body: fm-review-pr state=%s draft=%s head=%s\n  truncated: false\n' "\$state" "\$draft" "\$head"
+read -r state head < "\$fixture"
+printf 'api_response:\n  body: fm-review-pr state=%s head=%s\n  truncated: false\n' "\$state" "\$head"
 SH
   chmod +x "$fakebin/gh-axi"
   PATH_FAKE="$fakebin:$PATH"
   : > "$LOG"
 }
 
-# forge <host> <number> <state> <draft> <head>
+# forge <host> <number> <state> <head>
 forge() {
-  printf '%s %s %s\n' "$3" "$4" "$5" > "$FORGE/$1_acme_widget_$2"
+  printf '%s %s\n' "$3" "$4" > "$FORGE/$1_acme_widget_$2"
 }
 
 # ticket <state-dir> <reviewer> <pr-url> <head>
@@ -97,10 +97,10 @@ disposition() {
 
 test_each_disposition_from_pending_dispatch_records() {
   setup dispositions
-  forge github.com 1 CLOSED false "$H_PEND"
-  forge github.com 2 OPEN false "$H_NEW"
-  forge github.com 3 OPEN false "$H_DONE"
-  forge github.com 4 OPEN true "$H_PEND"
+  forge github.com 1 CLOSED "$H_PEND"
+  forge github.com 2 OPEN "$H_NEW"
+  forge github.com 3 OPEN "$H_DONE"
+  forge github.com 4 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" a-closed "$URL/1" "$H_PEND"
   ticket "$HOME_DIR/state" b-superseded "$URL/2" "$H_OLD"
   ticket "$HOME_DIR/state" c-reviewed "$URL/3" "$H_DONE"
@@ -123,7 +123,7 @@ test_each_disposition_from_pending_dispatch_records() {
 
 test_preview_is_read_only() {
   setup read-only
-  forge github.com 4 OPEN false "$H_PEND"
+  forge github.com 4 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" pending "$URL/4" "$H_PEND"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/9\",\"head\":\"$H_DONE\",\"verdict\":\"merge\",\"reviewer\":\"rv\"}"
   local before after
@@ -143,7 +143,7 @@ test_preview_is_read_only() {
 
 test_selected_home_boundary_is_never_crossed() {
   setup boundary
-  forge github.com 4 OPEN false "$H_PEND"
+  forge github.com 4 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" pending "$URL/4" "$H_PEND"
   # The other home holds a receipt, its own ticket, and a repository that
   # would block any reader that followed a recorded project into it.
@@ -177,7 +177,7 @@ test_selected_home_boundary_is_never_crossed() {
 
 test_ambient_tasks_axi_config_is_never_read() {
   setup ambient
-  forge github.com 4 OPEN false "$H_PEND"
+  forge github.com 4 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" pending "$URL/4" "$H_PEND"
   # Any reader of ambient tasks-axi configuration would block on these FIFOs.
   mkdir -p "$T/ambient/.tasks-axi" "$T/ambient/.config/tasks-axi"
@@ -190,8 +190,8 @@ test_ambient_tasks_axi_config_is_never_read() {
 
 test_forge_host_is_pinned_and_selected_home_authorized() {
   setup host
-  forge github.com 4 OPEN false "$H_PEND"
-  forge github.enterprise.test 7 OPEN false "$H_PEND"
+  forge github.com 4 OPEN "$H_PEND"
+  forge github.enterprise.test 7 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" public "$URL/4" "$H_PEND"
   ticket "$HOME_DIR/state" enterprise "https://github.enterprise.test/acme/widget/pull/7" "$H_PEND"
   printf 'github.enterprise.test\n' > "$MATE/config/github-hosts"
@@ -216,22 +216,22 @@ test_forge_host_is_pinned_and_selected_home_authorized() {
 
 test_receipt_contract_and_unknown_live_head() {
   setup receipts
-  forge github.com 4 OPEN false "$H_PEND"
-  forge github.com 6 OPEN false "$H_PEND"
-  forge github.com 8 OPEN false null
+  forge github.com 4 OPEN "$H_PEND"
+  forge github.com 6 OPEN "$H_PEND"
+  forge github.com 8 OPEN null
   ticket "$HOME_DIR/state" hollow "$URL/4" "$H_PEND"
   ticket "$HOME_DIR/state" native "$URL/6" "$H_PEND"
   ticket "$HOME_DIR/state" nohead "$URL/8" "$H_PEND"
-  forge github.com 10 OPEN false "$H_PEND"
+  forge github.com 10 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" noevent "$URL/10" "$H_PEND"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/10\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":{\"pr\":\"$URL/10\",\"head\":\"$H_PEND\"},\"event\":\"\"}}"
   printf 'github.old.test\n' > "$HOME_DIR/config/github-hosts"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/4\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{}}"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/6\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":{\"pr\":\"$URL/6\",\"head\":\"$H_PEND\"},\"event\":\"$EVENT\"}}"
   receipt "$HOME_DIR/state" "{\"pr\":\"https://github.old.test/acme/widget/pull/888\",\"head\":\"$H_DONE\",\"reviewer\":\"rv\",\"verdict\":\"fix\"}"
-  forge github.com 12 OPEN false "$H_PEND"
+  forge github.com 12 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" unrelated "$URL/12" "$H_PEND"
-  forge github.com 14 OPEN false "$H_PEND"
+  forge github.com 14 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" conflict "$URL/14" "$H_PEND"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\"}"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"maybe\"}"
@@ -250,7 +250,7 @@ test_receipt_contract_and_unknown_live_head() {
 
 test_pull_request_identity_ignores_url_casing() {
   setup identity
-  forge github.com 4 OPEN false "$H_PEND"
+  forge github.com 4 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" first 'https://GitHub.com/Acme/Widget/pull/4' "$H_PEND"
   ticket "$HOME_DIR/state" second 'https://github.com/acme/widget/pull/4' "$H_PEND"
   run_preview --
