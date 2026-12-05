@@ -14,7 +14,8 @@ Each pending review gets exactly one disposition, first match wins:
   closed      the pull request is no longer open (closed or merged)
   superseded  the pull request's live head is not the pending review's head
   reviewed    the selected home's verdict journal already holds a valid review
-              receipt for this exact pull request and head
+              receipt for this exact pull request and head, and no malformed
+              receipt names that same pull request and head
   duplicate   an earlier pending review in this list has the same pull request
               and head
   pending     open, still on that head, not yet reviewed: worth a review
@@ -46,11 +47,13 @@ writes and bin/fm-done-acceptance.py journal_rows validates: an ordinary row
 {pr, head, verdict merge|fix, reviewer} or a native refute row whose refute
 object pins a candidate with the same pull request and head and a sha256 event.
 A row naming the exact pull request and head that fails that contract makes
-the pending review unknown; rows for other pull requests or hosts never affect
-it, and an undecodable line leaves only otherwise-undecided reviews unknown.
+the pending review unknown, even beside a valid receipt for that head; rows for
+other pull requests, or for hosts the selected home does not allow, never
+affect it, and only an undecodable line leaves otherwise-undecided reviews
+unknown.
 
 Exit: 0 preview printed (rows may be unknown), 1 the selected home's state is
-unusable, 2 usage error.
+missing or cannot be listed, 2 usage error.
 """
 
 import json
@@ -120,12 +123,13 @@ def allowed_hosts(home):
 
 
 def parse_url(url, hosts):
+    """Parse a GitHub pull request identity; hosts=None identifies it without authorizing its host."""
     match = URL.fullmatch(url) if isinstance(url, str) else None
     if not match or "--" in match[2] or match[3] in (".", ".."):
         return None
     host, owner, repo, number = match.groups()
     host = host.lower()
-    if host not in hosts:
+    if hosts is not None and host not in hosts:
         return None
     return {"host": host, "owner": owner.lower(), "repo": repo.lower(), "number": number}
 
@@ -136,7 +140,11 @@ def pr_identity(pr):
 
 def ticket_candidates(state):
     rows = []
-    for path in sorted(state.glob("*.refute.json")):
+    try:
+        names = os.listdir(state)
+    except OSError as error:
+        raise Unusable() from error
+    for path in sorted(state / name for name in names if name.endswith(".refute.json")):
         reviewer = path.name[: -len(".refute.json")]
         source = f"ticket {reviewer}" if ID.fullmatch(reviewer) else "ticket (invalid name)"
         try:
@@ -183,11 +191,13 @@ def read_journal(state, hosts):
         except (ValueError, UnicodeDecodeError):
             undecodable = True
             continue
-        pr = parse_url(row.get("pr"), hosts) if isinstance(row, dict) else None
+        pr = parse_url(row.get("pr"), None) if isinstance(row, dict) else None
         head = row.get("head") if isinstance(row, dict) else None
         key = (pr_identity(pr), head) if pr is not None and isinstance(head, str) else None
         if key is None:
             undecodable = True
+        elif pr["host"] not in hosts:
+            continue
         elif receipt_valid(row):
             receipts.add(key)
         else:
@@ -245,14 +255,14 @@ def classify(rows, hosts, journal):
             row.update(disposition="closed", reason=f"the pull request is {live['state'].lower()}")
         elif live is not None and live["head"] != row["head"]:
             row.update(disposition="superseded", reason="the pull request has moved to a newer head")
+        elif journal is not None and key in journal[1]:
+            row.update(disposition="unknown", reason="a malformed review receipt names this exact head")
         elif journal is not None and key in journal[0]:
             row.update(disposition="reviewed", reason="a review receipt already exists for this exact head")
         elif first != row["source"]:
             row.update(disposition="duplicate", reason=f"same pull request and head as {first}")
         elif journal is None:
             row.update(disposition="unknown", reason="the review verdict journal is not this home's own record")
-        elif key in journal[1]:
-            row.update(disposition="unknown", reason="a malformed review receipt names this exact head")
         elif journal[2]:
             row.update(disposition="unknown", reason="the review verdict journal has undecodable rows")
         elif live is None:
@@ -295,7 +305,11 @@ def main(argv):
         print("error: the selected home has no usable state directory", file=sys.stderr)
         return 1
     observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    rows = ticket_candidates(state)
+    try:
+        rows = ticket_candidates(state)
+    except Unusable:
+        print("error: the selected home has no usable state directory", file=sys.stderr)
+        return 1
     hosts = allowed_hosts(home)
     rows = classify(rows, hosts, read_journal(state, hosts))
     if "--json" in argv:

@@ -229,8 +229,17 @@ test_receipt_contract_and_unknown_live_head() {
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/4\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{}}"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/6\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":{\"pr\":\"$URL/6\",\"head\":\"$H_PEND\"},\"event\":\"$EVENT\"}}"
   receipt "$HOME_DIR/state" "{\"pr\":\"https://github.old.test/acme/widget/pull/888\",\"head\":\"$H_DONE\",\"reviewer\":\"rv\",\"verdict\":\"fix\"}"
+  forge github.com 12 OPEN false "$H_PEND"
+  ticket "$HOME_DIR/state" unrelated "$URL/12" "$H_PEND"
+  forge github.com 14 OPEN false "$H_PEND"
+  ticket "$HOME_DIR/state" conflict "$URL/14" "$H_PEND"
+  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\"}"
+  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"maybe\"}"
   : > "$HOME_DIR/config/github-hosts"
   run_preview --
+  assert_equals pending "$(disposition 'ticket unrelated')" "a receipt for a host no longer allowed never poisons unrelated reviews"
+  assert_no_grep "github.old.test" "$LOG" "a receipt's disallowed host is never queried"
+  assert_equals unknown "$(disposition 'ticket conflict')" "a malformed receipt beside a valid one for the same head is unknown"
   assert_equals unknown "$(disposition 'ticket hollow')" "a refute receipt without its evidence is not a review"
   assert_equals unknown "$(disposition 'ticket noevent')" "a refute receipt without its event hash is not a review"
   assert_equals reviewed "$(disposition 'ticket native')" "a complete native refute receipt is a review"
@@ -266,6 +275,14 @@ test_unusable_home_fails_without_its_path() {
   env PATH="$PATH_FAKE" FM_HOME="$T/missing-home" python3 "$PREVIEW" > "$T/out" 2> "$T/err" || RC=$?
   expect_code 1 "$RC" "missing state directory"
   assert_no_grep "$T" "$T/err" "the error never prints the home path"
+  ticket "$HOME_DIR/state" hidden "$URL/4" "$H_PEND"
+  chmod 311 "$HOME_DIR/state"
+  RC=0
+  env PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" python3 "$PREVIEW" > "$T/out" 2> "$T/err" || RC=$?
+  chmod 755 "$HOME_DIR/state"
+  expect_code 1 "$RC" "a state directory that cannot be listed"
+  assert_no_grep "no pending reviews" "$T/out" "an unlistable queue is never reported as empty"
+  assert_no_grep "$T" "$T/err" "the listing error never prints the home path"
   RC=0
   env PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" python3 "$PREVIEW" --launch > /dev/null 2>&1 || RC=$?
   expect_code 2 "$RC" "unknown argument"
