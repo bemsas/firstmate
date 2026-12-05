@@ -65,7 +65,10 @@
 # already moved. No two-phase journal exists.
 # Before any delivery, a named handoff and --resume-pending alike remove a
 # sender copy of an outbox item left by a torn staging move, so automatic
-# recovery leaves exactly one queued record.
+# recovery leaves exactly one queued record. If that removal is refused because
+# the killed move left the sender backlog lock behind, a lock whose holder is
+# provably dead is removed once and the removal retried
+# (fm_tasks_axi_remove_dead_lock in bin/fm-tasks-axi-lib.sh owns that proof).
 # Every newly durable backlog delivery attempts one marked wake to the receiving
 # endpoint. A local route moves directly into the destination backlog, and a
 # missing or rejected local wake makes that command fail with the move intact so
@@ -741,7 +744,7 @@ remote_deliver_outbox() { # <secondmate-id> <outbox-path>
 }
 
 remove_interrupted_source_duplicates() { # <outbox> <keys...>
-  local outbox=$1 key progress remaining pass=0
+  local outbox=$1 key progress remaining pass=0 lock_recovered=0
   shift
   while :; do
     remaining=0
@@ -756,6 +759,13 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
       fi
     done
     [ "$remaining" -gt 0 ] || return 0
+    # The kill that tore the staging move can also leave tasks-axi's sender
+    # lock behind; recover it once, only when its holder is provably dead.
+    if [ "$progress" -eq 0 ] && [ "$lock_recovered" -eq 0 ] &&
+      fm_tasks_axi_remove_dead_lock "$MAIN_BACKLOG.lock"; then
+      lock_recovered=1
+      continue
+    fi
     [ "$progress" -gt 0 ] || {
       echo "error: could not complete interrupted source removal; outbox remains authoritative at $outbox" >&2
       return 1

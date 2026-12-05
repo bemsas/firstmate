@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Shared tasks-axi backend selection and compatibility probe for bootstrap,
-# teardown, and secondmate backlog handoff.
+# Shared tasks-axi backend selection, compatibility probe, and dead-lock
+# recovery for bootstrap, teardown, and secondmate backlog handoff.
 # Usage: . bin/fm-tasks-axi-lib.sh
 #
 # Compatible means tasks-axi --version reports FM_TASKS_AXI_MIN or newer,
@@ -259,4 +259,28 @@ fm_tasks_axi_backend_available() {
   local config_dir=$1
   fm_backlog_backend_manual "$config_dir" && return 1
   fm_tasks_axi_compatible
+}
+
+# fm_tasks_axi_remove_dead_lock <lock-path>: remove a tasks-axi `<file>.lock`
+# left by a killed tasks-axi process, so the caller can retry once. It removes
+# only a regular, non-symlink lock whose token's first field names a pid that is
+# not alive and whose mtime is at least 30 seconds old, the age tasks-axi itself
+# reports as stale. A live, young, unreadable, or unparseable lock is left in
+# place and the function returns non-zero.
+fm_tasks_axi_remove_dead_lock() {
+  local lock=$1 token pid modified now
+  [ -f "$lock" ] && [ ! -L "$lock" ] || return 1
+  IFS= read -r token <"$lock" || return 1
+  pid=${token%%:*}
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null && return 1
+  if [ "$(uname 2>/dev/null)" = Darwin ]; then
+    modified=$(/usr/bin/stat -f '%m' "$lock" 2>/dev/null) || return 1
+  else
+    modified=$(stat -c '%Y' "$lock" 2>/dev/null) || return 1
+  fi
+  now=$(date +%s) || return 1
+  case "$modified$now" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$((now - modified))" -ge 30 ] || return 1
+  rm -f -- "$lock"
 }

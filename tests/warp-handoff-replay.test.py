@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -530,6 +531,16 @@ class InterruptedAfterFirstCommit(Fixture):
         )
         self.assertEqual(-signal.SIGKILL, interrupted.returncode, interrupted.stderr)
 
+    def abandon_sender_lock(self):
+        """Leave the lock a killed tasks-axi would: its pid is dead and it is past the stale age."""
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        lock = Path(f"{self.main}.lock")
+        lock.write_text(f"{dead.pid}:abandoned:0:1\n")
+        old = time.time() - 120
+        os.utime(lock, (old, old))
+        return lock
+
     def count(self, path, key):
         return sum(line.startswith(f"- [ ] {key} ") for line in self.lines(path))
 
@@ -588,9 +599,11 @@ class InterruptedAfterFirstCommit(Fixture):
         self.kill_after_staging(torn=True)
         self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
         self.assertEqual([], self.lines(self.events))
+        lock = self.abandon_sender_lock()
 
         # Bootstrap resumes through the generic path, which never names the item.
         self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assertFalse(lock.exists(), "the abandoned sender lock blocked cleanup")
         self.assert_delivered_once()
         self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
         self.assert_delivered_once()
