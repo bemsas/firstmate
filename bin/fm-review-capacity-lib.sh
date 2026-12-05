@@ -28,7 +28,8 @@
 # recovery path for a task that already exists, so it continues an existing
 # pull request without being refused. A scout promoted in place by
 # bin/fm-promote.sh does not pass through fm-spawn's fresh admission and is not
-# judged either.
+# judged either. A fresh spawn is a fix round only when its resolved branch
+# already heads an open pull request in one of its source repositories.
 #
 # Declaration: config/review-capacity in the local root Firstmate home (the same
 # directory config/project-capacity is read from; fm_project_capacity_config_dir
@@ -67,9 +68,8 @@
 #     one read, so it still holds a place.
 # A record's own pull request is only the one its pr= names once it has a
 # handoff, and before that the one whose head is its recorded branch in one of
-# its own source repositories (the target or its clone's origin) and whose base
-# is the branch it intends, so a pull request from another fork, or from the
-# same branch into another base, never releases it. Each record is read
+# its own source repositories (the target or its clone's origin). A pull request
+# from another fork never releases it. Each record is read
 # as one generation of the file (identity unchanged across the read), so a
 # handoff that bin/fm-worker-done.sh or bin/fm-pr-check.sh publishes by rename
 # mid-walk can never pair an old change time with a new pr=. A record whose
@@ -307,9 +307,11 @@ fm_review_capacity_record_target() {  # <record-text>
 }
 
 # The repositories a task record's branch can be published from, as lower-case
-# owner/name lines: the publication target itself and the clone's origin.
+# owner/name lines: the publication target itself and the clone's origin when
+# its host is the publication target's host.
 fm_review_capacity_record_sources() {  # <record-text> <target>
-  local project url origin
+  local project url origin host
+  host=${2%%/*}
   printf '%s\n' "${2#*/}"
   project=$(fm_review_capacity_field "$1" project)
   [ -n "$project" ] && [ -d "$project" ] || return 0
@@ -317,8 +319,33 @@ fm_review_capacity_record_sources() {  # <record-text> <target>
   origin=$(fm_role_remote_identity "$url" "$project" nolocal)
   case "$origin" in
     '' | path:*) ;;
-    */*/*) printf '%s\n' "${origin#*/}" | tr '[:upper:]' '[:lower:]' ;;
+    "$host"/*/*) printf '%s\n' "${origin#*/}" | tr '[:upper:]' '[:lower:]' ;;
   esac
+}
+
+# An observed open pull request on the spawn's exact branch identifies a fix
+# round only when that branch is in the target repository or project origin.
+fm_review_capacity_branch_pr() {  # <branch> <project-dir> <target> <observed>
+  local branch=$1 project=$2 target=$3 observed=$4 sources src entry hrepo head
+  [ "$observed" -eq 0 ] && [ -n "$branch" ] || return 1
+  sources=$(fm_review_capacity_record_sources "project=$project" "$target") || return 1
+  branch=$(fm_review_capacity_uri "$branch")
+  for entry in $FM_REVIEW_INVENTORY; do
+    entry=${entry#*:}
+    entry=${entry#*:}
+    entry=${entry#*:}
+    hrepo=${entry%%:*}; entry=${entry#*:}
+    entry=${entry#*:}
+    head=$entry
+    [ "$head" = "$branch" ] || continue
+    while IFS= read -r src; do
+      [ -n "$src" ] || continue
+      [ "$(fm_review_capacity_uri "$src")" = "$hrepo" ] && {
+        return 0
+      }
+    done <<< "$sources"
+  done
+  return 1
 }
 
 # The machine-wide lock that serializes review-queue admission for one
@@ -345,9 +372,8 @@ fm_review_capacity_lock_path() {  # <home> <host> <owner> <repo>
 # pull request. With a pr= that is only the number it names in <target>; no
 # other pull request, even from the same branch, can satisfy it. Before that
 # handoff it is the pull request from its branch in one of its own source
-# repositories (fm_review_capacity_record_sources) into its intended base (its
-# base_branch, else the target's default branch), which GitHub allows only one
-# of; an unknown base matches nothing. Otherwise it holds a reservation
+# repositories (fm_review_capacity_record_sources), regardless of base branch.
+# Otherwise it holds a reservation
 # when it has no pr= handoff, when its record could not be read
 # coherently, or when its record changed at or after the observation began
 # (FM_REVIEW_INVENTORY_AT): a handoff recorded after that read names a pull
@@ -360,7 +386,7 @@ fm_review_capacity_lock_path() {  # <home> <host> <owner> <repo>
 # read, since skipping one could undercount.
 fm_review_capacity_judge() {  # <cap> <observed> <target> <prefixes> <first-state> <own-id>
   local cap=$1 observed=$2 want=$3 prefixes=$4 first=$5 self=$6
-  local state meta text kind mode target id label branch base pr prnum src keys coherent read_rc i entry num verdict hrepo pbase head p fleet
+  local state meta text kind mode target id label branch pr prnum src keys coherent read_rc i entry num verdict hrepo head p fleet
   local numbers=' ' listed=' ' all_keys=' ' all_nums=' '
   local -a rec_labels=() rec_keys=() rec_prnums=() rec_prs=() rec_mtimes=() rec_coherent=() enc_prefixes=()
   FM_REVIEW_HOLDERS=0 FM_REVIEW_HOLDER_IDS='' FM_REVIEW_VERDICT='' FM_REVIEW_WHY='' FM_REVIEW_ERROR=''
@@ -402,8 +428,6 @@ fm_review_capacity_judge() {  # <cap> <observed> <target> <prefixes> <first-stat
       label=$id
       [ "$state" = "$first" ] || label="$id in $(dirname "$state")"
       branch=$(fm_review_capacity_field "$text" branch)
-      base=$(fm_review_capacity_field "$text" base_branch)
-      if [ -n "$base" ]; then base=$(fm_review_capacity_uri "$base"); else base=${FM_REVIEW_INVENTORY_DEFAULT:-}; fi
       keys=' '
       if [ -n "$branch" ]; then
         branch=$(fm_review_capacity_uri "$branch")
@@ -411,7 +435,7 @@ fm_review_capacity_judge() {  # <cap> <observed> <target> <prefixes> <first-stat
           [ -n "$src" ] || continue
           src=$(fm_review_capacity_uri "$src")
           all_keys="$all_keys$src:$branch "
-          [ -z "$base" ] || keys="$keys$src:$base:$branch "
+          keys="$keys$src:$branch "
         done < <(fm_review_capacity_record_sources "$text" "$want")
       fi
       pr=$(fm_review_capacity_field "$text" pr)
@@ -445,10 +469,9 @@ fm_review_capacity_judge() {  # <cap> <observed> <target> <prefixes> <first-stat
       entry=${entry#*:}
       hrepo=${entry%%:*}
       entry=${entry#*:}
-      pbase=${entry%%:*}
       head=${entry#*:}
       numbers="$numbers$num "
-      listed="$listed$hrepo:$pbase:$head "
+      listed="$listed$hrepo:$head "
       [ "$verdict" = open ] || continue
       fleet=0
       for p in ${enc_prefixes[@]+"${enc_prefixes[@]}"}; do

@@ -921,6 +921,72 @@ test_review_capacity_defers_a_full_queue_without_leaving_anything_behind() {
   pass "a publishing ship at the review cap is deferred before any record, brief, endpoint, worktree, or backlog move exists; drafts, changes requested, and stale approvals hold places"
 }
 
+test_review_capacity_admits_existing_pr_fix() {
+  local case_dir out rc=0
+  case_dir=$(make_case review-fix task-fix task-new task-other)
+  github_target "$case_dir"
+  review_forge "$case_dir"
+  forge_answer "$case_dir" 3 "$(pr_node 11 fm/task-fix false REVIEW_REQUIRED)" \
+    "$(pr_node 12 fm/b false REVIEW_REQUIRED)" "$(pr_node 13 fm/c false REVIEW_REQUIRED)"
+  perl -i -pe 's{^## Firstmate spec$}{## Firstmate spec\nFix https://github.com/acme/widget/pull/11}' "$case_dir/home/data/task-fix/brief.md"
+  out=$(FM_FAKE_GH_RC=1 review_spawn "$case_dir" task-fix "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a fix with an unobservable PR was admitted: $out"
+  rc=0
+  out=$(review_spawn "$case_dir" task-fix) || rc=$?
+  expect_code 0 "$rc" "fixing an open pull request at the cap was refused: $out"
+  rc=0
+  perl -i -pe 's{^## Firstmate spec$}{## Firstmate spec\nCreate a new change using https://github.com/acme/widget/pull/11 as context}' "$case_dir/home/data/task-new/brief.md"
+  out=$(review_spawn "$case_dir" task-new "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a context-only PR mention bypassed the review cap: $out"
+  rc=0
+  perl -i -pe 's{^## Firstmate spec$}{## Firstmate spec\nSee https://github.com/acme/other/pull/11}' "$case_dir/home/data/task-other/brief.md"
+  rc=0
+  out=$(review_spawn "$case_dir" task-other "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a PR in a different repository was treated as the target: $out"
+  printf '%s\n' 'project 4' > "$case_dir/home/config/review-capacity"
+  rc=0
+  out=$(review_spawn "$case_dir" task-new) || rc=$?
+  expect_code 0 "$rc" "the fix round was counted again as unpublished work: $out"
+  pass "an observed fix is admitted at the cap without reserving another place; an unobservable fix and a new PR at the cap defer"
+}
+
+test_review_capacity_origin_host_identity() {
+  local case_dir out rc=0
+  case_dir=$(make_case review-origin-host task-fix task-new)
+  github_target "$case_dir"
+  review_forge "$case_dir"
+  cat > "$case_dir/fakebin/git" <<'SH'
+#!/usr/bin/env bash
+if [ "${3:-}" = remote ] && [ "${4:-}" = get-url ] && [ "${5:-}" = origin ]; then
+  printf '%s\n' "$FM_TEST_ORIGIN"
+  exit 0
+fi
+exec /usr/bin/git "$@"
+SH
+  chmod +x "$case_dir/fakebin/git"
+  printf '%s\n' 'project 1' > "$case_dir/home/config/review-capacity"
+  forge_answer "$case_dir" 1 "$(pr_node 11 fm/task-fix false REVIEW_REQUIRED '' alice/widget)"
+  out=$(FM_TEST_ORIGIN=https://gitlab.com/alice/widget.git review_spawn "$case_dir" task-fix) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a different-host origin admitted a matching GitHub fork: $out"
+  rc=0
+  out=$(FM_TEST_ORIGIN=https://github.com/alice/widget.git review_spawn "$case_dir" task-fix "$case_dir/wt-task-fix") || rc=$?
+  expect_code 0 "$rc" "a same-host origin fork was not admitted: $out"
+
+  local other_case
+  other_case=$(make_case review-origin-reservation task-new)
+  github_target "$other_case"
+  review_forge "$other_case"
+  cp "$case_dir/fakebin/git" "$other_case/fakebin/git"
+  printf '%s\n' 'project 1' > "$other_case/home/config/review-capacity"
+  write_live "$other_case/home" live-s "$other_case/project" 'branch=fm/same-name'
+  forge_answer "$other_case" 1 "$(pr_node 11 fm/same-name false APPROVED '' alice/widget)"
+  rc=0
+  out=$(FM_TEST_ORIGIN=https://gitlab.com/alice/widget.git review_spawn "$other_case" task-new "$other_case/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a different-host origin released an unpublished reservation: $out"
+  assert_contains "$out" '1 of 1 places are held (live-s)' 'the unpublished worker lost its reservation'
+  pass "only a same-host origin can identify a fix round or release a reservation"
+}
+
 test_review_capacity_counts_unpublished_work_once() {
   local case_dir home out rc=0
   case_dir=$(make_case review-reserve task-c task-d)
@@ -1048,9 +1114,8 @@ test_review_capacity_matches_exact_identity_and_reads_records_coherently() {
   out=$(review_spawn "$case_dir" task-c) || rc=$?
   expect_code 0 "$rc" "the recorded pull request's approval did not free its place, or an unrecorded one was counted: $out"
 
-  # One branch can have open pull requests into several bases. Before its
-  # handoff a worker's is the one into its intended base: the recorded
-  # base_branch, else the default branch; an unknown base matches nothing.
+  # A branch match in the same repository represents the worker regardless of
+  # the PR base; a matching branch in another fork does not.
   base_case() {  # <name> <recorded-base> <forge-default> <pr-base> -> sets case_dir home out rc
     case_dir=$(make_case "review-base-$1" task-c)
     home="$case_dir/home"
@@ -1063,14 +1128,13 @@ test_review_capacity_matches_exact_identity_and_reads_records_coherently() {
     out=$(review_spawn "$case_dir" task-c) || rc=$?
   }
   base_case default-other "" main release
-  expect_code "$DEFER_EXIT" "$rc" "an approved pull request into another base released an unpublished worker: $out"
-  assert_contains "$out" "1 of 1 places are held (live-s)" "the deferral did not keep the place of the worker whose base differs"
+  expect_code 0 "$rc" "an open pull request from the worker's branch into another base did not represent it: $out"
   base_case recorded-other release main main
-  expect_code "$DEFER_EXIT" "$rc" "an approved pull request into the default branch released a worker that targets another: $out"
+  expect_code 0 "$rc" "an open pull request from the worker's branch did not represent it when its intended base differs: $out"
   base_case recorded-own release main release
   expect_code 0 "$rc" "the worker's own approved pull request into its recorded base did not free its place: $out"
   base_case unknown "" "" main
-  expect_code "$DEFER_EXIT" "$rc" "an unknown intended base released an unpublished worker: $out"
+  expect_code 0 "$rc" "an open pull request from the worker's branch did not represent it when the intended base is unknown: $out"
 
   # A handoff published by rename while the walk reads the record: a stat shim
   # replaces the record (as bin/fm-worker-done.sh does) on its first identity
@@ -1221,6 +1285,8 @@ test_host_gate_defers_an_overloaded_host_and_keeps_the_task_queued
 test_review_spawns_never_read_this_machines_load_or_memory
 test_review_capacity_admits_below_the_cap_with_one_bounded_call
 test_review_capacity_defers_a_full_queue_without_leaving_anything_behind
+test_review_capacity_admits_existing_pr_fix
+test_review_capacity_origin_host_identity
 test_review_capacity_counts_unpublished_work_once
 test_review_capacity_keeps_places_across_handoff_heads_and_clones
 test_review_capacity_matches_exact_identity_and_reads_records_coherently
