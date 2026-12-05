@@ -1,0 +1,8 @@
+Live product replay: torn outbox staging followed by automatic --resume-pending
+
+after interrupted staging: {'sender': 1, 'outbox': 1, 'receiver': 0}
+after automatic resume: {'sender': 0, 'outbox': 0, 'receiver': 1}
+receiver transaction: status 0; sender/outbox/receiver immediately before receiver commit = 0/1/0; immediately after = 0/1/1
+wake: sent to registered replay-mate over replay-host
+ after repeated resume: {'sender': 0, 'outbox': 0, 'receiver': 1}
+transport calls: 3 (one put, one receive, one wake; no duplicate delivery)
