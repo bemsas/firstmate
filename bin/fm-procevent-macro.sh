@@ -422,6 +422,8 @@ cmd_poll() {
       jq -cn --arg schema "$RESULT_SCHEMA" '{schema:$schema, comments:[]}'
       return 0
     fi
+
+    sleep "$interval"
   done
 }
 
