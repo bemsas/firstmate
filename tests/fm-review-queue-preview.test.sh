@@ -80,19 +80,19 @@ receipt() {
   (umask 077; printf '%s\n' "$2" >> "$1/review-verdicts.jsonl")
 }
 
-# run_preview [env assignments...] -- [preview args...]: JSON to $OUT, exit to $RC.
+# run_preview [env assignments...] -- [preview args...]: text to $OUT, exit to $RC.
 run_preview() {
   local envs=()
   while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   [ "$#" -gt 0 ] && shift
   RC=0
   OUT=$(env -u GH_HOST HOME="$T/ambient" PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" "${envs[@]}" \
-    timeout 30 python3 "$PREVIEW" --json "$@" 2>"$T/stderr") || RC=$?
+    timeout 30 python3 "$PREVIEW" "$@" 2>"$T/stderr") || RC=$?
 }
 
-# disposition <source>: the disposition the last JSON preview gave that source.
+# disposition <source>: the disposition printed for that source.
 disposition() {
-  printf '%s' "$OUT" | jq -r --arg s "$1" '[.reviews[] | select(.source == $s) | .disposition] | join(",")'
+  printf '%s\n' "$OUT" | awk -v source="$1" '{ rest=$0; sub(/^[^ ]+ +/, "", rest); if (substr(rest, 1, length(source)) == source && substr(rest, length(source)+1, 2) == "  ") print $1 }' | paste -sd, -
 }
 
 test_each_disposition_from_pending_dispatch_records() {
@@ -116,8 +116,7 @@ test_each_disposition_from_pending_dispatch_records() {
   assert_equals pending "$(disposition 'ticket d-pending')" "an open exact unreviewed head is worth reviewing"
   assert_equals duplicate "$(disposition 'ticket e-duplicate')" "a second record for the same head is a duplicate"
   assert_equals unknown "$(disposition 'ticket f-unreadable')" "an unreadable forge answer is unknown"
-  assert_equals true "$(printf '%s' "$OUT" | jq -r '.reviews[] | select(.source == "ticket d-pending") | .draft')" \
-    "the live draft flag is reported"
+  assert_contains "$OUT" "pending    ticket d-pending" "the text row starts with its disposition and source"
   assert_equals 5 "$(wc -l < "$LOG" | tr -d ' ')" "one forge read per pull request"
   pass "each disposition comes from pending dispatch records with one forge read per pull request"
 }
@@ -158,7 +157,8 @@ test_selected_home_boundary_is_never_crossed() {
     FM_CONFIG_OVERRIDE="$MATE/config" FM_ROOT_OVERRIDE="$MATE" --
   expect_code 0 "$RC" "preview beside another home's overrides and repository"
   assert_equals pending "$(disposition 'ticket pending')" "another home's receipt is never joined"
-  assert_equals 1 "$(printf '%s' "$OUT" | jq '.reviews | length')" "another home's dispatch record is never listed"
+  assert_equals 1 "$(printf '%s\n' "$OUT" | grep -c '^\(closed\|superseded\|reviewed\|duplicate\|pending\|unknown\)  *ticket ')" \
+    "another home's dispatch record is never listed"
   # A journal or ticket linked in from the other home is not this home's record.
   ln "$MATE/state/review-verdicts.jsonl" "$HOME_DIR/state/review-verdicts.jsonl"
   run_preview --
@@ -244,8 +244,7 @@ test_receipt_contract_and_unknown_live_head() {
   assert_equals unknown "$(disposition 'ticket noevent')" "a refute receipt without its event hash is not a review"
   assert_equals reviewed "$(disposition 'ticket native')" "a complete native refute receipt is a review"
   assert_equals unknown "$(disposition 'ticket nohead')" "a missing live head is unknown, never pending"
-  assert_equals null "$(printf '%s' "$OUT" | jq -r '.reviews[] | select(.source == "ticket nohead") | .live_head')" \
-    "a missing live head is not reported as a head"
+  assert_contains "$OUT" "unknown    ticket nohead" "a missing live head stays unknown"
   pass "receipts must meet the journal contract and a missing live head stays unknown"
 }
 

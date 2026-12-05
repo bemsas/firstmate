@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dry-run preview of the review queue: which pending reviews are worth a refill.
 
-Usage: fm-review-queue-preview.py [--json]
+Usage: fm-review-queue-preview.py
 
 Before a review refill spends reviewer time, this lists every pending review
 and says whether it is still worth running, without launching, recording, or
@@ -291,9 +291,8 @@ def main(argv):
     if "--help" in argv or "-h" in argv:
         print(__doc__.strip())
         return 0
-    unknown_args = [arg for arg in argv if arg != "--json"]
-    if unknown_args:
-        print("usage: fm-review-queue-preview.py [--json]", file=sys.stderr)
+    if argv:
+        print("usage: fm-review-queue-preview.py", file=sys.stderr)
         return 2
     home = Path(os.environ.get("FM_HOME") or Path(__file__).resolve().parent.parent)
     state = home / "state"
@@ -312,10 +311,7 @@ def main(argv):
         return 1
     hosts = allowed_hosts(home)
     rows = classify(rows, hosts, read_journal(state, hosts))
-    if "--json" in argv:
-        print(json.dumps({"observed_at": observed_at, "reviews": rows}, sort_keys=True))
-    else:
-        render(rows, observed_at)
+    render(rows, observed_at)
     return 0
 
 
