@@ -1,0 +1,12 @@
+test_kill_after_the_staged_move_resumes_to_exactly_one_delivery (__main__.InterruptedAfterFirstCommit.test_kill_after_the_staged_move_resumes_to_exactly_one_delivery) ... ok
+test_torn_resume_accepts_a_header_that_staging_normalized (__main__.InterruptedAfterFirstCommit.test_torn_resume_accepts_a_header_that_staging_normalized) ... ok
+test_torn_resume_keeps_a_sender_copy_that_is_already_in_flight (__main__.InterruptedAfterFirstCommit.test_torn_resume_keeps_a_sender_copy_that_is_already_in_flight) ... ok
+test_torn_resume_never_deletes_a_newer_record_that_reuses_the_id (__main__.InterruptedAfterFirstCommit.test_torn_resume_never_deletes_a_newer_record_that_reuses_the_id) ... ok
+test_torn_resume_removes_a_closed_dependency_cycle (__main__.InterruptedAfterFirstCommit.test_torn_resume_removes_a_closed_dependency_cycle) ... ok
+test_torn_staged_move_removes_the_sender_copy_before_delivery (__main__.InterruptedAfterFirstCommit.test_torn_staged_move_removes_the_sender_copy_before_delivery) ... ok
+test_torn_staged_move_resumes_automatically_without_a_sender_duplicate (__main__.InterruptedAfterFirstCommit.test_torn_staged_move_resumes_automatically_without_a_sender_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 21.935s
+
+OK
