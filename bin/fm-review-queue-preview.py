@@ -20,7 +20,8 @@ Each pending review gets exactly one disposition, first match wins:
               review of that head can clear), and no malformed receipt names
               that pull request and head
   duplicate   an earlier pending review in this list pins the same candidate
-              (same task, pull request, base, and head)
+              (same task, pull request, base, and head) and can still run; a
+              retired reviewer's preserved record never stands in for another
   pending     open, still on that head, not yet reviewed: worth a review
   unknown     the evidence needed to decide is missing or unreadable
 Only the first four are waste a refill can skip; unknown is never treated as
@@ -37,6 +38,9 @@ The FM_STATE_OVERRIDE, FM_DATA_OVERRIDE, FM_CONFIG_OVERRIDE, and
 FM_ROOT_OVERRIDE redirections are deliberately ignored, task records (.meta,
 .status) are never read, a dispatch record's recorded project is never
 followed, and no tasks-axi or $HOME configuration is consulted.
+A reviewer counts as retired when teardown has removed both its .meta and
+.status but its data/<reviewer>/report.md remains; only the existence of those
+three paths is checked, never their contents.
 GitHub Enterprise hosts are accepted only when listed in the selected home's
 own config/github-hosts, the same list fm_github_host_allowed in
 bin/fm-pr-lib.sh owns.
@@ -149,6 +153,13 @@ def pr_identity(pr):
     return (pr["host"], pr["owner"], pr["repo"], pr["number"])
 
 
+def retired(home, reviewer):
+    """A refute scout teardown retired: no live task record, but its report is kept."""
+    state = home / "state"
+    return (not os.path.lexists(state / f"{reviewer}.meta") and not os.path.lexists(state / f"{reviewer}.status")
+            and os.path.lexists(home / "data" / reviewer / "report.md"))
+
+
 def ticket_candidates(state):
     rows = []
     try:
@@ -164,7 +175,7 @@ def ticket_candidates(state):
             if ticket.get("reviewer") != reviewer or not isinstance(candidate, dict):
                 raise ValueError("ticket names another reviewer")
             rows.append({"source": source, "pr": candidate.get("pr"), "head": candidate.get("head"),
-                         "candidate": canonical(candidate)})
+                         "candidate": canonical(candidate), "retired": retired(state.parent, reviewer)})
         except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
             rows.append({"source": source, "pr": None, "head": None,
                          "invalid": "the dispatch record is unreadable or not this home's own"})
@@ -284,7 +295,10 @@ def classify(rows, hosts, journal):
             observed[identity] = observe(pr)
         live = observed[identity]
         key = (identity, row["head"])
-        first = seen.setdefault(key + (row["candidate"],), row["source"])
+        if row["retired"]:
+            first = seen.get(key + (row["candidate"],), row["source"])
+        else:
+            first = seen.setdefault(key + (row["candidate"],), row["source"])
         if live is not None and live["state"] != "OPEN":
             row.update(disposition="closed", reason=f"the pull request is {live['state'].lower()}")
         elif live is not None and live["head"] != row["head"]:

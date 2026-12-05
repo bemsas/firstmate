@@ -286,6 +286,24 @@ test_pull_request_identity_ignores_url_casing() {
   pass "pull request identity is normalized for queue and receipt comparisons"
 }
 
+test_retired_reviewer_never_represents_a_duplicate() {
+  setup retired
+  forge github.com 30 OPEN "$H_PEND"
+  # A retired scout keeps its dispatch record and report but no task record.
+  ticket "$HOME_DIR/state" a-retired "$URL/30" "$H_PEND"
+  mkdir -p "$HOME_DIR/data/a-retired"
+  printf 'Refute blocked: evidence unavailable\n' > "$HOME_DIR/data/a-retired/report.md"
+  ticket "$HOME_DIR/state" b-replacement "$URL/30" "$H_PEND"
+  run_preview --
+  expect_code 0 "$RC" "preview beside a retired reviewer"
+  assert_equals pending "$(disposition 'ticket b-replacement')" "a replacement review is never a duplicate of a retired reviewer"
+  # A reviewer that is still live keeps representing its candidate.
+  printf 'kind=scout\n' > "$HOME_DIR/state/a-retired.meta"
+  run_preview --
+  assert_equals duplicate "$(disposition 'ticket b-replacement')" "a live earlier reviewer still represents the candidate"
+  pass "a retired reviewer never represents a duplicate"
+}
+
 test_receipts_count_only_what_acceptance_counts() {
   setup acceptance
   local n
@@ -362,6 +380,7 @@ fm_test_run \
   test_forge_host_is_pinned_and_selected_home_authorized \
   test_receipt_contract_and_unknown_live_head \
   test_pull_request_identity_ignores_url_casing \
+  test_retired_reviewer_never_represents_a_duplicate \
   test_receipts_count_only_what_acceptance_counts \
   test_numeric_repository_name_stays_a_string \
   test_unusable_home_fails_without_its_path
