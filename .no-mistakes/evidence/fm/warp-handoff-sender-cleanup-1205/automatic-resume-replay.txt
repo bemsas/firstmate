@@ -1,0 +1,6 @@
+test_torn_staged_move_resumes_automatically_without_a_sender_duplicate (__main__.InterruptedAfterFirstCommit.test_torn_staged_move_resumes_automatically_without_a_sender_duplicate) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 6.819s
+
+OK
