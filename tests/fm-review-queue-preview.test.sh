@@ -66,7 +66,9 @@ SH
 
 # forge <host> <number> <state> <head>
 forge() {
-  printf '%s %s\n' "$3" "$4" > "$FORGE/$1_acme_widget_$2"
+  local head=$4
+  [ "$head" != null ] || head=''
+  printf '%s %s\n' "$3" "$head" > "$FORGE/$1_acme_widget_$2"
 }
 
 # ticket <state-dir> <reviewer> <pr-url> <head>
@@ -219,9 +221,11 @@ test_receipt_contract_and_unknown_live_head() {
   forge github.com 4 OPEN "$H_PEND"
   forge github.com 6 OPEN "$H_PEND"
   forge github.com 8 OPEN null
+  forge github.com 9 CLOSED null
   ticket "$HOME_DIR/state" hollow "$URL/4" "$H_PEND"
   ticket "$HOME_DIR/state" native "$URL/6" "$H_PEND"
   ticket "$HOME_DIR/state" nohead "$URL/8" "$H_PEND"
+  ticket "$HOME_DIR/state" closed-nohead "$URL/9" "$H_PEND"
   forge github.com 10 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" noevent "$URL/10" "$H_PEND"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/10\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":{\"pr\":\"$URL/10\",\"head\":\"$H_PEND\"},\"event\":\"\"}}"
@@ -245,6 +249,7 @@ test_receipt_contract_and_unknown_live_head() {
   assert_equals reviewed "$(disposition 'ticket native')" "a complete native refute receipt is a review"
   assert_equals unknown "$(disposition 'ticket nohead')" "a missing live head is unknown, never pending"
   assert_contains "$OUT" "unknown    ticket nohead" "a missing live head stays unknown"
+  assert_equals closed "$(disposition 'ticket closed-nohead')" "a closed pull request is waste even without a head"
   pass "receipts must meet the journal contract and a missing live head stays unknown"
 }
 

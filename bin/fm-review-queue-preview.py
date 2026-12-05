@@ -224,7 +224,9 @@ def observe(pr):
     if len(bodies) != 1:
         return None
     state, head = bodies[0]
-    if state not in ("OPEN", "CLOSED", "MERGED") or not SHA.fullmatch(head):
+    if state not in ("OPEN", "CLOSED", "MERGED"):
+        return None
+    if state == "OPEN" and not SHA.fullmatch(head):
         return None
     return {"state": state, "head": head}
 
