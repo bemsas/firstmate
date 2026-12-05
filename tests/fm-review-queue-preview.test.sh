@@ -248,6 +248,26 @@ test_caller_supplied_queue() {
   pass "a caller-supplied queue is previewed"
 }
 
+test_pull_request_identity_ignores_url_casing() {
+  setup identity
+  forge github.com 4 OPEN false "$H_PEND"
+  ticket "$HOME_DIR/state" first 'https://GitHub.com/Acme/Widget/pull/4' "$H_PEND"
+  ticket "$HOME_DIR/state" second 'https://github.com/acme/widget/pull/4' "$H_PEND"
+  run_preview --
+  expect_code 0 "$RC" "case-variant queue preview"
+  assert_equals pending "$(disposition 'ticket first')" "the first PR identity is pending"
+  assert_equals duplicate "$(disposition 'ticket second')" "URL casing does not create a second PR identity"
+  assert_equals 1 "$(wc -l < "$LOG" | tr -d ' ')" "case variants share one forge observation"
+
+  rm "$HOME_DIR/state/first.refute.json" "$HOME_DIR/state/second.refute.json"
+  ticket "$HOME_DIR/state" receipt-case "$URL/4" "$H_PEND"
+  receipt "$HOME_DIR/state" "{\"pr\":\"https://GitHub.com/Acme/Widget/pull/4\",\"head\":\"$H_PEND\",\"verdict\":\"merge\",\"reviewer\":\"rv\"}"
+  run_preview --
+  expect_code 0 "$RC" "case-variant receipt preview"
+  assert_equals reviewed "$(disposition 'ticket receipt-case')" "a case-variant journal receipt suppresses review"
+  pass "pull request identity is normalized for queue and receipt comparisons"
+}
+
 test_unusable_home_fails_without_its_path() {
   setup unusable
   RC=0
@@ -268,4 +288,5 @@ fm_test_run \
   test_forge_host_is_pinned_and_selected_home_authorized \
   test_receipt_contract_and_unknown_live_head \
   test_caller_supplied_queue \
+  test_pull_request_identity_ignores_url_casing \
   test_unusable_home_fails_without_its_path

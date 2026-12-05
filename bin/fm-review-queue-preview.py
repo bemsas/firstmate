@@ -70,7 +70,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # The GitHub pull request URL shape fm_pr_url_parse in bin/fm-pr-lib.sh owns.
 URL = re.compile(
-    r"https://([a-z0-9.-]{1,253})/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])"
+    r"https://((?i:[a-z0-9.-]{1,253}))/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])"
     r"/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)")
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
@@ -115,14 +115,22 @@ def allowed_hosts(home):
         lines = owned_bytes(path, private=False).decode().splitlines()
     except (OSError, UnicodeDecodeError):
         return hosts
-    return hosts | {line for line in lines if HOST.fullmatch(line)}
+    return hosts | {line.lower() for line in lines if HOST.fullmatch(line)}
 
 
 def parse_url(url, hosts):
     match = URL.fullmatch(url) if isinstance(url, str) else None
-    if not match or match[1] not in hosts or "--" in match[2] or match[3] in (".", ".."):
+    if not match or "--" in match[2] or match[3] in (".", ".."):
         return None
-    return {"host": match[1], "owner": match[2], "repo": match[3], "number": match[4]}
+    host, owner, repo, number = match.groups()
+    host = host.lower()
+    if host not in hosts:
+        return None
+    return {"host": host, "owner": owner.lower(), "repo": repo.lower(), "number": number}
+
+
+def pr_identity(pr):
+    return (pr["host"], pr["owner"], pr["repo"], pr["number"])
 
 
 def ticket_candidates(state):
@@ -171,7 +179,7 @@ def receipt_valid(row):
             and isinstance(refute.get("event"), str) and SHA256.fullmatch(refute["event"]) is not None)
 
 
-def read_journal(state):
+def read_journal(state, hosts):
     """Return (receipts, invalid, undecodable) keyed by (pr, head), or None when unusable."""
     path = state / "review-verdicts.jsonl"
     if not os.path.lexists(path):
@@ -189,8 +197,10 @@ def read_journal(state):
         except (ValueError, UnicodeDecodeError):
             undecodable = True
             continue
-        key = (row.get("pr"), row.get("head")) if isinstance(row, dict) else None
-        if key is None or not all(isinstance(part, str) for part in key):
+        pr = parse_url(row.get("pr"), hosts) if isinstance(row, dict) else None
+        head = row.get("head") if isinstance(row, dict) else None
+        key = (pr_identity(pr), head) if pr is not None and isinstance(head, str) else None
+        if key is None:
             undecodable = True
         elif receipt_valid(row):
             receipts.add(key)
@@ -237,10 +247,11 @@ def classify(rows, hosts, journal):
             row.update(disposition="unknown",
                        reason="not an exact GitHub pull request URL on an allowed host and a 40-hex head")
             continue
-        if row["pr"] not in observed:
-            observed[row["pr"]] = observe(pr)
-        live = observed[row["pr"]]
-        key = (row["pr"], row["head"])
+        identity = pr_identity(pr)
+        if identity not in observed:
+            observed[identity] = observe(pr)
+        live = observed[identity]
+        key = (identity, row["head"])
         first = seen.setdefault(key, row["source"])
         if live is not None:
             row.update(live_head=live["head"], draft=live["draft"])
@@ -299,7 +310,8 @@ def main(argv):
         return 1
     observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     rows = stdin_candidates() if "--stdin" in argv else ticket_candidates(state)
-    rows = classify(rows, allowed_hosts(home), read_journal(state))
+    hosts = allowed_hosts(home)
+    rows = classify(rows, hosts, read_journal(state, hosts))
     if "--json" in argv:
         print(json.dumps({"observed_at": observed_at, "reviews": rows}, sort_keys=True))
     else:
