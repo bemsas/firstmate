@@ -74,13 +74,13 @@ forge() {
 # candidate <pr-url> <head> [task]: the candidate a dispatch record pins.
 candidate() {
   printf '{"task":"%s","pr":"%s","head":"%s","base":"%s","project":"%s"}' \
-    "${3:-ship}" "$1" "$2" "$H_OLD" "$MATE/projects/widget"
+    "${3:-ship}" "$1" "$2" "${4:-$H_OLD}" "$MATE/projects/widget"
 }
 
 # ticket <state-dir> <reviewer> <pr-url> <head> [task]
 ticket() {
   (umask 077; printf '{"candidate":%s,"reviewer":"%s","brief":"%s","checks":{}}\n' \
-    "$(candidate "$3" "$4" "${5:-ship}")" "$2" "$EVENT" > "$1/$2.refute.json")
+    "$(candidate "$3" "$4" "${5:-ship}" "${6:-$H_OLD}")" "$2" "$EVENT" > "$1/$2.refute.json")
 }
 
 # native <pr-url> <head> [task] [extra refute fields]: a complete native refute
@@ -318,6 +318,7 @@ test_receipts_count_only_what_acceptance_counts() {
   ticket "$HOME_DIR/state" task-a "$URL/22" "$H_PEND" task-a
   ticket "$HOME_DIR/state" task-b "$URL/22" "$H_PEND" task-b
   ticket "$HOME_DIR/state" task-c "$URL/23" "$H_PEND" task-c
+  ticket "$HOME_DIR/state" task-d "$URL/23" "$H_PEND" task-d "$H_NEW"
   receipt "$HOME_DIR/state" "$(native "$URL/23" "$H_PEND" task-other)"
   ticket "$HOME_DIR/state" headless "$URL/24" "$H_PEND"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/24\",\"verdict\":\"fix\",\"reviewer\":\"rv\"}"
@@ -329,7 +330,8 @@ test_receipts_count_only_what_acceptance_counts() {
   assert_equals unknown "$(disposition 'ticket no-generation')" "a native receipt without its generation is not a review"
   assert_equals pending "$(disposition 'ticket task-a')" "one task's review is pending"
   assert_equals pending "$(disposition 'ticket task-b')" "another task's review of the same head is not a duplicate"
-  assert_equals pending "$(disposition 'ticket task-c')" "another task's receipt never marks this candidate reviewed"
+  assert_equals reviewed "$(disposition 'ticket task-c')" "another task's receipt reviews the same pull request, head, and base"
+  assert_equals pending "$(disposition 'ticket task-d')" "a receipt with a different base leaves the review pending"
   assert_equals unknown "$(disposition 'ticket headless')" "a receipt for this pull request without a head makes it unknown"
   assert_equals pending "$(disposition 'ticket unrelated')" "a headless receipt for another pull request never poisons this one"
   pass "receipts count only what acceptance would count for the same candidate"

@@ -14,8 +14,9 @@ Each pending review gets exactly one disposition, first match wins:
   closed      the pull request is no longer open (closed or merged)
   superseded  the pull request's live head is not the pending review's head
   reviewed    the selected home's verdict journal already holds a review that
-              acceptance would count for this exact candidate: a complete
-              native refute receipt for the same candidate, or an ordinary fix
+              acceptance would count for this pull request and head: a complete
+              native refute receipt for the same pull request, head and base,
+              or an ordinary fix
               verdict on the same pull request and head (a blocker no repeat
               review of that head can clear), and no malformed receipt names
               that pull request and head
@@ -52,7 +53,7 @@ Error messages never print local paths.
 Review receipts follow the journal contract that bin/fm-review-verdict.sh
 writes and bin/fm-done-acceptance.py journal_rows and saved_reviews validate:
 an ordinary row {pr, head, verdict merge|fix, reviewer} or a native refute row
-whose refute object pins a candidate with the same pull request and head, a
+whose refute object pins a candidate with the same pull request, head and base, a
 sha256 event, ticket and report digest, a model, a harness, and a generation.
 An ordinary merge verdict never stands in for a native refute review, so it is
 ignored; whether the reviewer model is independent of the builder stays with
@@ -175,6 +176,7 @@ def ticket_candidates(state):
             if ticket.get("reviewer") != reviewer or not isinstance(candidate, dict):
                 raise ValueError("ticket names another reviewer")
             rows.append({"source": source, "pr": candidate.get("pr"), "head": candidate.get("head"),
+                         "base": json.dumps(candidate.get("base"), sort_keys=True, separators=(",", ":")),
                          "candidate": canonical(candidate), "retired": retired(state.parent, reviewer)})
         except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
             rows.append({"source": source, "pr": None, "head": None,
@@ -212,7 +214,7 @@ def receipt_valid(row):
 def read_journal(state, hosts):
     """Return the journal evidence the preview can use, or None when the journal is unusable.
 
-    native: (pr identity, head, candidate) of complete native refute receipts
+    native: (pr identity, head, base) of complete native refute receipts
     fixes: (pr identity, head) of ordinary fix verdicts
     invalid: (pr identity, head) named by a row that fails the receipt contract
     invalid_prs: pr identities named by a row without a valid head
@@ -246,7 +248,8 @@ def read_journal(state, hosts):
         elif not receipt_valid(row):
             journal["invalid"].add((identity, head))
         elif "refute" in row:
-            journal["native"].add((identity, head, canonical(row["refute"]["candidate"])))
+            base = json.dumps(row["refute"]["candidate"].get("base"), sort_keys=True, separators=(",", ":"))
+            journal["native"].add((identity, head, base))
         elif row["verdict"] == "fix":
             journal["fixes"].add((identity, head))
     return journal
@@ -305,7 +308,7 @@ def classify(rows, hosts, journal):
             row.update(disposition="superseded", reason="the pull request has moved to a newer head")
         elif journal is not None and (key in journal["invalid"] or identity in journal["invalid_prs"]):
             row.update(disposition="unknown", reason="a malformed review receipt names this pull request")
-        elif journal is not None and (key + (row["candidate"],) in journal["native"] or key in journal["fixes"]):
+        elif journal is not None and (key + (row["base"],) in journal["native"] or key in journal["fixes"]):
             row.update(disposition="reviewed", reason="a review receipt already exists for this exact head")
         elif first != row["source"]:
             row.update(disposition="duplicate", reason=f"same candidate as {first}")
