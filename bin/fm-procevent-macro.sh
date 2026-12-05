@@ -326,7 +326,7 @@ reread_comments() {  # <held_map_json> <seen_json> <allowed_commenters_json>
           | ((.content // "") | contains($marker)) as $has_marker
           | (if .bot_profile != null or $author == "" or (($allowed | index($author)) == null) then "non-allowlisted author"
              elif $has_marker then "firstmate marker"
-             elif $hold_epoch == null or $msg_epoch == null or $msg_epoch < $hold_epoch then "pre-hold timestamp"
+             elif $hold_epoch == null or $msg_epoch == null or $msg_epoch <= $hold_epoch then "pre-hold timestamp"
              else null end) as $why
           | select($why != null)
           | {id: .id, sender_id: $author, why: $why}
@@ -363,7 +363,7 @@ reread_comments() {  # <held_map_json> <seen_json> <allowed_commenters_json>
           | select(($seen.seen[.id] // false) | not)
           | select(((.content // "") | contains($marker)) | not)
           | ((.created_at // "") | epoch) as $msg_epoch
-          | select($hold_epoch != null and $msg_epoch != null and $msg_epoch >= $hold_epoch)
+          | select($hold_epoch != null and $msg_epoch != null and $msg_epoch > $hold_epoch)
           | .content as $raw
           | (($raw // "") | clean) as $txt
           | select($txt != "")
@@ -438,7 +438,7 @@ stream_comments() {  # <interval> <held_map_json> <seen_json> <allowed_commenter
       | (($m.content // "") | contains($marker)) as $has_marker
       | (if $m.sender.type != "user" or $author == "" or (($allowed | index($author)) == null) then "non-allowlisted author"
          elif $has_marker then "firstmate marker"
-         elif $hold_epoch == null or $msg_epoch == null or $msg_epoch < $hold_epoch then "pre-hold timestamp"
+         elif $hold_epoch == null or $msg_epoch == null or $msg_epoch <= $hold_epoch then "pre-hold timestamp"
          else null end) as $why
       | select($why != null)
       | {id: $id, macro_id: $mid, sender_id: $author, why: $why}
@@ -475,7 +475,7 @@ stream_comments() {  # <interval> <held_map_json> <seen_json> <allowed_commenter
       | select((($m.content // "") | contains($marker)) | not)
       | ($hold.opened_at | epoch) as $hold_epoch
       | (($m.created_at // "") | epoch) as $msg_epoch
-      | select($hold_epoch != null and $msg_epoch != null and $msg_epoch >= $hold_epoch)
+      | select($hold_epoch != null and $msg_epoch != null and $msg_epoch > $hold_epoch)
       | (($m.content // "") | clean) as $txt
       | select($txt != "")
       | {id: $id, macro_id: $mid, task_id: $tid, content: $txt, created_at: ($m.created_at // "")}
@@ -680,7 +680,7 @@ cmd_handle() {
           opened_at=${hold_ident%%#*}
           created_epoch=$(date -u -d "$created_at" +%s 2>/dev/null) || created_epoch=''
           opened_epoch=$(date -u -d "$opened_at" +%s 2>/dev/null) || opened_epoch=''
-          if [ -z "$created_at" ] || [ -z "$created_epoch" ] || [ -z "$opened_epoch" ] || [ "$created_epoch" -lt "$opened_epoch" ]; then
+          if [ -z "$created_at" ] || [ -z "$created_epoch" ] || [ -z "$opened_epoch" ] || [ "$created_epoch" -le "$opened_epoch" ]; then
             say "stale answer comment $cid for task $task_id rejected"
             accepted_json=$(jq -c --arg comment_id "$cid" '. + [$comment_id] | unique' <<<"$accepted_json")
             continue

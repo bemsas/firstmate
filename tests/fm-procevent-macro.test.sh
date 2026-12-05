@@ -19,7 +19,7 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
   FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
   FM_MACRO_API_BASE MACRO_API_KEY FM_MACRO_POLL_INTERVAL
 
-echo "1..12"
+echo "1..13"
 
 # Loopback fake Macro server supporting:
 # - mirror endpoints (POST /documents/create_task, PUT /properties/...)
@@ -517,6 +517,38 @@ jq -e '.seen["msg-stale"] == true' "$home_stale/state/macro-mirror/seen-comments
 grep -q 'stale answer comment msg-stale' "$TMP_ROOT/stale-hold.log" \
   || fail "stale comment rejection was not logged"
 pass "stale hold identity is revalidated before applying Macro answers"
+
+# 13. Hold timestamps are second-resolution: same-second comments are rejected, next-second comments are accepted.
+home_subsec=$(make_home subsecond-hold-identity)
+FM_HOME="$home_subsec" bash "$HOLD" hold t-subsec --reason "Subsecond identity check" --title "Subsecond" --repo alpha >/dev/null
+subsec_identity=$(run_in_home "$home_subsec" bash "$HOLD" open t-subsec --identity)
+subsec_opened_at=${subsec_identity%%#*}
+subsec_opened_epoch=$(date -u -d "$subsec_opened_at" +%s)
+subsec_same_at=${subsec_opened_at%Z}.200Z
+subsec_next_at=$(date -u -d "@$((subsec_opened_epoch + 1))" +%Y-%m-%dT%H:%M:%SZ)
+mkdir -p "$home_subsec/state/macro-mirror" "$home_subsec/state/procevent-inbox"
+printf '{"schema":"fm-macro-mirror.v1","tasks":{"t-subsec":{"macro_id":"doc-subsec","pushed":null}}}\n' \
+  > "$home_subsec/state/macro-mirror/tasks.json"
+cat > "$home_subsec/state/procevent-inbox/macro.1.result" <<EOF
+{"schema":"fm-macro-comments.v1","comments":[{"id":"msg-same-second","task_id":"t-subsec","content":"answer: same-second approval","created_at":"$subsec_same_at"}]}
+EOF
+printf 'macro\n' > "$home_subsec/state/procevent-inbox/macro.1.adapter"
+run_in_home "$home_subsec" bash "$MACRO_ADAPTER" autohandle macro 1 "$home_subsec/state/procevent-inbox/macro.1.result" 2>"$TMP_ROOT/subsec-same.log" \
+  || fail "same-second comment should be safely consumed"
+run_in_home "$home_subsec" bash "$HOLD" open t-subsec >/dev/null 2>&1 \
+  || fail "same-second comment closed the hold"
+jq -e '.seen["msg-same-second"] == true' "$home_subsec/state/macro-mirror/seen-comments.json" >/dev/null \
+  || fail "same-second comment was not marked seen"
+
+cat > "$home_subsec/state/procevent-inbox/macro.2.result" <<EOF
+{"schema":"fm-macro-comments.v1","comments":[{"id":"msg-next-second","task_id":"t-subsec","content":"answer: next-second approval","created_at":"$subsec_next_at"}]}
+EOF
+printf 'macro\n' > "$home_subsec/state/procevent-inbox/macro.2.adapter"
+run_in_home "$home_subsec" bash "$MACRO_ADAPTER" autohandle macro 2 "$home_subsec/state/procevent-inbox/macro.2.result" 2>"$TMP_ROOT/subsec-next.log" \
+  || fail "next-second comment should be applied: $(cat "$TMP_ROOT/subsec-next.log")"
+run_in_home "$home_subsec" bash "$HOLD" open t-subsec >/dev/null 2>&1 \
+  && fail "next-second comment did not close the hold"
+pass "same-second Macro answer rejected and next-second answer accepted"
 
 stub_stop
 printf 'FM_TEST_COMPLETE\n'
