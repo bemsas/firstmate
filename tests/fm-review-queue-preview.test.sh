@@ -277,12 +277,19 @@ test_unusable_home_fails_without_its_path() {
   assert_no_grep "$T" "$T/err" "the error never prints the home path"
   ticket "$HOME_DIR/state" hidden "$URL/4" "$H_PEND"
   chmod 311 "$HOME_DIR/state"
-  RC=0
-  env PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" python3 "$PREVIEW" > "$T/out" 2> "$T/err" || RC=$?
-  chmod 755 "$HOME_DIR/state"
-  expect_code 1 "$RC" "a state directory that cannot be listed"
-  assert_no_grep "no pending reviews" "$T/out" "an unlistable queue is never reported as empty"
-  assert_no_grep "$T" "$T/err" "the listing error never prints the home path"
+  # A process that can bypass directory read permission (root, or mapped root
+  # under unshare) still lists the directory, so the case only applies without it.
+  if python3 -c 'import os, sys; os.listdir(sys.argv[1])' "$HOME_DIR/state" 2>/dev/null; then
+    chmod 755 "$HOME_DIR/state"
+    printf '# skip unlistable state case: this process can list a mode 311 directory\n'
+  else
+    RC=0
+    env PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" python3 "$PREVIEW" > "$T/out" 2> "$T/err" || RC=$?
+    chmod 755 "$HOME_DIR/state"
+    expect_code 1 "$RC" "a state directory that cannot be listed"
+    assert_no_grep "no pending reviews" "$T/out" "an unlistable queue is never reported as empty"
+    assert_no_grep "$T" "$T/err" "the listing error never prints the home path"
+  fi
   RC=0
   env PATH="$PATH_FAKE" FM_HOME="$HOME_DIR" python3 "$PREVIEW" --launch > /dev/null 2>&1 || RC=$?
   expect_code 2 "$RC" "unknown argument"
