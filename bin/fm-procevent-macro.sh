@@ -473,6 +473,8 @@ cmd_answers() {
 cmd_handle() {
   local id=${1-} seq=${2-} file=${3-}
   local seen_json unseen_json lines ids_json answers_out answers_rc=0
+  local result_line outcome_task outcome_kind outcome_reason index accepted_json='[]' failed=0
+  local -a comment_ids=() comment_tasks=() consumed=()
   [ -n "$id" ] && [ -n "$seq" ] && [ -n "$file" ] || fail 2 "handle requires <source-id> <sequence> <result-file>"
   command -v jq >/dev/null 2>&1 || fail 2 "jq is required"
   valid_result_file "$file" || fail 1 "unreadable result file: $file"
@@ -493,18 +495,67 @@ cmd_handle() {
   if [ "$(jq 'length' <<<"$unseen_json")" -gt 0 ]; then
     lines=$(jq -r '.[] | "\(.task_id)\t\(.content)\tmacro"' <<<"$unseen_json")
     answers_out=$(printf '%s\n' "$lines" | "$SCRIPT_DIR/fm-captain-hold.sh" answers --source macro 2>&1) || answers_rc=$?
-    # Accept exit 0, or exit 1 when fm-captain-hold.sh answers finished the batch
-    # (e.g., some item was already closed/not-held and printed `answers: closed=... skipped=...`).
-    # Any hard failure (missing summary line, backend timeout, exit 2+) leaves comments unseen.
-    if [ "$answers_rc" -ne 0 ] && ! grep -q '^answers: closed=[0-9][0-9]* skipped=[0-9][0-9]*$' <<<"$answers_out"; then
-      say "captain-hold answers failed (exit $answers_rc): $answers_out"
-      return 1
-    fi
-    ids_json=$(jq -c '[.[].id]' <<<"$unseen_json")
-    record_seen_ids "$ids_json" || {
+    while IFS=$'\t' read -r result_line outcome_task; do
+      [ -n "$result_line" ] || continue
+      comment_ids+=("$result_line")
+      comment_tasks+=("$outcome_task")
+      consumed+=(0)
+    done < <(jq -r '.[] | "\(.id)\t\(.task_id)"' <<<"$unseen_json")
+
+    while IFS= read -r result_line; do
+      outcome_kind=''
+      outcome_task=''
+      outcome_reason=''
+      case "$result_line" in
+        closed:*)
+          outcome_kind=closed
+          outcome_task=${result_line#closed: }
+          ;;
+        skipped:*)
+          outcome_kind=skipped
+          outcome_task=${result_line#skipped: }
+          outcome_task=${outcome_task%% (*}
+          outcome_reason=${result_line#* (}
+          outcome_reason=${outcome_reason%)}
+          ;;
+        answers:*) continue ;;
+        *) continue ;;
+      esac
+      index=-1
+      for i in "${!comment_tasks[@]}"; do
+        if [ "${consumed[$i]}" = 0 ] && [ "${comment_tasks[$i]}" = "$outcome_task" ]; then
+          index=$i
+          consumed[$i]=1
+          break
+        fi
+      done
+      if [ "$index" -lt 0 ]; then
+        failed=1
+        continue
+      fi
+      if [ "$outcome_kind" = closed ] \
+        || { [ "$outcome_kind" = skipped ] \
+          && { [ "$outcome_reason" = 'already closed' ] \
+            || [ "$outcome_reason" = 'not held for the captain' ]; }; }; then
+        accepted_json=$(jq -c --arg comment_id "${comment_ids[$index]}" '. + [$comment_id]' <<<"$accepted_json")
+      else
+        failed=1
+      fi
+    done <<<"$answers_out"
+
+    for i in "${!consumed[@]}"; do
+      [ "${consumed[$i]}" = 1 ] || failed=1
+    done
+    if [ "$answers_rc" -ge 2 ]; then failed=1; fi
+    if [ "$(jq 'length' <<<"$accepted_json")" -gt 0 ] \
+      && ! record_seen_ids "$accepted_json"; then
       say "failed to record seen comments"
       return 1
-    }
+    fi
+    if [ "$failed" = 1 ]; then
+      say "captain-hold answers did not apply every comment: $answers_out"
+      return 1
+    fi
   fi
 
   "$SCRIPT_DIR/fm-procevent.sh" handled "$id" "$seq" >/dev/null

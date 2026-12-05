@@ -19,7 +19,7 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
   FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
   FM_MACRO_API_BASE MACRO_API_KEY FM_MACRO_POLL_INTERVAL
 
-echo "1..5"
+echo "1..6"
 
 # Loopback fake Macro server supporting:
 # - mirror endpoints (POST /documents/create_task, PUT /properties/...)
@@ -227,7 +227,23 @@ jq -e '.seen["msg-sse-1"] == true' "$home/state/macro-mirror/seen-comments.json"
   || fail "msg-sse-1 not recorded in seen-comments.json"
 pass "SSE comment on mirrored held task closes captain hold with --source macro and ignores non-held docs"
 
-# 3. Periodic re-read deduplicates already-ingested comments and ingests missed + thread replies
+# 3. A terminally skipped answer is seen, while an unresolved task stays retryable.
+home3=$(make_home answer-failure)
+FM_HOME="$home3" bash "$HOLD" hold t-terminal --reason "Already resolved?" --title "Terminal answer" --repo alpha >/dev/null
+printf 't-terminal\tpreclosed\ttest\n' | run_in_home "$home3" bash "$HOLD" answers --source test >/dev/null
+mkdir -p "$home3/state/procevent-inbox"
+cat > "$home3/state/procevent-inbox/macro.3.result" <<'EOF'
+{"schema":"fm-macro-comments.v1","comments":[{"id":"msg-terminal","task_id":"t-terminal","content":"Late answer"},{"id":"msg-retry","task_id":"t-missing","content":"Retry this answer"}]}
+EOF
+rc=0
+run_in_home "$home3" bash "$MACRO_ADAPTER" handle macro 3 "$home3/state/procevent-inbox/macro.3.result" >/dev/null 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail "handle accepted a batch containing an unresolved task"
+jq -e '.seen["msg-terminal"] == true and (.seen["msg-retry"] // false) == false' \
+  "$home3/state/macro-mirror/seen-comments.json" >/dev/null \
+  || fail "handle did not keep per-comment seen state for mixed answer outcomes"
+pass "handle records terminal skips individually and leaves failed answers unseen"
+
+# 4. Periodic re-read deduplicates already-ingested comments and ingests missed + thread replies
 printf '0.1\n' > "$STUB_DIR/sse_hold_secs"
 : > "$STUB_DIR/sse_queue.jsonl"
 doc_held2=$(jq -r '.tasks["t-held-2"].macro_id' "$home/state/macro-mirror/tasks.json")
@@ -274,7 +290,7 @@ printf '%s\n' "$empty_out" > "$TMP_ROOT/empty.result"
 bash "$MACRO_ADAPTER" silent "$TMP_ROOT/empty.result" || fail "expected silent exit 0 on empty result"
 pass "periodic re-read deduplicates seen comments, expands threads, skips deleted, and stays silent when empty"
 
-# 4. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
+# 5. Full fm-procevent.sh integration: arm + start + autohandle + self-announcing + retire
 home2=$(make_home procevent-e2e with-key)
 setup_backlog_and_mirror "$home2" "$port"
 # Use a short-lived single-task hold for e2e: close t-held-2 first so only t-held is open.
@@ -312,7 +328,7 @@ run_in_home "$home2" bash "$HOLD" open t-held >/dev/null 2>&1 && fail "t-held sh
   || fail "self-announcing autohandled capture should not leave a procevent:macro check wake"
 pass "fm-procevent.sh arm, start, autohandle, and retire work end-to-end"
 
-# 5. Key redaction: a 401/500 error echoing the key is redacted
+# 6. Key redaction: a 401/500 error echoing the key is redacted
 wrong_home=$(make_home wrong-key)
 printf 'MACRO_API_KEY="mak_WRONGsecret999"\n' > "$wrong_home/.env"
 FM_HOME="$wrong_home" bash "$HOLD" hold t-redact --reason "Redact test" --title "Redact" --repo alpha >/dev/null
