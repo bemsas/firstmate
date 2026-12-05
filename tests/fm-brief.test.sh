@@ -1181,6 +1181,12 @@ test_scout_and_secondmate_scaffold() {
   assert_grep "## Captain's intent" "$brief" "scout brief missing Captain's intent subsection"
   assert_grep "## Firstmate spec" "$brief" "scout brief missing Firstmate spec subsection"
   assert_grep "{FIRSTMATE_SPEC}" "$brief" "scout brief missing the spec placeholder"
+  assert_grep "## Cross-host verification" "$brief" "scout brief missing Cross-host verification subsection"
+  assert_grep "while keeping all mandatory project checks:" "$brief" "scout brief missing mandatory project checks instruction"
+  assert_grep "- Host-specific claim: " "$brief" "scout brief missing Host-specific claim field"
+  assert_grep "- Runner-slot check: " "$brief" "scout brief missing Runner-slot check field"
+  assert_grep "- Isolation used: " "$brief" "scout brief missing Isolation used field"
+  assert_grep "- Omitted-host rationale: " "$brief" "scout brief missing Omitted-host rationale field"
 
   FM_SECONDMATE_CHARTER='Supervise the alpha domain.' \
     FM_HOME="$BRIEF_HOME" "$ROOT/bin/fm-brief.sh" brief-sm-q6 --secondmate alpha >/dev/null 2>&1 \
