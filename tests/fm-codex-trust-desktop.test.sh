@@ -61,20 +61,34 @@ source.write_text(r'''
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
+#include <signal.h>
+extern char **environ;
+static char *replacement;
+static void replace_worker(int signal_number) {
+    char *const args[] = {replacement, NULL};
+    execve(replacement, args, environ);
+    _exit(3);
+}
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--version")) {
-        puts("codex-cli 0.171.0");
+        const char *version = getenv("FM_TRUST_CODEX_VERSION");
+        puts(version ? version : DEFAULT_VERSION);
         return 0;
     }
     if (argc > 2 && !strcmp(argv[argc - 1], "app-server")) {
-        execlp("python3", "python3", getenv("FM_TRUST_RPC"), (char *)0);
+        execlp("python3", "python3", getenv("FM_TRUST_RPC"), argv[0], (char *)0);
         return 2;
     }
+    replacement = getenv("FM_TRUST_REPLACE_WORKER");
+    if (replacement) signal(SIGUSR1, replace_worker);
     for (;;) pause();
 }
 ''')
 codex = lab / "codex"
-subprocess.run(["cc", "-o", codex, source], check=True)
+codex_0172 = lab / "0172/codex"
+codex_0172.parent.mkdir()
+for binary, version in ((codex, "0.171.0"), (codex_0172, "0.172.0")):
+    subprocess.run(["cc", f'-DDEFAULT_VERSION="codex-cli {version}"', "-o", binary, source], check=True)
 herdr = lab / "herdr"
 rpc = lab / "rpc.py"
 rpc.write_text('''
@@ -86,6 +100,10 @@ for request in map(json.loads, sys.stdin):
         print('{"id": 1, "result": {}}', flush=True)
     if request["method"] == "hooks/list":
         s = json.loads(file.read_text())
+        if s["private"] != os.environ["CODEX_HOME"]:
+            s = json.loads(file.with_name("state-2.json").read_text())
+        if "discovery_binary" in s:
+            assert sys.argv[1] == s["discovery_binary"]
         key = s["origin"] + ":session_start:0:0"
         if s.get("unsafe_key"):
             key += ":test-secret-value"
@@ -105,7 +123,7 @@ for request in map(json.loads, sys.stdin):
                           ]}]}}), flush=True)
 ''')
 herdr.write_text('''#!/usr/bin/env python3
-import json, os, sys
+import json, os, signal, sys, time
 from pathlib import Path
 state = Path(os.environ["FM_TRUST_FIXTURE"])
 s = json.loads(state.read_text())
@@ -120,24 +138,31 @@ if act == "status":
                        "running": True, "compatible": True}}))
     sys.exit()
 intent, *args = rest
+pane = args[1] if intent == "process-info" else args[0]
+assert pane in ("w1:p1", "w1:p2")
+if pane == "w1:p2":
+    state = state.with_name("state-2.json")
+    s = json.loads(state.read_text())
 if intent == "process-info":
-    assert args == ["--pane", "w1:p1"]
+    assert args == ["--pane", pane]
     native = {"name": "codex", "pid": s["pid"], "cwd": s["worktree"]}
     result({"type": "pane_process_info", "process_info": {
-        "pane_id": "w1:p1", "shell_pid": s["pid"], "foreground_process_group_id": s.get("pgid", s["pid"]),
+        "pane_id": pane, "shell_pid": s["pid"], "foreground_process_group_id": s.get("pgid", s["pid"]),
         "foreground_processes": s.get("foreground", [] if s.get("human") else [native])}})
 elif intent == "get":
-    assert args == ["w1:p1"]
-    result({"pane": {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": s.get("tab_id", "w1:t1"),
+    assert args == [pane]
+    result({"pane": {"pane_id": pane, "workspace_id": "w1", "tab_id": s.get("tab_id", "w1:t1"),
                       "agent": s.get("agent", "codex"), "agent_status": s.get("agent_status", "working"),
                       "terminal_id": "other" if s.get("rebind") else "term_test",
                       "foreground_cwd": s["worktree"], "scroll": {"offset_from_bottom": s.get("scroll", 0)}}})
 elif intent == "read":
-    assert args == ["w1:p1", "--source", "visible", "--raw"]
+    assert args == [pane, "--source", "visible", "--raw"]
     s["reads"] += 1
     mode = s["mode"]
     if mode == "hooks" and "screen" in s:
         sys.stdout.write(s["screen"] if s["selection"] == 1 else s["screen_after_down"])
+    elif mode == "folder" and "folder_screen" in s:
+        sys.stdout.write(s["folder_screen"])
     elif mode == "hooks":
         n = s.get("count", "1 hook is")
         print("  Hooks need review\\n  " + n + " new or changed.\\n"
@@ -157,9 +182,17 @@ elif intent == "read":
         print("User mentioned Hooks need review in chat.\\n› Enter a prompt")
     if s.get("race_read"):
         s["rebind"] = True
+    if s.get("replace_worker"):
+        os.kill(s["pid"], signal.SIGUSR1)
+        for _ in range(100):
+            if os.readlink(f"/proc/{s['pid']}/exe") == s["replace_worker"]:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("fixture process did not exec the other enrolled binary")
     save()
 elif intent == "send-keys":
-    assert args[0] == "w1:p1"
+    assert args[0] == pane
     key = args[1]
     audit = Path(s["audit"]).read_text().splitlines()
     attempt = json.loads(audit[-1])
@@ -188,7 +221,7 @@ def write_meta(path, values):
 write_meta(meta, record)
 write_meta(remote / "state/work.meta", record)
 args = [root / "bin/fm-codex-trust-desktop.py", "--main-home", main, "--ops-home", ops,
-        "--herdr-bin", herdr, "--codex-bin", codex]
+        "--herdr-bin", herdr]
 env = dict(os.environ, FM_TRUST_FIXTURE=str(state), FM_TRUST_RPC=str(rpc))
 worker_env = dict(env, FM_TASK_ID="work", FM_TASK_INBOX=str(mate / "state/work.inbox"),
                   CODEX_HOME=str(private), HERDR_PANE_ID="w1:p1")
@@ -205,9 +238,17 @@ def reset(mode="hooks", **overrides):
     state.write_text(json.dumps(dict(dict(mode=mode, pid=pid, worktree=str(wt), private=str(private),
                                           origin=str(hookfile), audit=str(journal / "events.jsonl"),
                                           keys=[], reads=0, selection=1), **overrides)))
-def run(mode="apply", code=0, *, task=True):
-    command = [*args, "--" + mode, *(["--task", "mate/work"] if task else [])]
-    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=25)
+def run(mode="apply", code=0, *, task=True, version="codex-cli 0.171.0", binary=codex):
+    binaries = binary if isinstance(binary, tuple) else (binary,)
+    binary_args = [arg for path in binaries for arg in ("--codex-bin", path)]
+    command = [*args, *binary_args, "--" + mode, *(["--task", "mate/work"] if task else [])]
+    check_env = dict(env)
+    if version is None:
+        check_env.pop("FM_TRUST_CODEX_VERSION", None)
+    else:
+        check_env["FM_TRUST_CODEX_VERSION"] = version
+    result = subprocess.run(command, env=check_env,
+                            capture_output=True, text=True, timeout=25)
     expected_codes = code if isinstance(code, tuple) else (code,)
     assert result.returncode in expected_codes and not result.stderr, (result.returncode, result.stdout, result.stderr)
     assert "test-secret-value" not in result.stdout
@@ -335,6 +376,145 @@ try:
     reset("cleared")
     assert run("dry-run") == "" and fixture()["keys"] == []
     print("ok - exact folder and selected option are required; ordinary chat is idle")
+
+    def capture_0172(name):
+        raw = base64.b64decode(
+            (root / f"tests/fixtures/codex-0.172.0-herdr-0.9.5-{name}.ansi.b64").read_bytes()
+        ).decode()
+        assert raw.count("\r\n") == 38
+        return raw.replace("/tmp/fm-codex172.cdvWJO/linked", str(wt)).replace(
+            "/tmp/fm-codex172.cdvWJO/ops/projects/sample", str(project)
+        )
+
+    folder = capture_0172("folder")
+    folder_down = capture_0172("folder-down")
+    assert "\x1b[48;2;99;168;248m› 1. Trust and continue" in folder
+    assert "\x1b[7m› 2. Back to Agent Command Center" in folder_down
+    version = "codex-cli 0.172.0"
+    hooks = capture_0172("hooks")
+    hooks_down = capture_0172("hooks-down")
+    assert "\x1b[48;5;75m› 1. Review hooks" in hooks
+    assert "\x1b[48;5;75m› 2. Trust all and continue" in hooks_down
+    reset("folder", folder_screen=folder, then_hooks=True, screen=hooks, screen_after_down=hooks_down)
+    assert json.loads(run("dry-run", version=version))["planned_keys"] == ["enter"]
+    assert json.loads(run("dry-run"))["planned_keys"] == ["enter"]
+    assert not journal.exists() and fixture()["keys"] == []
+    assert run(version=version) == "" and fixture()["keys"] == ["enter"]
+    assert events()[-1]["result"] == "dialog cleared"
+    assert run(version=version) == "" and fixture()["keys"] == ["enter", "down", "enter"]
+    assert events()[-1]["result"].endswith("exact hook hashes trusted")
+
+    alias = lab / "project-alias"
+    alias.symlink_to(project, target_is_directory=True)
+    unpadded_root = re.sub(re.escape(str(project)) + r" +", str(project), folder)
+    assert unpadded_root != folder
+    for screen in (folder.replace(str(project), str(wt)),
+                   folder.replace(str(project), str(alias)),
+                   folder.replace(str(project), str(project.parent / "..") + "/projects/sample"),
+                   folder.replace(str(project), "/tmp/unknown-project"),
+                   folder.replace(str(project), str(project)[:-2]),
+                   folder.replace(str(project), ""),
+                   folder.replace(str(project), str(project) + "\u202e"),
+                   folder.replace(str(project), str(project) + "\r"),
+                   folder.replace(str(project), "\x1b[8m" + str(project)),
+                   folder.replace(str(wt), str(project)),
+                   unpadded_root,
+                   folder.replace("Trusting will apply", "Trusting may apply"),
+                   folder[:folder.index("2. Back to Agent Command Center")],
+                   "User copied this menu:\r\n" + folder,
+                   folder.replace("\x1b[1m", ""),
+                   folder.replace("\x1b[48;2;99;168;248m", "\x1b[48;2;77;78;86m"),
+                   folder.replace("› 1.", "  1."),
+                   folder_down):
+        reset("folder", folder_screen=screen)
+        assert run(code=2, version=version) and fixture()["keys"] == []
+    reset("folder")
+    assert run(code=2, version=version) and fixture()["keys"] == []
+    reset("folder", folder_screen=folder)
+    assert "requires a verified native Codex version" in run(code=2, version=version + "-dev")
+    assert fixture()["reads"] == 0 and fixture()["keys"] == []
+    other_binary = lab / "alternate/codex"
+    other_binary.parent.mkdir()
+    shutil.copy2(codex, other_binary)
+    reset("folder", folder_screen=folder)
+    assert "expected native Codex worker" in run(code=2, version=version, binary=other_binary)
+    assert fixture()["reads"] == 0 and fixture()["keys"] == []
+    reset("folder", folder_screen=folder)
+    write_meta(meta, dict(record, project=f"{project.parent}/./{project.name}"))
+    assert "not linked" in run(code=2, version=version) and fixture()["reads"] == 0
+    print("ok - native 0.172 folder viewport requires exact registered paths, full copy, selection styling and executable")
+
+    wt2 = lab / "pooled/worktree-2"
+    git(project, "worktree", "add", "-q", "--detach", wt2)
+    private2 = mate / "state/work-2.codex-home"
+    private2.mkdir()
+    (private2 / "hooks.json").write_text("{}")
+    meta2 = mate / "state/work-2.meta"
+    state2 = lab / "state-2.json"
+    write_meta(meta2, dict(record, window="default:w1:p2", endpoint_task_id="work-2",
+                           worktree=wt2, herdr_pane_id="w1:p2"))
+    pid2, terminal2 = pty.fork()
+    if pid2 == 0:
+        os.chdir(wt2)
+        os.execve(codex_0172, [str(codex_0172)], dict(
+            worker_env, FM_TASK_ID="work-2", FM_TASK_INBOX=str(mate / "state/work-2.inbox"),
+            CODEX_HOME=str(private2), HERDR_PANE_ID="w1:p2", FM_TRUST_REPLACE_WORKER=str(codex)
+        ))
+    try:
+        for _ in range(100):
+            if Path(f"/proc/{pid2}/exe").resolve() == codex_0172:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("second foreground fixture worker did not start")
+        reset(discovery_binary=str(codex))
+        second = dict(fixture(), pid=pid2, private=str(private2), worktree=str(wt2),
+                      screen=hooks.replace(str(wt), str(wt2)),
+                      screen_after_down=hooks_down.replace(str(wt), str(wt2)),
+                      discovery_binary=str(codex_0172))
+        state2.write_text(json.dumps(second))
+        mixed = (codex_0172, codex)
+        rows = list(map(json.loads, run("dry-run", task=False, binary=mixed, version=None).splitlines()))
+        assert sorted(row["task"] for row in rows) == ["work", "work-2"]
+        assert all(row["dialog"] == "hooks" and row["planned_keys"] == ["down", "enter"] for row in rows)
+
+        reset(discovery_binary=str(codex))
+        out = run("dry-run", code=2, task=False, binary=codex_0172, version=None)
+        rows = {row["task"]: row for row in map(json.loads, out.splitlines())}
+        assert "expected native Codex worker" in rows["work"]["reason"]
+        assert rows["work-2"]["dialog"] == "hooks"
+        assert fixture()["reads"] == 0 and not journal.exists()
+
+        state2.write_text(json.dumps(dict(second, screen=hooks.replace("\x1b[1m", ""))))
+        out = run("dry-run", code=2, task=False, binary=mixed, version=None)
+        rows = {row["task"]: row for row in map(json.loads, out.splitlines())}
+        assert rows["work"]["dialog"] == "hooks"
+        assert "verified highlight" in rows["work-2"]["reason"]
+
+        reset("cleared")
+        state2.write_text(json.dumps(dict(second, replace_worker=str(codex))))
+        assert "changed while reading" in run(code=2, task=False, binary=mixed, version=None)
+        assert os.readlink(f"/proc/{pid2}/exe") == str(codex)
+        assert json.loads(state2.read_text())["keys"] == [] and fixture()["keys"] == []
+    finally:
+        os.close(terminal2)
+        os.waitpid(pid2, 0)
+        meta2.unlink()
+    print("ok - mixed sweep uses the native foreground version and discovery executable per pane; same-PID exec and mismatch refuse")
+
+    reentry = lab / "codex-alias"
+    reentry.symlink_to(codex)
+    hardlink = lab / "codex-hardlink"
+    hardlink.hardlink_to(codex)
+    for binaries, reason in (((codex, codex), "more than once"),
+                             ((codex, hardlink), "more than once"),
+                             ((codex, other_binary), "one native Codex executable per verified release"),
+                             ((reentry,), "canonical executable path"),
+                             ((f"{lab}/./codex",), "canonical executable path")):
+        reset()
+        assert reason in run("dry-run", code=2, binary=binaries, version=None)
+        assert fixture()["reads"] == 0 and fixture()["keys"] == [] and not journal.exists()
+    print("ok - duplicate, aliased and noncanonical enrollment refuses without capturing a pane")
 
     with foreground_shell() as retired:
         reset(**retired)
