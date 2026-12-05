@@ -13,11 +13,14 @@ each pinned to one exact pull request URL and head.
 Each pending review gets exactly one disposition, first match wins:
   closed      the pull request is no longer open (closed or merged)
   superseded  the pull request's live head is not the pending review's head
-  reviewed    the selected home's verdict journal already holds a valid review
-              receipt for this exact pull request and head, and no malformed
-              receipt names that same pull request and head
-  duplicate   an earlier pending review in this list has the same pull request
-              and head
+  reviewed    the selected home's verdict journal already holds a review that
+              acceptance would count for this exact candidate: a complete
+              native refute receipt for the same candidate, or an ordinary fix
+              verdict on the same pull request and head (a blocker no repeat
+              review of that head can clear), and no malformed receipt names
+              that pull request and head
+  duplicate   an earlier pending review in this list pins the same candidate
+              (same task, pull request, base, and head)
   pending     open, still on that head, not yet reviewed: worth a review
   unknown     the evidence needed to decide is missing or unreadable
 Only the first four are waste a refill can skip; unknown is never treated as
@@ -43,14 +46,19 @@ is unknown evidence, never a match.
 Error messages never print local paths.
 
 Review receipts follow the journal contract that bin/fm-review-verdict.sh
-writes and bin/fm-done-acceptance.py journal_rows validates: an ordinary row
-{pr, head, verdict merge|fix, reviewer} or a native refute row whose refute
-object pins a candidate with the same pull request and head and a sha256 event.
+writes and bin/fm-done-acceptance.py journal_rows and saved_reviews validate:
+an ordinary row {pr, head, verdict merge|fix, reviewer} or a native refute row
+whose refute object pins a candidate with the same pull request and head, a
+sha256 event, ticket and report digest, a model, a harness, and a generation.
+An ordinary merge verdict never stands in for a native refute review, so it is
+ignored; whether the reviewer model is independent of the builder stays with
+acceptance.
 A row naming the exact pull request and head that fails that contract makes
-the pending review unknown, even beside a valid receipt for that head; rows for
-other pull requests, or for hosts the selected home does not allow, never
-affect it, and only an undecodable line leaves otherwise-undecided reviews
-unknown.
+the pending review unknown, even beside a valid receipt for that head, and a
+row that names a pull request without a valid head makes every pending review
+of that pull request unknown; rows for other pull requests, or for hosts the
+selected home does not allow, never affect it, and only a line whose pull
+request cannot be identified leaves otherwise-undecided reviews unknown.
 
 Exit: 0 preview printed (rows may be unknown), 1 the selected home's state is
 missing or cannot be listed, 2 usage error.
@@ -73,8 +81,11 @@ URL = re.compile(
     r"https://((?i:[a-z0-9.-]{1,253}))/([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,37}[A-Za-z0-9])"
     r"/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]*)")
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
-QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-         "{pullRequest(number:$number){state headRefOid}}}")
+# Owner and repository are GraphQL string literals, never typed --field values,
+# so a repository named 2048 or true stays a string. URL already limits them to
+# characters that need no escaping beyond JSON quoting.
+QUERY = ("query($number:Int!){{repository(owner:{owner},name:{name})"
+         "{{pullRequest(number:$number){{state headRefOid}}}}}}")
 JQ = ('.data.repository.pullRequest | "fm-review-pr state=\\(.state // "")'
       ' head=\\(.headRefOid // "")"')
 FORGE_TIMEOUT = 20
@@ -152,16 +163,27 @@ def ticket_candidates(state):
             candidate = ticket["candidate"]
             if ticket.get("reviewer") != reviewer or not isinstance(candidate, dict):
                 raise ValueError("ticket names another reviewer")
-            rows.append({"source": source, "pr": candidate.get("pr"), "head": candidate.get("head")})
+            rows.append({"source": source, "pr": candidate.get("pr"), "head": candidate.get("head"),
+                         "candidate": canonical(candidate)})
         except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
             rows.append({"source": source, "pr": None, "head": None,
                          "invalid": "the dispatch record is unreadable or not this home's own"})
     return rows
 
 
+def canonical(candidate):
+    """A candidate's identity for matching: exact fields, with its pull request URL case-normalized."""
+    pr = parse_url(candidate.get("pr"), None)
+    normalized = {**candidate, "pr": list(pr_identity(pr))} if pr is not None else candidate
+    return json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+
+
+def digest_field(value):
+    return isinstance(value, str) and SHA256.fullmatch(value) is not None
+
+
 def receipt_valid(row):
-    if not (isinstance(row, dict) and isinstance(row.get("pr"), str) and isinstance(row.get("head"), str)
-            and SHA.fullmatch(row["head"]) and row.get("verdict") in ("merge", "fix")
+    if not (isinstance(row.get("pr"), str) and row.get("verdict") in ("merge", "fix")
             and isinstance(row.get("reviewer"), str)):
         return False
     if "refute" not in row:
@@ -169,40 +191,54 @@ def receipt_valid(row):
     refute = row["refute"]
     candidate = refute.get("candidate") if isinstance(refute, dict) else None
     return (isinstance(candidate, dict) and candidate.get("pr") == row["pr"]
-            and candidate.get("head") == row["head"]
-            and isinstance(refute.get("event"), str) and SHA256.fullmatch(refute["event"]) is not None)
+            and candidate.get("head") == row["head"] and digest_field(refute.get("event"))
+            and digest_field(refute.get("ticket")) and digest_field(refute.get("report"))
+            and isinstance(refute.get("model"), str) and refute["model"]
+            and isinstance(refute.get("harness"), str) and refute["harness"]
+            and bool(refute.get("generation")) and ID.fullmatch(row["reviewer"]) is not None)
 
 
 def read_journal(state, hosts):
-    """Return (receipts, invalid, undecodable) keyed by (pr, head), or None when unusable."""
+    """Return the journal evidence the preview can use, or None when the journal is unusable.
+
+    native: (pr identity, head, candidate) of complete native refute receipts
+    fixes: (pr identity, head) of ordinary fix verdicts
+    invalid: (pr identity, head) named by a row that fails the receipt contract
+    invalid_prs: pr identities named by a row without a valid head
+    undecodable: some line names no identifiable pull request
+    """
+    journal = {"native": set(), "fixes": set(), "invalid": set(), "invalid_prs": set(), "undecodable": False}
     path = state / "review-verdicts.jsonl"
     if not os.path.lexists(path):
-        return set(), set(), False
+        return journal
     try:
         data = owned_bytes(path, private=True)
     except OSError:
         return None
-    receipts, invalid, undecodable = set(), set(), False
     for line in data.splitlines():
         if not line.strip():
             continue
         try:
             row = decode(line)
         except (ValueError, UnicodeDecodeError):
-            undecodable = True
+            journal["undecodable"] = True
             continue
         pr = parse_url(row.get("pr"), None) if isinstance(row, dict) else None
-        head = row.get("head") if isinstance(row, dict) else None
-        key = (pr_identity(pr), head) if pr is not None and isinstance(head, str) else None
-        if key is None:
-            undecodable = True
-        elif pr["host"] not in hosts:
+        if pr is None:
+            journal["undecodable"] = True
             continue
-        elif receipt_valid(row):
-            receipts.add(key)
-        else:
-            invalid.add(key)
-    return receipts, invalid, undecodable
+        if pr["host"] not in hosts:
+            continue
+        identity, head = pr_identity(pr), row.get("head")
+        if not isinstance(head, str) or not SHA.fullmatch(head):
+            journal["invalid_prs"].add(identity)
+        elif not receipt_valid(row):
+            journal["invalid"].add((identity, head))
+        elif "refute" in row:
+            journal["native"].add((identity, head, canonical(row["refute"]["candidate"])))
+        elif row["verdict"] == "fix":
+            journal["fixes"].add((identity, head))
+    return journal
 
 
 def observe(pr):
@@ -210,8 +246,8 @@ def observe(pr):
     env = {**os.environ, "GH_HOST": pr["host"]}
     try:
         result = subprocess.run(
-            ["gh-axi", "api", "graphql", "-X", "POST", "--field", f"query={QUERY}",
-             "--field", f"owner={pr['owner']}", "--field", f"name={pr['repo']}",
+            ["gh-axi", "api", "graphql", "-X", "POST", "--field",
+             "query=" + QUERY.format(owner=json.dumps(pr["owner"]), name=json.dumps(pr["repo"])),
              "--field", f"number={pr['number']}", "--jq", JQ, "--full"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env,
             timeout=FORGE_TIMEOUT, check=False)
@@ -248,20 +284,20 @@ def classify(rows, hosts, journal):
             observed[identity] = observe(pr)
         live = observed[identity]
         key = (identity, row["head"])
-        first = seen.setdefault(key, row["source"])
+        first = seen.setdefault(key + (row["candidate"],), row["source"])
         if live is not None and live["state"] != "OPEN":
             row.update(disposition="closed", reason=f"the pull request is {live['state'].lower()}")
         elif live is not None and live["head"] != row["head"]:
             row.update(disposition="superseded", reason="the pull request has moved to a newer head")
-        elif journal is not None and key in journal[1]:
-            row.update(disposition="unknown", reason="a malformed review receipt names this exact head")
-        elif journal is not None and key in journal[0]:
+        elif journal is not None and (key in journal["invalid"] or identity in journal["invalid_prs"]):
+            row.update(disposition="unknown", reason="a malformed review receipt names this pull request")
+        elif journal is not None and (key + (row["candidate"],) in journal["native"] or key in journal["fixes"]):
             row.update(disposition="reviewed", reason="a review receipt already exists for this exact head")
         elif first != row["source"]:
-            row.update(disposition="duplicate", reason=f"same pull request and head as {first}")
+            row.update(disposition="duplicate", reason=f"same candidate as {first}")
         elif journal is None:
             row.update(disposition="unknown", reason="the review verdict journal is not this home's own record")
-        elif journal[2]:
+        elif journal["undecodable"]:
             row.update(disposition="unknown", reason="the review verdict journal has undecodable rows")
         elif live is None:
             row.update(disposition="unknown", reason="the live pull request state could not be read")

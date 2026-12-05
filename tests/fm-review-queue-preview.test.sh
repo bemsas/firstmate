@@ -47,12 +47,12 @@ setup() {
 owner='' name='' number='' query=''
 for arg in "\$@"; do
   case "\$arg" in
-    owner=*) owner=\${arg#owner=} ;;
-    name=*) name=\${arg#name=} ;;
     number=*) number=\${arg#number=} ;;
     query=*) query=\${arg#query=} ;;
   esac
 done
+owner=\$(printf '%s' "\$query" | sed -n 's/.*repository(owner:"\([^"]*\)",name:"\([^"]*\)").*/\1/p')
+name=\$(printf '%s' "\$query" | sed -n 's/.*repository(owner:"\([^"]*\)",name:"\([^"]*\)").*/\2/p')
 printf 'GH_HOST=%s %s %s/%s/%s %s\n' "\${GH_HOST:-}" "\$1 \$2" "\$owner" "\$name" "\$number" "\$query" >> '$LOG'
 fixture='$FORGE'/"\${GH_HOST:-}_\${owner}_\${name}_\${number}"
 [ -f "\$fixture" ] || exit 1
@@ -71,10 +71,23 @@ forge() {
   printf '%s %s\n' "$3" "$head" > "$FORGE/$1_acme_widget_$2"
 }
 
-# ticket <state-dir> <reviewer> <pr-url> <head>
+# candidate <pr-url> <head> [task]: the candidate a dispatch record pins.
+candidate() {
+  printf '{"task":"%s","pr":"%s","head":"%s","base":"%s","project":"%s"}' \
+    "${3:-ship}" "$1" "$2" "$H_OLD" "$MATE/projects/widget"
+}
+
+# ticket <state-dir> <reviewer> <pr-url> <head> [task]
 ticket() {
-  (umask 077; printf '{"candidate":{"task":"ship-%s","pr":"%s","head":"%s","base":"%s","project":"%s"},"reviewer":"%s","brief":"%s","checks":{}}\n' \
-    "$2" "$3" "$4" "$H_OLD" "$MATE/projects/widget" "$2" "$EVENT" > "$1/$2.refute.json")
+  (umask 077; printf '{"candidate":%s,"reviewer":"%s","brief":"%s","checks":{}}\n' \
+    "$(candidate "$3" "$4" "${5:-ship}")" "$2" "$EVENT" > "$1/$2.refute.json")
+}
+
+# native <pr-url> <head> [task] [extra refute fields]: a complete native refute
+# receipt row for that candidate, as acceptance writes it.
+native() {
+  printf '{"pr":"%s","head":"%s","reviewer":"rv","verdict":"merge","refute":{"candidate":%s,"model":"gpt-5","harness":"codex","generation":"1","ticket":"%s","report":"%s","event":"%s"%s}}' \
+    "$1" "$2" "$(candidate "$1" "$2" "${3:-ship}")" "$EVENT" "$EVENT" "$EVENT" "${4:-}"
 }
 
 # receipt <state-dir> <json-row>
@@ -149,7 +162,7 @@ test_selected_home_boundary_is_never_crossed() {
   ticket "$HOME_DIR/state" pending "$URL/4" "$H_PEND"
   # The other home holds a receipt, its own ticket, and a repository that
   # would block any reader that followed a recorded project into it.
-  receipt "$MATE/state" "{\"pr\":\"$URL/4\",\"head\":\"$H_PEND\",\"verdict\":\"merge\",\"reviewer\":\"rv\"}"
+  receipt "$MATE/state" "{\"pr\":\"$URL/4\",\"head\":\"$H_PEND\",\"verdict\":\"fix\",\"reviewer\":\"rv\"}"
   ticket "$MATE/state" foreign "$URL/4" "$H_PEND"
   mkdir -p "$MATE/projects/widget"
   mkfifo "$MATE/projects/widget/.git"
@@ -231,13 +244,13 @@ test_receipt_contract_and_unknown_live_head() {
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/10\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":{\"pr\":\"$URL/10\",\"head\":\"$H_PEND\"},\"event\":\"\"}}"
   printf 'github.old.test\n' > "$HOME_DIR/config/github-hosts"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/4\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{}}"
-  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/6\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":{\"pr\":\"$URL/6\",\"head\":\"$H_PEND\"},\"event\":\"$EVENT\"}}"
+  receipt "$HOME_DIR/state" "$(native "$URL/6" "$H_PEND")"
   receipt "$HOME_DIR/state" "{\"pr\":\"https://github.old.test/acme/widget/pull/888\",\"head\":\"$H_DONE\",\"reviewer\":\"rv\",\"verdict\":\"fix\"}"
   forge github.com 12 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" unrelated "$URL/12" "$H_PEND"
   forge github.com 14 OPEN "$H_PEND"
   ticket "$HOME_DIR/state" conflict "$URL/14" "$H_PEND"
-  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\"}"
+  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"fix\"}"
   receipt "$HOME_DIR/state" "{\"pr\":\"$URL/14\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"maybe\"}"
   : > "$HOME_DIR/config/github-hosts"
   run_preview --
@@ -266,11 +279,52 @@ test_pull_request_identity_ignores_url_casing() {
 
   rm "$HOME_DIR/state/first.refute.json" "$HOME_DIR/state/second.refute.json"
   ticket "$HOME_DIR/state" receipt-case "$URL/4" "$H_PEND"
-  receipt "$HOME_DIR/state" "{\"pr\":\"https://GitHub.com/Acme/Widget/pull/4\",\"head\":\"$H_PEND\",\"verdict\":\"merge\",\"reviewer\":\"rv\"}"
+  receipt "$HOME_DIR/state" "{\"pr\":\"https://GitHub.com/Acme/Widget/pull/4\",\"head\":\"$H_PEND\",\"verdict\":\"fix\",\"reviewer\":\"rv\"}"
   run_preview --
   expect_code 0 "$RC" "case-variant receipt preview"
   assert_equals reviewed "$(disposition 'ticket receipt-case')" "a case-variant journal receipt suppresses review"
   pass "pull request identity is normalized for queue and receipt comparisons"
+}
+
+test_receipts_count_only_what_acceptance_counts() {
+  setup acceptance
+  local n
+  for n in 20 21 22 23 24 25; do forge github.com "$n" OPEN "$H_PEND"; done
+  ticket "$HOME_DIR/state" ordinary-merge "$URL/20" "$H_PEND"
+  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/20\",\"head\":\"$H_PEND\",\"verdict\":\"merge\",\"reviewer\":\"rv\"}"
+  ticket "$HOME_DIR/state" partial-native "$URL/21" "$H_PEND"
+  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/21\",\"head\":\"$H_PEND\",\"reviewer\":\"rv\",\"verdict\":\"merge\",\"refute\":{\"candidate\":$(candidate "$URL/21" "$H_PEND"),\"event\":\"$EVENT\"}}"
+  forge github.com 26 OPEN "$H_PEND"
+  ticket "$HOME_DIR/state" no-generation "$URL/26" "$H_PEND"
+  receipt "$HOME_DIR/state" "$(native "$URL/26" "$H_PEND" | sed 's/"generation":"1"/"generation":""/')"
+  ticket "$HOME_DIR/state" task-a "$URL/22" "$H_PEND" task-a
+  ticket "$HOME_DIR/state" task-b "$URL/22" "$H_PEND" task-b
+  ticket "$HOME_DIR/state" task-c "$URL/23" "$H_PEND" task-c
+  receipt "$HOME_DIR/state" "$(native "$URL/23" "$H_PEND" task-other)"
+  ticket "$HOME_DIR/state" headless "$URL/24" "$H_PEND"
+  receipt "$HOME_DIR/state" "{\"pr\":\"$URL/24\",\"verdict\":\"fix\",\"reviewer\":\"rv\"}"
+  ticket "$HOME_DIR/state" unrelated "$URL/25" "$H_PEND"
+  run_preview --
+  expect_code 0 "$RC" "acceptance-aligned receipt preview"
+  assert_equals pending "$(disposition 'ticket ordinary-merge')" "an ordinary merge verdict never stands in for a native refute review"
+  assert_equals unknown "$(disposition 'ticket partial-native')" "a native receipt without its digests, model, harness, and generation is not a review"
+  assert_equals unknown "$(disposition 'ticket no-generation')" "a native receipt without its generation is not a review"
+  assert_equals pending "$(disposition 'ticket task-a')" "one task's review is pending"
+  assert_equals pending "$(disposition 'ticket task-b')" "another task's review of the same head is not a duplicate"
+  assert_equals pending "$(disposition 'ticket task-c')" "another task's receipt never marks this candidate reviewed"
+  assert_equals unknown "$(disposition 'ticket headless')" "a receipt for this pull request without a head makes it unknown"
+  assert_equals pending "$(disposition 'ticket unrelated')" "a headless receipt for another pull request never poisons this one"
+  pass "receipts count only what acceptance would count for the same candidate"
+}
+
+test_numeric_repository_name_stays_a_string() {
+  setup numeric
+  printf 'OPEN %s\n' "$H_PEND" > "$FORGE/github.com_acme_2048_4"
+  ticket "$HOME_DIR/state" numeric "https://github.com/acme/2048/pull/4" "$H_PEND"
+  run_preview --
+  assert_equals pending "$(disposition 'ticket numeric')" "a numeric repository name is queried"
+  assert_grep 'repository(owner:"acme",name:"2048")' "$LOG" "owner and repository are GraphQL string literals"
+  pass "a numeric repository name stays a GraphQL string"
 }
 
 test_unusable_home_fails_without_its_path() {
@@ -308,4 +362,6 @@ fm_test_run \
   test_forge_host_is_pinned_and_selected_home_authorized \
   test_receipt_contract_and_unknown_live_head \
   test_pull_request_identity_ignores_url_casing \
+  test_receipts_count_only_what_acceptance_counts \
+  test_numeric_repository_name_stays_a_string \
   test_unusable_home_fails_without_its_path
