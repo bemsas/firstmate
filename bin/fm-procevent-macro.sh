@@ -620,7 +620,7 @@ cmd_handle() {
   local id=${1-} seq=${2-} file=${3-}
   local seen_json unseen_json sorted_json lines answers_out answers_rc=0
   local result_line outcome_task outcome_kind outcome_reason index accepted_json='[]' failed=0
-  local task_id count_for_task cid ctxt single_answers='[]' non_answer_ids='[]'
+  local task_id count_for_task cid ctxt created_at hold_ident hold_rc opened_at created_epoch opened_epoch single_answers='[]' non_answer_ids='[]'
   local -a comment_ids=() comment_tasks=() consumed=()
   [ -n "$id" ] && [ -n "$seq" ] && [ -n "$file" ] || fail 2 "handle requires <source-id> <sequence> <result-file>"
   command -v jq >/dev/null 2>&1 || fail 2 "jq is required"
@@ -673,6 +673,23 @@ cmd_handle() {
       elif [ "$count_for_task" -eq 1 ]; then
         cid=$(jq -r --arg tid "$task_id" '.[] | select(.task_id == $tid and .kind == "answer") | .id' <<<"$sorted_json")
         ctxt=$(jq -r --arg tid "$task_id" '.[] | select(.task_id == $tid and .kind == "answer") | .answer' <<<"$sorted_json")
+        created_at=$(jq -r --arg id "$cid" '.[] | select(.id == $id) | .created_at' <<<"$unseen_json")
+        hold_rc=0
+        hold_ident=$("$SCRIPT_DIR/fm-captain-hold.sh" open "$task_id" --identity 2>/dev/null) || hold_rc=$?
+        if [ "$hold_rc" -eq 0 ]; then
+          opened_at=${hold_ident%%#*}
+          created_epoch=$(date -u -d "$created_at" +%s 2>/dev/null) || created_epoch=''
+          opened_epoch=$(date -u -d "$opened_at" +%s 2>/dev/null) || opened_epoch=''
+          if [ -z "$created_at" ] || [ -z "$created_epoch" ] || [ -z "$opened_epoch" ] || [ "$created_epoch" -lt "$opened_epoch" ]; then
+            say "stale answer comment $cid for task $task_id rejected"
+            accepted_json=$(jq -c --arg comment_id "$cid" '. + [$comment_id] | unique' <<<"$accepted_json")
+            continue
+          fi
+        elif [ "$hold_rc" -ge 2 ]; then
+          say "failed to verify current captain hold for task $task_id"
+          failed=1
+          continue
+        fi
         if [ "${#ctxt}" -gt 512 ]; then
           say "warning: answer comment $cid for task $task_id exceeds 512 chars and will be truncated"
         fi

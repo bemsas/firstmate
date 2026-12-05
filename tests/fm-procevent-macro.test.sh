@@ -19,7 +19,7 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND FM_HOME FM_ROOT_OVERRIDE \
   FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
   FM_MACRO_API_BASE MACRO_API_KEY FM_MACRO_POLL_INTERVAL
 
-echo "1..11"
+echo "1..12"
 
 # Loopback fake Macro server supporting:
 # - mirror endpoints (POST /documents/create_task, PUT /properties/...)
@@ -491,6 +491,32 @@ grep -q 'exceeds 512 chars' "$TMP_ROOT/p3-handle.log" || fail "missing >512 char
 jq -e '.seen["msg-marker"] == true and .seen["msg-rec"] == true and .seen["msg-long"] == true' "$home_p3/state/macro-mirror/seen-comments.json" >/dev/null \
   || fail "P3 comments not marked seen"
 pass "P3: firstmate marker ignored, reconcile filtered, and >512 char answer warned"
+
+# 12. A comment captured under an earlier hold lifecycle cannot close a reopened hold.
+home_stale=$(make_home stale-hold-identity)
+FM_HOME="$home_stale" bash "$HOLD" hold t-stale --reason "Stale identity check" --title "Stale" --repo alpha >/dev/null
+old_identity=$(run_in_home "$home_stale" bash "$HOLD" open t-stale --identity)
+old_opened_at=${old_identity%%#*}
+printf 'answer from earlier hold\n' > "$home_stale/old-answer.txt"
+sleep 1
+run_in_home "$home_stale" bash "$HOLD" answer t-stale --decision-file "$home_stale/old-answer.txt" --release >/dev/null
+FM_HOME="$home_stale" bash "$HOLD" hold t-stale --reason "Reopened identity check" >/dev/null
+mkdir -p "$home_stale/state/macro-mirror" "$home_stale/state/procevent-inbox"
+printf '{"schema":"fm-macro-mirror.v1","tasks":{"t-stale":{"macro_id":"doc-stale","pushed":null}}}\n' \
+  > "$home_stale/state/macro-mirror/tasks.json"
+cat > "$home_stale/state/procevent-inbox/macro.1.result" <<EOF
+{"schema":"fm-macro-comments.v1","comments":[{"id":"msg-stale","task_id":"t-stale","content":"answer: stale approval","created_at":"$old_opened_at"}]}
+EOF
+printf 'macro\n' > "$home_stale/state/procevent-inbox/macro.1.adapter"
+run_in_home "$home_stale" bash "$MACRO_ADAPTER" autohandle macro 1 "$home_stale/state/procevent-inbox/macro.1.result" 2>"$TMP_ROOT/stale-hold.log" \
+  || fail "stale comment should be safely consumed: $(cat "$TMP_ROOT/stale-hold.log")"
+run_in_home "$home_stale" bash "$HOLD" open t-stale >/dev/null 2>&1 \
+  || fail "stale comment closed the reopened hold"
+jq -e '.seen["msg-stale"] == true' "$home_stale/state/macro-mirror/seen-comments.json" >/dev/null \
+  || fail "stale comment was not marked seen"
+grep -q 'stale answer comment msg-stale' "$TMP_ROOT/stale-hold.log" \
+  || fail "stale comment rejection was not logged"
+pass "stale hold identity is revalidated before applying Macro answers"
 
 stub_stop
 printf 'FM_TEST_COMPLETE\n'
