@@ -584,6 +584,17 @@ class InterruptedAfterFirstCommit(Fixture):
         self.ok(BIN / "fm-backlog-handoff.sh", "replay-mate", "cut-item")
         self.assert_delivered_once()
 
+    def test_torn_staged_move_resumes_automatically_without_a_sender_duplicate(self):
+        self.kill_after_staging(torn=True)
+        self.assertEqual({"sender": 1, "outbox": 1, "receiver": 0}, self.holdings())
+        self.assertEqual([], self.lines(self.events))
+
+        # Bootstrap resumes through the generic path, which never names the item.
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assert_delivered_once()
+        self.ok(BIN / "fm-backlog-handoff.sh", "--resume-pending")
+        self.assert_delivered_once()
+
 
 if __name__ == "__main__":
     missing = [tool for tool in ("bash", "git", "jq", "tasks-axi") if not shutil.which(tool)]

@@ -63,6 +63,9 @@
 # requested-key batch; an unrelated handoff to that mate refuses until the
 # original batch is retried, so it cannot discard wake intent for work that
 # already moved. No two-phase journal exists.
+# Before any delivery, a named handoff and --resume-pending alike remove a
+# sender copy of an outbox item left by a torn staging move, so automatic
+# recovery leaves exactly one queued record.
 # Every newly durable backlog delivery attempts one marked wake to the receiving
 # endpoint. A local route moves directly into the destination backlog, and a
 # missing or rejected local wake makes that command fail with the move intact so
@@ -624,6 +627,10 @@ outbox_item_count() { # <path>
   awk '/^- \[[ x]\] / { count++ } END { print count + 0 }' "$1"
 }
 
+outbox_item_keys() { # <path>
+  awk '/^- \[[ x]\] / { id = $0; sub(/^- \[[ x]\] +/, "", id); sub(/[ \t].*/, "", id); print id }' "$1"
+}
+
 remote_deliver_outbox() { # <secondmate-id> <outbox-path>
   local id=$1 outbox=$2 remote_rel receive_out snapshot bytes hash generation counter counter_tmp current marker wake_rc=0 wake_state=pending
   [ -f "$outbox" ] && [ ! -L "$outbox" ] || {
@@ -866,11 +873,20 @@ with_remote_route_locks() { # <secondmate-id> <function> <args...>
 }
 
 resume_remote_outbox() { # <secondmate-id> <outbox-path>
-  local id=$1 outbox=$2
+  local id=$1 outbox=$2 key
+  local -a keys
   [ -e "$outbox" ] || [ -L "$outbox" ] || return 0
   if [ ! -f "$outbox" ] || [ -L "$outbox" ]; then
     echo "error: unsafe pending handoff outbox: $outbox" >&2
     return 1
+  fi
+  validate_backlog_file "main backlog" "$MAIN_BACKLOG" || return 1
+  # Automatic resume never names the items, so take them from the outbox: a
+  # torn staging move must not leave a dispatchable sender copy behind.
+  keys=()
+  while IFS= read -r key; do keys+=("$key"); done < <(outbox_item_keys "$outbox")
+  if [ "${#keys[@]}" -gt 0 ]; then
+    remove_interrupted_source_duplicates "$outbox" "${keys[@]}" || return 1
   fi
   remote_deliver_outbox "$id" "$outbox"
 }
