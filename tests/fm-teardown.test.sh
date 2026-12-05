@@ -3758,7 +3758,7 @@ SH
   [ -e "$ready" ] || fail "herdr-orphan-refusal: the contending lock holder never started"
 
   rc=0
-  FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" \
+  FM_HERDR_PRESENTATION_LOCK_WAIT_BUDGET=3 FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" \
     run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   if [ "$rc" -eq 0 ]; then
     : > "$release"; wait "$holder_pid" 2>/dev/null || true
@@ -3795,6 +3795,242 @@ SH
   grep -q "teardown task-x1 complete" "$case_dir/stdout2" \
     || fail "herdr-orphan-refusal: the successful retry did not report completion"
   pass "herdr flat teardown refuses before returning the isolated copy under lock contention and the retry completes cleanly"
+}
+
+configure_shared_herdr_home() {  # <case-name> <task-id> <pane-id>
+  local name=$1 task_id=$2 pane_id=$3 home
+  home=$(make_case "$name")
+  fm_write_meta "$home/state/$task_id.meta" \
+    "window=default:$pane_id" \
+    "endpoint_task_id=$task_id" \
+    "worktree=$home/wt" \
+    "project=$home/project" \
+    "kind=ship" \
+    "mode=local-only" \
+    "spawn_gen=teardown-test-$task_id" \
+    "backend=herdr" \
+    "herdr_session=default" \
+    "herdr_workspace_id=wG" \
+    "herdr_tab_id=wG:tQ" \
+    "herdr_pane_id=$pane_id"
+  : > "$home/state/$task_id.status"
+  : > "$home/state/$task_id.turn-ended"
+  printf '%s\n' "$home"
+}
+
+test_herdr_two_homes_teardown_sharing_session_do_not_starve_after_5s() {
+  local shared lock home_a home_b home_c home_d pid_a pid_c rc_a rc_b rc_c rc_d waited
+  shared="$TMP_ROOT/herdr-two-homes-shared"
+  rm -rf "$shared"
+  mkdir -p "$shared/fakebin"
+  : > "$shared/herdr.log"
+  : > "$shared/close-order.log"
+
+  cat > "$shared/fakebin/herdr" <<SH
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "\$*" >> "$shared/herdr.log"
+case "\${1:-} \${2:-}" in
+  "workspace list")
+    printf '%s\n' '{"result":{"workspaces":[{"workspace_id":"wH","active_tab_id":"wH:t1","focused":true},{"workspace_id":"wG","active_tab_id":"wG:tQ","focused":false}]}}'
+    ;;
+  "tab list")
+    case "\$*" in
+      *"--workspace wH"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"wH:t1","focused":true}]}}' ;;
+      *"--workspace wG"*) printf '%s\n' '{"result":{"tabs":[{"tab_id":"wG:tQ","workspace_id":"wG"}]}}' ;;
+      *) printf '%s\n' '{"result":{"tabs":[]}}' ;;
+    esac
+    ;;
+  "pane list")
+    printf '%s\n' '{"result":{"panes":[{"pane_id":"wG:pA","tab_id":"wG:tQ"},{"pane_id":"wG:pB","tab_id":"wG:tQ"},{"pane_id":"wG:pC","tab_id":"wG:tQ"},{"pane_id":"wG:pD","tab_id":"wG:tQ"}]}}'
+    ;;
+  "status --json")
+    printf '%s\n' '{"server":{"running":true}}'
+    ;;
+  "session list")
+    printf '%s\n' '{"sessions":[{"name":"default","running":true,"socket_path":"$shared/herdr.sock"}]}'
+    ;;
+  "pane close")
+    pane=\${3:-}
+    printf 'begin %s\n' "\$pane" >> "$shared/close-order.log"
+    if [ -n "\${FM_FAKE_HERDR_SLOW_CLOSE_PANE:-}" ] && [ "\$pane" = "\$FM_FAKE_HERDR_SLOW_CLOSE_PANE" ]; then
+      : > "$shared/slow-close-started"
+      sleep 5.5
+    fi
+    : > "$shared/closed-\$pane"
+    printf 'end %s\n' "\$pane" >> "$shared/close-order.log"
+    ;;
+  "pane get")
+    pane=\${3:-}
+    if [ -e "$shared/closed-\$pane" ]; then
+      printf '%s\n' '{"error":{"code":"pane_not_found"}}' >&2
+      exit 1
+    fi
+    printf '{"result":{"pane":{"pane_id":"%s","tab_id":"wG:tQ","workspace_id":"wG"}}}\n' "\$pane"
+    ;;
+  "agent get")
+    printf '%s\n' '{"error":{"code":"agent_not_found"}}' >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$shared/fakebin/herdr"
+
+  lock=$(PATH="$shared/fakebin:$PATH" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_presentation_session_lock_path default' "$ROOT") \
+    || fail "herdr-two-homes: could not resolve the shared presentation lock path"
+
+  home_a=$(configure_shared_herdr_home herdr-two-homes-a task-a wG:pA)
+  home_b=$(configure_shared_herdr_home herdr-two-homes-b task-b wG:pB)
+  cat > "$home_a/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+set -u
+if [ "\${1:-}" = return ]; then
+  if [ -e "$lock" ]; then
+    printf '%s\n' held > "$shared/lock-during-a-return"
+  else
+    printf '%s\n' released > "$shared/lock-during-a-return"
+  fi
+  : > "$shared/a-in-return"
+  waited=0
+  while [ ! -e "$shared/b-done" ] && [ "\$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=\$((waited + 1))
+  done
+fi
+exit 0
+SH
+  chmod +x "$home_a/fakebin/treehouse"
+
+  FM_HOME="$home_a" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$home_a/state" FM_DATA_OVERRIDE="$home_a/data" FM_CONFIG_OVERRIDE="$home_a/config" \
+    FM_BACKEND_HERDR_IDLE_SHELL_PROOF_POLLS=1 \
+    PATH="$shared/fakebin:$home_a/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    "$TEARDOWN" task-a --force > "$home_a/stdout" 2> "$home_a/stderr" &
+  pid_a=$!
+
+  waited=0
+  while [ ! -e "$shared/a-in-return" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [ -e "$shared/a-in-return" ] || { kill "$pid_a" 2>/dev/null || true; fail "herdr-two-homes: home-a never reached treehouse return"; }
+
+  rc_b=0
+  FM_HOME="$home_b" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$home_b/state" FM_DATA_OVERRIDE="$home_b/data" FM_CONFIG_OVERRIDE="$home_b/config" \
+    FM_BACKEND_HERDR_IDLE_SHELL_PROOF_POLLS=1 \
+    PATH="$shared/fakebin:$home_b/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    "$TEARDOWN" task-b --force > "$home_b/stdout" 2> "$home_b/stderr" || rc_b=$?
+  : > "$shared/b-done"
+  rc_a=0
+  wait "$pid_a" || rc_a=$?
+
+  expect_code 0 "$rc_b" "herdr-two-homes: home-b teardown failed while home-a was in worktree return: $(cat "$home_b/stderr")"
+  expect_code 0 "$rc_a" "herdr-two-homes: home-a teardown failed: $(cat "$home_a/stderr")"
+  [ "$(cat "$shared/lock-during-a-return" 2>/dev/null || true)" = released ] \
+    || fail "herdr-two-homes: home-a still held the session presentation lock during treehouse return"
+  [ -e "$shared/closed-wG:pA" ] && [ -e "$shared/closed-wG:pB" ] \
+    || fail "herdr-two-homes: part 1 did not close both panes"
+  [ ! -e "$home_a/state/task-a.meta" ] && [ ! -e "$home_b/state/task-b.meta" ] \
+    || fail "herdr-two-homes: part 1 left task metadata behind"
+
+  # Part 2: even when the first teardown holds the presentation lock for >5 s
+  # during its Herdr mutation, the competing second home waits and succeeds.
+  : > "$shared/close-order.log"
+  home_c=$(configure_shared_herdr_home herdr-two-homes-c task-c wG:pC)
+  home_d=$(configure_shared_herdr_home herdr-two-homes-d task-d wG:pD)
+
+  FM_HOME="$home_c" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$home_c/state" FM_DATA_OVERRIDE="$home_c/data" FM_CONFIG_OVERRIDE="$home_c/config" \
+    FM_BACKEND_HERDR_IDLE_SHELL_PROOF_POLLS=1 FM_FAKE_HERDR_SLOW_CLOSE_PANE=wG:pC \
+    PATH="$shared/fakebin:$home_c/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    "$TEARDOWN" task-c --force > "$home_c/stdout" 2> "$home_c/stderr" &
+  pid_c=$!
+
+  waited=0
+  while [ ! -e "$shared/slow-close-started" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [ -e "$shared/slow-close-started" ] || { kill "$pid_c" 2>/dev/null || true; fail "herdr-two-homes: home-c never entered slow pane close"; }
+
+  rc_d=0
+  FM_HOME="$home_d" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$home_d/state" FM_DATA_OVERRIDE="$home_d/data" FM_CONFIG_OVERRIDE="$home_d/config" \
+    FM_BACKEND_HERDR_IDLE_SHELL_PROOF_POLLS=1 \
+    PATH="$shared/fakebin:$home_d/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    "$TEARDOWN" task-d --force > "$home_d/stdout" 2> "$home_d/stderr" || rc_d=$?
+  rc_c=0
+  wait "$pid_c" || rc_c=$?
+
+  expect_code 0 "$rc_d" "herdr-two-homes: home-d teardown failed after >5 s lock hold: $(cat "$home_d/stderr")"
+  expect_code 0 "$rc_c" "herdr-two-homes: home-c slow-close teardown failed: $(cat "$home_c/stderr")"
+  if grep -q "presentation lock is contended" "$home_d/stderr"; then
+    fail "herdr-two-homes: home-d reported lock contention instead of completing: $(cat "$home_d/stderr")"
+  fi
+  [ -e "$shared/closed-wG:pC" ] && [ -e "$shared/closed-wG:pD" ] \
+    || fail "herdr-two-homes: part 2 did not close both panes"
+  [ ! -e "$home_c/state/task-c.meta" ] && [ ! -e "$home_d/state/task-d.meta" ] \
+    || fail "herdr-two-homes: part 2 left task metadata behind"
+  [ "$(tr '\n' ',' < "$shared/close-order.log")" = "begin wG:pC,end wG:pC,begin wG:pD,end wG:pD," ] \
+    || fail "herdr-two-homes: pane closes were not serialized cleanly: $(cat "$shared/close-order.log")"
+
+  pass "two homes sharing one Herdr session release early after close and wait past 5s without starving"
+}
+
+test_herdr_teardown_lock_identity_recheck_refuses_and_releases() {
+  local case_dir log closed lock1 rc count_file
+  case_dir=$(make_case herdr-lock-identity-recheck)
+  write_meta "$case_dir" local-only ship
+  configure_flat_herdr_teardown_case "$case_dir"
+  log="$case_dir/herdr.log"; : > "$log"
+  closed="$case_dir/closed"
+  count_file="$case_dir/session-list-count"; printf '0\n' > "$count_file"
+  : > "$case_dir/state/task-x1.status"
+
+  lock1=$(FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" PATH="$case_dir/fakebin:$PATH" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_presentation_session_lock_path default' "$ROOT") \
+    || fail "herdr-lock-recheck: could not resolve initial presentation lock path"
+
+  cat > "$case_dir/fakebin/herdr" <<SH
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "\$*" >> "\${FM_FAKE_HERDR_LOG:?}"
+case "\${1:-} \${2:-}" in
+  "session list")
+    n=\$(cat "$count_file" 2>/dev/null || echo 0)
+    n=\$((n + 1))
+    printf '%s\n' "\$n" > "$count_file"
+    if [ "\$n" -eq 1 ]; then
+      printf '%s\n' '{"sessions":[{"name":"default","running":true,"socket_path":"$case_dir/herdr.sock"}]}'
+    else
+      printf '%s\n' '{"sessions":[{"name":"default","running":true,"socket_path":"$case_dir/herdr-restarted.sock"}]}'
+    fi
+    ;;
+  "pane get")
+    printf '%s\n' '{"result":{"pane":{"pane_id":"wG:pQ","tab_id":"wG:tQ","workspace_id":"wG"}}}'
+    ;;
+  "pane close")
+    : > "\${FM_FAKE_HERDR_CLOSED:?}"
+    ;;
+esac
+SH
+  chmod +x "$case_dir/fakebin/herdr"
+
+  rc=0
+  FM_HOME="$case_dir" FM_FAKE_HERDR_LOG="$log" FM_FAKE_HERDR_CLOSED="$closed" \
+    run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  [ "$rc" -ne 0 ] || fail "herdr-lock-recheck: teardown accepted a session lock whose identity changed on acquire"
+  assert_grep "presentation lock changed during preflight" "$case_dir/stderr" \
+    "herdr-lock-recheck: refusal did not explain session identity change"
+  assert_grep "nothing was changed" "$case_dir/stderr" \
+    "herdr-lock-recheck: refusal omitted nothing-was-changed guarantee"
+  [ ! -e "$lock1" ] || fail "herdr-lock-recheck: refusal leaked the acquired lock $lock1"
+  [ -e "$case_dir/state/task-x1.meta" ] || fail "herdr-lock-recheck: refusal erased task metadata"
+  [ -d "$case_dir/wt" ] || fail "herdr-lock-recheck: refusal removed the worktree"
+  [ ! -e "$closed" ] || fail "herdr-lock-recheck: refusal attempted a pane close"
+  pass "herdr teardown re-checks session lock identity on acquisition, releases it, and refuses without changes"
 }
 
 test_herdr_flat_teardown_refuses_records_on_unparseable_presence() {
@@ -6755,6 +6991,8 @@ test_teardown_preserves_ignored_project_polytoken_layer
 test_teardown_leaves_polytoken_layer_for_other_harnesses
 test_herdr_teardown_clears_escalation_marker
 test_herdr_flat_teardown_refuses_orphaning_records_then_retry_completes
+test_herdr_two_homes_teardown_sharing_session_do_not_starve_after_5s
+test_herdr_teardown_lock_identity_recheck_refuses_and_releases
 test_herdr_flat_teardown_refuses_records_on_unparseable_presence
 test_herdr_flat_teardown_preflight_refuses_before_changes
 test_herdr_teardown_presentation_lock_namespace_is_per_account

@@ -194,6 +194,11 @@
 # Projected closes share the presentation-order lock, refuse to close the
 # captain's active tab, and restore the exact response-derived pre-close tab
 # if Herdr's last-pane cleanup focuses an unrelated neighboring workspace.
+# The named-session presentation lock waits inside the shared
+# FM_HERDR_PRESENTATION_LOCK_WAIT_BUDGET (default and cap 600 tenths, 60 s;
+# fm_lock_wait_budget_begin in bin/fm-wake-lib.sh owns how it is read) and is
+# released as soon as the Herdr pane close and gone confirmation finish,
+# before worktree return and fleet sync.
 # Secondmates (kind=secondmate in meta) are retired explicitly. Normal
 # teardown refuses while their home has in-flight crewmate meta files; --force
 # is the approved discard path that prevalidates child removal targets, locks each
@@ -3381,6 +3386,7 @@ validate_firstmate_home_children_removal() {
 }
 
 TEARDOWN_HERDR_LOCK_RECORDS=
+TEARDOWN_HERDR_LOCK_BUDGET_INITIALIZED=0
 teardown_release_herdr_locks() {
   local lock_session lock_path
   [ -n "$TEARDOWN_HERDR_LOCK_RECORDS" ] || return 0
@@ -3413,7 +3419,8 @@ teardown_herdr_require_prerequisites() {  # <task-id>
     fm_backend_herdr_workspace_presence_state \
     fm_backend_herdr_endpoint_confirmed_gone \
     fm_backend_herdr_explicit_close_pane_confirmed \
-    fm_backend_herdr_presentation_session_lock_path; do
+    fm_backend_herdr_presentation_session_lock_path \
+    fm_backend_herdr_presentation_session_lock_is; do
     if ! declare -F "$prerequisite" >/dev/null 2>&1; then
       echo "error: herdr teardown prerequisites are unavailable for $task_id; nothing was changed - restore the adapter and rerun teardown" >&2
       return 1
@@ -3424,6 +3431,8 @@ teardown_herdr_require_prerequisites() {  # <task-id>
     . "$SCRIPT_DIR/fm-wake-lib.sh"
   fi
   if ! declare -F fm_lock_try_acquire >/dev/null 2>&1 \
+    || ! declare -F fm_lock_wait_budget_begin >/dev/null 2>&1 \
+    || ! declare -F fm_lock_try_acquire_budget >/dev/null 2>&1 \
     || ! declare -F fm_lock_release >/dev/null 2>&1; then
     echo "error: herdr teardown lock machinery is unavailable for $task_id; nothing was changed - restore the lock support and rerun teardown" >&2
     return 1
@@ -3431,7 +3440,7 @@ teardown_herdr_require_prerequisites() {  # <task-id>
 }
 
 teardown_herdr_preflight_target() {  # <target> <task-id>
-  local target=$1 task_id=$2 session pane presence lock_path verified_lock_path lock_session held_path attempt
+  local target=$1 task_id=$2 session pane presence lock_path lock_session held_path acquire_rc
   teardown_herdr_require_prerequisites "$task_id" || return 1
   if ! fm_backend_herdr_parse_target "$target"; then
     echo "error: herdr endpoint $target for $task_id could not be parsed exactly; nothing was changed - repair the endpoint metadata and rerun teardown" >&2
@@ -3447,7 +3456,8 @@ teardown_herdr_preflight_target() {  # <target> <task-id>
       return 1
       ;;
   esac
-  if ! lock_path=$(fm_backend_herdr_presentation_session_lock_path "$session"); then
+  if ! lock_path=$(fm_backend_herdr_presentation_session_lock_path "$session") \
+    || [ -z "$lock_path" ]; then
     echo "error: herdr session presentation lock could not be resolved for $task_id; nothing was changed - rerun teardown once the session is reachable and unambiguous" >&2
     return 1
   fi
@@ -3464,15 +3474,16 @@ teardown_herdr_preflight_target() {  # <target> <task-id>
 $TEARDOWN_HERDR_LOCK_RECORDS
 FMEOF
   fi
-  attempt=0
-  while [ "$attempt" -lt 50 ]; do
-    if fm_lock_try_acquire "$lock_path"; then
-      if ! verified_lock_path=$(fm_backend_herdr_presentation_session_lock_path "$session") \
-        || [ "$verified_lock_path" != "$lock_path" ]; then
-        fm_lock_release "$lock_path" || true
-        echo "error: herdr session presentation lock changed during preflight for $task_id; nothing was changed - rerun teardown once session identity is stable" >&2
-        return 1
-      fi
+  if [ "$TEARDOWN_HERDR_LOCK_BUDGET_INITIALIZED" != 1 ]; then
+    fm_lock_wait_budget_begin "${FM_HERDR_PRESENTATION_LOCK_WAIT_BUDGET:-}" \
+      || echo "warning: FM_HERDR_PRESENTATION_LOCK_WAIT_BUDGET is not a whole number of tenths; refusing it and not waiting" >&2
+    TEARDOWN_HERDR_LOCK_BUDGET_INITIALIZED=1
+  fi
+  acquire_rc=0
+  fm_lock_try_acquire_budget "$lock_path" \
+    fm_backend_herdr_presentation_session_lock_is "$session" "$lock_path" || acquire_rc=$?
+  case "$acquire_rc" in
+    0)
       if [ -n "$TEARDOWN_HERDR_LOCK_RECORDS" ]; then
         TEARDOWN_HERDR_LOCK_RECORDS="$TEARDOWN_HERDR_LOCK_RECORDS
 $session	$lock_path"
@@ -3480,12 +3491,16 @@ $session	$lock_path"
         TEARDOWN_HERDR_LOCK_RECORDS="$session	$lock_path"
       fi
       return 0
-    fi
-    sleep 0.1
-    attempt=$((attempt + 1))
-  done
-  echo "error: herdr session presentation lock is contended for $task_id; nothing was changed - rerun teardown once the contention clears" >&2
-  return 1
+      ;;
+    1)
+      echo "error: herdr session presentation lock is contended for $task_id; nothing was changed - rerun teardown once the contention clears" >&2
+      return 1
+      ;;
+    *)
+      echo "error: herdr session presentation lock changed during preflight for $task_id; nothing was changed - rerun teardown once session identity is stable" >&2
+      return 1
+      ;;
+  esac
 }
 
 preflight_firstmate_home_herdr_children() {  # <home>
@@ -3861,13 +3876,15 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   fi
 fi
 
-# A Herdr close may reposition shared workspace order, so the whole
-# destructive sequence below (pane close, worktree return, record removal)
-# runs under the named-session presentation lock, acquired BEFORE anything is
-# returned or erased: a contended lock refuses here while the isolated copy,
-# every durable record, and the endpoint are all still intact for a plain
+# A Herdr close may reposition shared workspace order, so the Herdr pane close
+# and confirmation run under the named-session presentation lock, acquired BEFORE
+# anything is returned or erased: a contended lock waits within
+# FM_HERDR_PRESENTATION_LOCK_WAIT_BUDGET and refuses here while the isolated
+# copy, every durable record, and the endpoint are all still intact for a plain
 # rerun. An unresolvable lock path (for example an unreachable server) also
-# refuses before any destructive step.
+# refuses before any destructive step. Once the close and gone confirmation
+# finish below, teardown_release_herdr_locks releases the presentation lock
+# before process reaping, worktree return, record removal, and fleet sync.
 TEARDOWN_HERDR_SESSION=
 TEARDOWN_HERDR_PANE=
 if [ "$BACKEND" = herdr ]; then
@@ -3990,6 +4007,11 @@ if [ "$BACKEND" = herdr ]; then
     exit 1
   fi
 fi
+# All Herdr presentation closes (including any forced secondmate children) are
+# complete and confirmed gone; drop the session presentation lock now so slow
+# non-Herdr cleanup (reap, treehouse return, fleet sync) cannot starve other
+# homes sharing this session.
+teardown_release_herdr_locks
 
 if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
