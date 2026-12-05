@@ -215,6 +215,66 @@ test_over_long_decision_note_is_capped_with_a_marker() {
   pass "an over-long open decision is cut to its per-item budget with the shared truncation marker"
 }
 
+# A fleet with hundreds of open decisions must not pay one captain-hold lookup
+# subprocess per entry: the byte cap shows a few dozen, and the drain timed out
+# when every omitted entry was still looked up. The stub stands in for a slow
+# backlog read and counts its calls; entries the cap omits are never looked up,
+# and the omitted count is worded as an upper bound because an unchecked entry
+# could be a pending hold that would have stayed hidden.
+test_hundreds_of_open_decisions_stay_bounded() {
+  local dir state out bin calls t i start elapsed count shown
+  dir=$(make_case many-open)
+  state="$dir/state"
+  out="$dir/drain.out"
+  bin="$dir/bin"
+  calls="$dir/select.calls"
+  cp -R "$ROOT/bin" "$bin"
+  cat > "$bin/fm-captain-hold.sh" <<SH
+#!/usr/bin/env bash
+[ "\$1" = select ] || exit 1
+printf '%s\n' "\$3" >> '$calls'
+sleep 0.05
+case "\$3" in
+  held-*) exit 0 ;;
+  pending-*) exit 4 ;;
+esac
+exit 1
+SH
+  chmod +x "$bin/fm-captain-hold.sh"
+  : > "$calls"
+  printf 'needs-decision [key=pending-one]: waits on a prerequisite\n' > "$state/a-first.status"
+  printf 'needs-decision [key=held-one]: the captain owns this call\n' >> "$state/a-first.status"
+  for t in $(seq 1 20); do
+    for i in $(seq 1 20); do
+      printf 'needs-decision [key=k%s]: pick option %s for task %s\n' "$i" "$i" "$t"
+    done > "$state/task$t.status"
+  done
+
+  start=$(date +%s)
+  FM_STATE_OVERRIDE="$state" "$bin/fm-wake-drain.sh" > "$out" || fail "drain failed with hundreds of open decisions"
+  elapsed=$(( $(date +%s) - start ))
+
+  # Only entries that fit the cap are looked up: each shown entry plus the one
+  # pending hold that fit but stayed hidden.
+  count=$(wc -l < "$calls")
+  shown=$(grep -cE '^(a-first|task[0-9]+) \[key=' "$out")
+  [ "$count" -le $((shown + 1)) ] \
+    || fail "the drain ran $count captain-hold lookups to show $shown of 402 open decisions"
+  [ "$elapsed" -le 10 ] || fail "the open-decisions section took ${elapsed}s for 402 open decisions"
+  grep -F 'a-first [key=held-one] needs-decision: the captain owns this call' "$out" >/dev/null \
+    || fail "a shown captain-held decision is missing: $(cat "$out")"
+  grep -F 'requires --captain-answer' "$out" >/dev/null \
+    || fail "a shown captain-held decision lost its captain-answer hint"
+  if grep -F 'waits on a prerequisite' "$out" >/dev/null; then
+    fail "a pending captain hold surfaced before it was ready"
+  fi
+  grep -E '^task[0-9]+ \[key=k[0-9]+\] needs-decision: pick option ' "$out" >/dev/null \
+    || fail "no ordinary open decision was shown: $(cat "$out")"
+  grep -E '^OPEN DECISIONS: up to [0-9]+ more omitted \(byte cap' "$out" >/dev/null \
+    || fail "the omitted count line is missing or not worded as an upper bound: $(cat "$out")"
+  pass "hundreds of open decisions cost only the lookups for the entries the byte cap shows"
+}
+
 test_buried_decision_still_surfaces
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
@@ -224,3 +284,4 @@ test_no_open_decisions_prints_nothing
 test_open_decision_surfaces_even_with_an_unrelated_queued_wake
 test_buried_decision_surfaces_on_the_empty_queue_fast_path
 test_status_symlink_is_not_followed
+test_hundreds_of_open_decisions_stay_bounded

@@ -478,7 +478,7 @@ EOF
 # common case.
 print_open_decisions_section() {
   local snapshot=${1:-} open task key verb note line hold_rc item_bytes=220 global_bytes=4000
-  local output='' used=0 shown=0 omitted=0 bytes captain_keys=0
+  local output='' used=0 shown=0 omitted=0 unchecked=0 bytes captain_keys=0
 
   if [ -n "$snapshot" ]; then
     open=$(scan_open_decisions_snapshot "$STATE" "$snapshot") || return 1
@@ -493,14 +493,6 @@ print_open_decisions_section() {
     # inventory. A local status twin can surface once its own hold is ready.
     if _fm_captain_hold_relay_id "$key" >/dev/null; then
       continue
-    fi
-    if [ "$verb" = needs-decision ]; then
-      hold_rc=0
-      "$SCRIPT_DIR/fm-captain-hold.sh" select "$task" "$key" >/dev/null 2>&1 || hold_rc=$?
-      case "$hold_rc" in
-        0) captain_keys=1 ;;
-        4) continue ;;
-      esac
     fi
     # State the folded key on EVERY entry, "default" included. This section's
     # own hint asks the operator to pass that key to fm-send, and the note is
@@ -518,8 +510,21 @@ print_open_decisions_section() {
     line=$FM_LINE_CAP_LINE
     bytes=$(( ${#line} + 1 ))
     if [ $((used + bytes)) -gt "$global_bytes" ]; then
+      # The captain-hold lookup below is a subprocess per decision; a fleet
+      # with hundreds open must not pay it for entries the byte cap drops
+      # anyway. An unchecked needs-decision may be a pending hold that would
+      # have stayed hidden, so the omitted count becomes an upper bound.
+      [ "$verb" != needs-decision ] || unchecked=1
       omitted=$((omitted + 1))
       continue
+    fi
+    if [ "$verb" = needs-decision ]; then
+      hold_rc=0
+      "$SCRIPT_DIR/fm-captain-hold.sh" select "$task" "$key" >/dev/null 2>&1 || hold_rc=$?
+      case "$hold_rc" in
+        0) captain_keys=1 ;;
+        4) continue ;;
+      esac
     fi
     output="$output$line
 "
@@ -532,7 +537,9 @@ EOF
   [ "$shown" -gt 0 ] || [ "$omitted" -gt 0 ] || return 0
   printf 'OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):\n' || return 1
   printf '%s' "$output" || return 1
-  if [ "$omitted" -gt 0 ]; then
+  if [ "$unchecked" -eq 1 ]; then
+    printf 'OPEN DECISIONS: up to %d more omitted (byte cap; any pending captain holds among them stay hidden)\n' "$omitted" || return 1
+  elif [ "$omitted" -gt 0 ]; then
     printf 'OPEN DECISIONS: %d more omitted (byte cap)\n' "$omitted" || return 1
   fi
   # Answerer-closes hint, printed at exactly the moment an answer gets written:
