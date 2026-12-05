@@ -307,9 +307,11 @@ fm_review_capacity_record_target() {  # <record-text>
 }
 
 # The repositories a task record's branch can be published from, as lower-case
-# owner/name lines: the publication target itself and the clone's origin.
+# owner/name lines: the publication target itself and the clone's origin when
+# its host is the publication target's host.
 fm_review_capacity_record_sources() {  # <record-text> <target>
-  local project url origin
+  local project url origin host
+  host=${2%%/*}
   printf '%s\n' "${2#*/}"
   project=$(fm_review_capacity_field "$1" project)
   [ -n "$project" ] && [ -d "$project" ] || return 0
@@ -317,7 +319,7 @@ fm_review_capacity_record_sources() {  # <record-text> <target>
   origin=$(fm_role_remote_identity "$url" "$project" nolocal)
   case "$origin" in
     '' | path:*) ;;
-    */*/*) printf '%s\n' "${origin#*/}" | tr '[:upper:]' '[:lower:]' ;;
+    "$host"/*/*) printf '%s\n' "${origin#*/}" | tr '[:upper:]' '[:lower:]' ;;
   esac
 }
 
