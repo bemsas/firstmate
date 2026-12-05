@@ -267,7 +267,24 @@ fm_tasks_axi_backend_available() {
 # not alive and whose mtime is at least 30 seconds old, the age tasks-axi itself
 # reports as stale. A live, young, unreadable, or unparseable lock is left in
 # place and the function returns non-zero.
+# The proof and the removal run under the `<lock-path>.recover` fm lock, which
+# the caller must have loaded from bin/fm-wake-lib.sh; without it nothing is
+# removed. tasks-axi creates a lock only when none exists, so while the dead lock
+# stays in place no other recoverer can delete it and let a fresh live lock take
+# its place between this proof and the removal.
 fm_tasks_axi_remove_dead_lock() {
+  local lock=$1 guard rc=1
+  guard="$lock.recover"
+  command -v fm_lock_acquire_wait >/dev/null 2>&1 || return 1
+  fm_lock_acquire_wait "$guard" || return 1
+  if fm_tasks_axi_dead_lock_proven "$lock"; then
+    rm -f -- "$lock" && rc=0
+  fi
+  fm_lock_release "$guard" || true
+  return "$rc"
+}
+
+fm_tasks_axi_dead_lock_proven() { # <lock-path>
   local lock=$1 token pid modified now
   [ -f "$lock" ] && [ ! -L "$lock" ] || return 1
   IFS= read -r token <"$lock" || return 1
@@ -281,6 +298,5 @@ fm_tasks_axi_remove_dead_lock() {
   fi
   now=$(date +%s) || return 1
   case "$modified$now" in '' | *[!0-9]*) return 1 ;; esac
-  [ "$((now - modified))" -ge 30 ] || return 1
-  rm -f -- "$lock"
+  [ "$((now - modified))" -ge 30 ]
 }
