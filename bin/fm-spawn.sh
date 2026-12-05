@@ -4751,7 +4751,7 @@ if [ -n "$SPAWN_REVIEW_CAP" ]; then
     echo "error: spawn refused: project $(basename "$PROJ_ABS") has a review-queue cap of $SPAWN_REVIEW_CAP, but this machine's task records cannot all be read to count it ($FM_REVIEW_ERROR)" >&2
     exit 1
   fi
-  if fm_review_capacity_fix_pr "$SOURCE_BRIEF" "$SPAWN_REVIEW_TARGET" "$SPAWN_REVIEW_OBSERVED"; then
+  if fm_review_capacity_branch_pr "$BRANCH" "$PROJ_ABS" "$SPAWN_REVIEW_TARGET" "$SPAWN_REVIEW_OBSERVED"; then
     FM_REVIEW_VERDICT=admit
   fi
   case "$FM_REVIEW_VERDICT" in
