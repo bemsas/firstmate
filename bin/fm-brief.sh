@@ -732,6 +732,14 @@ else
 fi
 
 if [ "$KIND" = scout ]; then
+TASK_SECTION="$TASK_SECTION
+
+## Cross-host verification
+Fill these four fields when the scout performs an authorized cross-host check, while keeping all mandatory project checks:
+- Host-specific claim: state the exact behaviour claim that requires this host.
+- Runner-slot check: name the check and success artifact that justify spending a runner slot on this host.
+- Isolation used: state the isolated resources and cleanup boundary for this host run.
+- Omitted-host rationale: explain why omitted hosts do not affect the claimed behaviour."
 if "$SCRIPT_DIR/fm-bootstrap.sh" lavish-compatible >/dev/null 2>&1; then
   LAVISH_LINE='If your deliverable is a visual artifact the captain will review and iterate on, use the lavish-axi rule: arm your board with bin/fm-procevent-lavish.sh arm <artifact.html> --for <task-id>; never run lavish-axi poll yourself. Re-arm with the reply after each nonterminal round to acknowledge it, route the board feedback through your steering inbox, write needs-decision [key=board-review] with the live board URL when the captain owes a decision, and stop at session_ended or an empty End without re-arming - acknowledge that final round with bin/fm-procevent.sh handled <source-id> <sequence> to conclude and retire your board.'
 else
