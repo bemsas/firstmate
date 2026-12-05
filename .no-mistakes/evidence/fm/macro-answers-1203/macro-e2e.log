@@ -1,0 +1,9 @@
+1..7
+ok - missing key, bot token, and untrusted endpoints are refused before any network call
+ok - SSE comment on mirrored held task closes captain hold with --source macro and ignores non-held docs
+ok - missing and empty commenter allowlists reject comments without logging their text
+ok - handle records terminal skips individually and leaves failed answers unseen
+ok - periodic re-read deduplicates seen comments, expands threads, skips deleted, and stays silent when empty
+ok - fm-procevent.sh arm, start, autohandle, and retire work end-to-end
+ok - MACRO_API_KEY is never leaked in error output
+FM_TEST_COMPLETE
