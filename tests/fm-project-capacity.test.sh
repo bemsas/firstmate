@@ -936,7 +936,11 @@ test_review_capacity_admits_existing_pr_fix() {
   out=$(review_spawn "$case_dir" task-fix) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a malformed PR number was treated as an existing fix: $out"
   rc=0
-  perl -i -pe 's{/pull/11oops\n}{/pull/11\n}' "$case_dir/home/data/task-fix/brief.md"
+  perl -i -pe 's{/pull/11oops\n}{/pull/11%32\n}' "$case_dir/home/data/task-fix/brief.md"
+  out=$(review_spawn "$case_dir" task-fix) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a percent-encoded PR path was treated as an existing fix: $out"
+  rc=0
+  perl -i -pe 's{/pull/11%32\n}{/pull/11\n}' "$case_dir/home/data/task-fix/brief.md"
   out=$(review_spawn "$case_dir" task-fix) || rc=$?
   expect_code 0 "$rc" "fixing an open pull request at the cap was refused: $out"
   rc=0

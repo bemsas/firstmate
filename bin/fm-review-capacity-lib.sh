@@ -330,7 +330,7 @@ fm_review_capacity_fix_pr() {  # <brief> <target> <observed>
   FM_REVIEW_FIX_PR=''
   [ "$observed" -eq 0 ] && [ -r "$brief" ] || return 1
   urls=$(awk '/^# Task[[:space:]]*$/ { in_task=1; next } /^# / { if (in_task) exit } in_task { print }' "$brief" |
-    grep -Eio 'https://[a-z0-9._-]+/[a-z0-9._-]+/[a-z0-9._-]+/pull/[0-9]+([^[:alnum:]_-]|$)' |
+    grep -Eio 'https://[a-z0-9._-]+/[a-z0-9._-]+/[a-z0-9._-]+/pull/[0-9]+([/?#]|[[:space:]]|$)' |
     sed -E 's/[^0-9]$//' | tr '[:upper:]' '[:lower:]' | sort -u) || return 1
   while IFS= read -r url; do
     case "$url" in
