@@ -807,6 +807,12 @@ def prepare(identity, policy, reviewer):
             "review requires a fresh scout ID")
     checked, source = inspect(identity, policy)
     task, url, base, head = (identity[key] for key in ("task", "pr", "base", "head"))
+    receipt = ""
+    if checked["regression"]:
+        proof = checked["regression"]
+        receipt = (f"\n\nSupervisor regression receipt: `{proof['path']}` exited {proof['base_exit']} "
+                   f"(expected-failure) at base {base} and {proof['head_exit']} (pass) at head {head}.\n"
+                   "You may cite it; it covers only what that test asserts.")
     spec = f"""Try to refute completion of {task} using the approved criteria and these exact commits.
 PR {url}
 Base {base}
@@ -821,6 +827,20 @@ Below it, record a criterion, file and line, and a reproducing case for each blo
 Use that same line as the conclusion of the normal scout done report; a different verdict is refused.
 If the evidence is unavailable, report blocked.
 
+Directly below the verdict line, write `Unverified required checks:` followed by each one with its reason, or `none`.
+Then add a `## Criterion evidence` section with one row per approved criterion:
+| Criterion | Required | Check and source | Observed result |
+|---|---|---|---|
+Every criterion is required unless the approved criteria say otherwise.
+Cite a test, inspection or receipt that names head {head}, with a file and line, command or receipt, and state what you observed.
+For a bug, include the failing result at the base where available.
+Write `unverified` and the reason when you have no observed result for that head.
+Results for another or unnamed commit, and claims without a result, are unverified.
+Inspection shows only what the source says and is not a test run.
+Complete the line and the table before choosing `merge`.
+`unverified` does not satisfy a check; if you still choose `merge` with a required one, state why directly under that line.
+Keep rows short. The table supports the Verification factor of the PR's merge-risk block and neither replaces nor rates it.{receipt}
+
 The result applies only to these commits and carries no merge permission."""
     brief = DATA / reviewer / "brief.md"
     require(not os.path.lexists(brief) and not os.path.lexists(ticket_for(reviewer)),
@@ -834,7 +854,8 @@ The result applies only to these commits and carries no merge permission."""
         scaffold = private_bytes(brief, private=False).decode()
         require(scaffold.count("{TASK}") == 1 and scaffold.count("{FIRSTMATE_SPEC}") == 1,
                 "native review scaffold is missing its unambiguous task sections")
-        text = scaffold.replace("{FIRSTMATE_SPEC}", spec).replace("{TASK}", policy["criteria"]).encode()
+        fills = {"{FIRSTMATE_SPEC}": spec, "{TASK}": policy["criteria"]}
+        text = re.sub(r"\{FIRSTMATE_SPEC\}|\{TASK\}", lambda match: fills[match.group()], scaffold).encode()
         record = {"candidate": identity, "reviewer": reviewer, "brief": digest(text), "checks": checked}
         publish(brief, text, replace=True)
         publish(ticket_for(reviewer), json_bytes(record))
