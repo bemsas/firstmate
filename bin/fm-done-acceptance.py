@@ -854,7 +854,8 @@ The result applies only to these commits and carries no merge permission."""
         scaffold = private_bytes(brief, private=False).decode()
         require(scaffold.count("{TASK}") == 1 and scaffold.count("{FIRSTMATE_SPEC}") == 1,
                 "native review scaffold is missing its unambiguous task sections")
-        text = scaffold.replace("{FIRSTMATE_SPEC}", spec).replace("{TASK}", policy["criteria"]).encode()
+        fills = {"{FIRSTMATE_SPEC}": spec, "{TASK}": policy["criteria"]}
+        text = re.sub(r"\{FIRSTMATE_SPEC\}|\{TASK\}", lambda match: fills[match.group()], scaffold).encode()
         record = {"candidate": identity, "reviewer": reviewer, "brief": digest(text), "checks": checked}
         publish(brief, text, replace=True)
         publish(ticket_for(reviewer), json_bytes(record))

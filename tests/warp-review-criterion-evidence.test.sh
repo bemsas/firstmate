@@ -9,6 +9,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 exec python3 - "$ROOT" <<'PY'
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,10 +30,12 @@ print(json.dumps({"test": sys.argv[1], "tests_run": 1, "result": "pass" if fixed
 sys.exit(0 if fixed else 10)
 """
 REGRESSION = b"# synthetic pinned regression\n"
+# Literal braces in the approved path must survive scaffold filling unchanged.
+REGRESSION_PATH = "tests/{TASK}.test.py"
 
 
 def sha256(data):
-    return subprocess.check_output(["sha256sum"], input=data).split()[0].decode()
+    return hashlib.sha256(data).hexdigest()
 
 
 def private(path, data):
@@ -68,7 +71,7 @@ def fixture(root, kind):
     (repo / "app.py").write_text("value = 2\n")
     if kind == "bug":
         (repo / "tests").mkdir()
-        (repo / "tests" / "value.test.py").write_bytes(REGRESSION)
+        (repo / REGRESSION_PATH).write_bytes(REGRESSION)
     git("add", "-A")
     git("commit", "-qm", "candidate")
     head = git("rev-parse", "HEAD")
@@ -82,7 +85,7 @@ def fixture(root, kind):
     policy = {"repo": "acme/widget", "base_branch": "dev", "base": base, "kind": kind,
               "allow": ["app.py", "tests/"], "tests": [], "criteria": CRITERIA}
     if kind == "bug":
-        policy["regression"] = {"path": "tests/value.test.py", "test_sha256": sha256(REGRESSION),
+        policy["regression"] = {"path": REGRESSION_PATH, "test_sha256": sha256(REGRESSION),
                                 "runner_sha256": sha256(RUNNER)}
         private(home / "data" / TASK / "regression", RUNNER)
     private(home / "config" / "done-acceptance" / f"{TASK}.json", json.dumps(policy).encode())
@@ -169,7 +172,7 @@ def test_bug_brief_carries_the_exact_head_regression_receipt():
     with tempfile.TemporaryDirectory(prefix="fm-criterion-") as directory:
         env, _, _, base, head = fixture(Path(directory), "bug")
         brief = render(env)
-        assert (f"Supervisor regression receipt: `tests/value.test.py` exited 10 (expected-failure) at base {base} "
+        assert (f"Supervisor regression receipt: `{REGRESSION_PATH}` exited 10 (expected-failure) at base {base} "
                 f"and 0 (pass) at head {head}.") in brief
         assert "covers only what that test asserts" in brief
 
