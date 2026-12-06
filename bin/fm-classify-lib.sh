@@ -1805,6 +1805,30 @@ status_open_decisions_cursor_exact() {  # <status-file> <kind> <ident> <size>
   } < "$cf" 2>/dev/null
 }
 
+# Resume a trusted cursor against a certified immutable capture, without writing
+# the cursor or reading bytes appended to the live file after the capture.
+status_open_decisions_cursor_capture() {  # <status-file> <kind> <ident> <size> <capture>
+  local f=$1 kind ident=$3 size=$4 capture=$5 cf version offset cursor_ident open
+  [ -z "${FM_CLASSIFY_RESOLVE_VERB:-}${FM_CLASSIFY_CAPTAIN_HELD_VERB:-}${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-}" ] || return 1
+  [ -n "$ident" ] || return 1
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  kind=$(_fm_status_kind "$f" "$2")
+  cf=$(_fm_open_decisions_cursor_path "$f")
+  [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ] || return 1
+  {
+    IFS= read -r version && IFS= read -r offset && IFS= read -r cursor_ident &&
+      open=$(LC_ALL=C command cat)
+  } < "$cf" 2>/dev/null || return 1
+  [ "$version" = "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" ] || return 1
+  case "$offset" in offset=*) offset=${offset#offset=} ;; *) return 1 ;; esac
+  case "$offset" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$cursor_ident" = "ident=$ident" ] && [ "$offset" -le "$size" ] || return 1
+  if [ "$offset" -eq "$size" ]; then printf '%s' "$open"; return 0; fi
+  ( set -o pipefail
+    LC_ALL=C tail -c "+$((offset + 1))" "$capture" | _fm_open_decisions_fold_stream "$open" "$kind"
+  )
+}
+
 # Read-only resume of the persisted open-decision cursor: print the open set of
 # the status file's current bytes by folding only the bytes appended after the
 # cursor's offset onto the set the cursor persisted. That is exactly the
