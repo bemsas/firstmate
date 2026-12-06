@@ -6,8 +6,8 @@
 # The command does not acquire the session lock, drain wakes, arm watchers,
 # mutate backlog state, or write reports. Its default ledger collector may
 # atomically refresh parent-side cached copies of remote home summaries under
-# state/secondmate-summary-cache; those observational cache writes are its only
-# fleet-state mutation.
+# state/secondmate-summary-cache. A non-blocking per-home lock prevents
+# overlapping default snapshots when the state directory is writable.
 #
 # Top-level fields:
 #   schema: stable schema id.
@@ -244,7 +244,8 @@ usage: fm-fleet-snapshot.sh --json
 
 Print a structured snapshot of the firstmate fleet.
 JSON is the stable machine-readable output contract. The default snapshot
-refreshes only its parent-side remote-summary cache as an observational side effect.
+refreshes its parent-side remote-summary cache and uses a non-blocking per-home
+lock when state is writable; a concurrent default snapshot exits nonzero.
 
 --contribution-input emits the canonical local backlog/tasks ownership pair only,
 without worker observations or cross-home collection.
@@ -276,8 +277,8 @@ Each local per-task current-state read is bounded by FM_SNAPSHOT_CREW_STATE_TIME
 observations run in batches of up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks
 (default 8), each task's status-history fold and row composition running in its
 own observation worker, and each batch waits for its slowest task before the next
-batch starts. That fold and the bounded current-state read both scan the task's
-whole status history, so collection time still grows with accumulated history.
+batch starts. A matching decision cursor bounds the fold to the captured
+suffix; without one, the whole status history must still be scanned.
 Remote secondmate endpoint liveness is not probed by this command.
 Terminal contradiction evidence uses
 FM_SNAPSHOT_TERMINAL_LINES, FM_SNAPSHOT_TERMINAL_BYTES, and
@@ -307,6 +308,18 @@ case "${1:---json}" in
 esac
 
 command -v jq >/dev/null 2>&1 || { echo "fm-fleet-snapshot: jq not found" >&2; exit 1; }
+
+SNAPSHOT_LOCK=
+if [ "$OUTPUT_MODE" = json ] && [ -d "$STATE" ] && [ -w "$STATE" ]; then
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  SNAPSHOT_LOCK="$STATE/.fleet-snapshot.lock"
+  if ! fm_lock_try_acquire "$SNAPSHOT_LOCK"; then
+    echo "fm-fleet-snapshot: another snapshot is running or its lock is unavailable" >&2
+    exit 1
+  fi
+  trap 'fm_lock_release "$SNAPSHOT_LOCK"' EXIT
+fi
 
 bool_json() {
   if [ "$1" = 1 ]; then printf 'true'; else printf 'false'; fi
@@ -720,7 +733,7 @@ prefetch_task_observations() {  # <meta> <id>
   snapshot_task_generation_is_current "$meta" "$id" || generation_current=0
   if [ "$generation_current" = 1 ]; then
     # A certified capture names the exact file and byte extent it holds, so the
-    # fold below can reuse the wake drain's cursor only for exactly those bytes.
+    # fold below can resume a matching cursor over its captured suffix.
     pinned_rc=0
     pinned_extent=$(snapshot_capture_status_pinned "$status_log" "$status_capture") || pinned_rc=$?
     case "$pinned_rc" in
@@ -756,13 +769,10 @@ prefetch_task_observations() {  # <meta> <id>
     agent_alive=unknown
   fi
 
-  # The whole-stream open-decision fold costs time proportional to the task's
-  # status history, so it runs here while the bounded current-state read is
-  # still outstanding rather than after every read has finished. The wake
-  # drain's cursor replaces it only when it covers exactly the captured extent;
-  # any other cursor, including a partial read, falls back to the full fold.
+  # Resume the wake drain's matching cursor on the certified captured suffix;
+  # a mismatched cursor or uncertified capture still folds the whole history.
   if [ -z "$extent_ident" ] \
-    || ! status_open_decisions_cursor_exact "$status_log" "$kind" "$extent_ident" "$extent_size" > "$open_file"; then
+    || ! status_open_decisions_cursor_capture "$status_log" "$kind" "$extent_ident" "$extent_size" "$status_capture" > "$open_file"; then
     status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
   fi
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
@@ -787,10 +797,9 @@ prefetch_task_observations() {  # <meta> <id>
 # run in batches of up to FM_SNAPSHOT_LOCAL_READ_CONCURRENCY tasks and each batch
 # waits for its slowest task, so a fleet pays its slowest task once per batch
 # rather than every task's no-mistakes response window and status history in
-# series, while every command bound remains owned by fm-timeout-lib.sh. Unless
-# the wake drain's cursor covers exactly the captured history, the fold still
-# scans each task's whole history, so a batch's cost grows with its longest
-# accumulated history.
+# series, while every command bound remains owned by fm-timeout-lib.sh. Without
+# a matching cursor, the fold still scans each task's whole history, so a
+# batch's cost grows with its longest accumulated history.
 prefetch_task_current_states() {
   local meta captured_meta id active=0 index=0 rc=0
   local -a pids=()
@@ -1608,6 +1617,7 @@ snapshot_cleanup() {
   snapshot_task_cleanup
   snapshot_collection_cleanup
   cleanup_json_files
+  [ -z "$SNAPSHOT_LOCK" ] || fm_lock_release "$SNAPSHOT_LOCK"
 }
 trap snapshot_cleanup EXIT
 # A caller timeout sends TERM; exit through the EXIT trap so per-run temp dirs are removed.

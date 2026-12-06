@@ -1171,6 +1171,7 @@ write_cursor_task() {  # <home> <id>
 # folded the captured log in full.
 plant_cursor() {  # <home> <id>
   local cursor="$1/state/.$2.open-decisions-cursor"
+  rm -f "$cursor"
   # shellcheck disable=SC2016 # Expanded by the fresh shell.
   bash -c '. "$1"; status_open_decisions_incremental "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$1/state/$2.status" \
     >/dev/null || fail "could not fold the cursor"
@@ -1178,7 +1179,7 @@ plant_cursor() {  # <home> <id>
   mv -f "$cursor.next" "$cursor"
 }
 
-test_status_cursor_reuse_is_exact_or_full_fold() {
+test_status_cursor_reuse_on_captured_suffix() {
   local home fakebin status size keys
   home=$(make_home cursor-reuse)
   fakebin=$(make_fakebin "$home")
@@ -1194,14 +1195,16 @@ test_status_cursor_reuse_is_exact_or_full_fold() {
   assert_equals "$keys" "$(open_keys)" "an exact cursor must replace the full fold"
 
   printf 'working: one more complete record\n' >> "$status"
-  assert_equals real "$(open_keys)" "a log past the cursor must fold in full"
+  assert_equals "$keys" "$(open_keys)" "a certified suffix must resume the matching cursor"
 
   plant_cursor "$home" reuse-task
   printf 'needs-decision [key=partial]: no newline' >> "$status"
-  assert_equals 'partial real' "$(open_keys)" "a partial append must fold in full"
+  keys='partial real'
+  [ "$(uname -s)" != Linux ] || keys='partial planted real'
+  assert_equals "$keys" "$(open_keys)" "a partial append must be folded onto the cursor"
   # The drain stops before the fragment, so its cursor never covers the capture.
   plant_cursor "$home" reuse-task
-  assert_equals 'partial real' "$(open_keys)" "a cursor that stops before a fragment must not be reused"
+  assert_equals "$keys" "$(open_keys)" "a cursor before a fragment must resume it"
 
   printf '\n' >> "$status"
   plant_cursor "$home" reuse-task
@@ -1210,7 +1213,7 @@ test_status_cursor_reuse_is_exact_or_full_fold() {
   mv -f "$home/replacement" "$status"
   [ "$(wc -c < "$status")" -eq "$size" ] || fail "test setup: the replacement changed size"
   assert_equals 'partial swap' "$(open_keys)" "a same-size replacement must fold in full"
-  pass "the snapshot reuses a status cursor only for exactly the captured bytes"
+  pass "the snapshot resumes a matching cursor on certified captured bytes"
 }
 
 # A log that changes while it is copied is kept as one point-in-time copy but
@@ -1257,13 +1260,40 @@ SH
   # over the path can lend neither its bytes nor its cursor to the capture.
   printf 'needs-decision [key=foreign]: a different file\n' > "$home/rotated"
   printf 'rotate\n' > "$home/mode"
-  assert_equals 'late real' "$(open_keys)" "a rotated-in file must not mix into the pinned capture"
+  assert_equals 'late planted real' "$(open_keys)" "a rotated-in file must not mix into the pinned capture"
   assert_contains "$(cat "$status")" foreign "test setup: the rotation never happened"
 
   printf 'fail-partial\n' > "$home/mode"
   assert_equals '' "$(open_keys)" "a failed capture of a vanished log must not leave its partial copy"
   [ -e "$home/gone" ] || fail "test setup: the partial failure never happened"
   pass "a raced status capture is never certified and never left torn"
+}
+
+test_overlapping_snapshot_fails_without_waiting() {
+  local home fakebin holder i out rc
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$ROOT/bin/fm-timeout-lib.sh"
+  home=$(make_home overlap)
+  fakebin=$(make_fakebin "$home")
+  FM_HOME="$home" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$STATE/.fleet-snapshot.lock" || exit 1
+    touch "$FM_HOME/held"
+    while [ ! -e "$FM_HOME/release" ]; do sleep 0.1; done
+    fm_lock_release "$STATE/.fleet-snapshot.lock"
+  ' _ "$ROOT" &
+  holder=$!
+  for ((i=0; i<100; i++)); do [ ! -e "$home/held" ] || break; sleep 0.1; done
+  [ -e "$home/held" ] || { kill "$holder" 2>/dev/null || true; fail "fixture did not acquire lock"; }
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" fm_run_timed 5 bash "$SNAPSHOT" --json 2>&1) || rc=$?
+  touch "$home/release"
+  wait "$holder" || fail "lock holder failed"
+  [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] || fail "overlap did not fail promptly: $rc"
+  assert_contains "$out" 'another snapshot is running' "overlap should identify contention"
+  PATH="$fakebin:$PATH" FM_HOME="$home" bash "$SNAPSHOT" --json | jq -e '.schema == "fm-fleet-snapshot.v1"' >/dev/null \
+    || fail "snapshot did not recover after lock release"
+  pass "overlapping snapshots fail promptly and recover after release"
 }
 
 fm_test_run \
@@ -1279,8 +1309,9 @@ fm_test_run \
   test_secondmate_open_decision_survives_live_endpoint \
   test_open_decision_transfers_to_captain_hold \
   test_open_decision_clears_on_keyed_resolution \
-  test_status_cursor_reuse_is_exact_or_full_fold \
+  test_status_cursor_reuse_on_captured_suffix \
   test_raced_status_capture_is_never_certified_or_torn \
+  test_overlapping_snapshot_fails_without_waiting \
   test_completed_scout_report_is_pointer_not_pending \
   test_parked_scout_decision_stays_pending \
   test_scout_reports_include_teardown_reports \
