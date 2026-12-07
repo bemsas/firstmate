@@ -1,6 +1,6 @@
 ---
 name: project-knowledge-management
-description: Load before adding or removing projects, administering secondmates, recording durable knowledge, or changing project memory.
+description: Load before adding or removing projects, administering secondmates, recording durable knowledge, changing project memory, or evaluating proposed tracked skill or brief edits.
 user-invocable: false
 metadata:
   internal: true
