@@ -45,8 +45,6 @@ Ambiguous feedback and silence carry no positive weight.
 
 - Record the original verified evidence and classify the repeated error.
 - Sanitize feedback before reuse because it can include untrusted text.
-- Compare the proposed change against a frozen baseline on a few sanitized baseline and held-out cases that were not used to draft the rule, using an independent evaluator and a narrow change surface.
+- Compare the proposed change against a frozen baseline on a few sanitized baseline and held-out cases.
 - Record the observed spend alongside the comparison.
-- Record a keep or revert result, and record no change when the evidence is weak.
-
-Project conventions still route to their current project owner, and shared tracked edits still follow the existing review and merge path.
+- Record no change when the evidence is weak.
