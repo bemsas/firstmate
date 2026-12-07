@@ -1410,6 +1410,118 @@ test_missing_final_archive_keeps_retained_contract_gated() {
   pass "the retained contract epoch requires its final archive on every check"
 }
 
+test_return_cleans_temps_after_early_failure() {
+  local dir rc leftovers
+  dir="$TMP_ROOT/early-cleanup"
+  install_runner "$dir"
+  mkdir -p "$dir/fakebin"
+  cat > "$dir/fakebin/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in */blockers.XXXXXX) exit 1 ;; esac
+exec "$REAL_MKTEMP" "$@"
+SH
+  chmod +x "$dir/fakebin/mktemp"
+  set +e
+  REAL_MKTEMP=$(command -v mktemp) PATH="$dir/fakebin:$PATH" run_return "$dir" check > "$dir/out"
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || fail "injected allocation failure did not fail return (rc=$rc)"
+  leftovers=$(find "$dir/home/state" -maxdepth 1 -name '.afk-return-tmp.*' -print)
+  [ -z "$leftovers" ] || fail "return left temporary files after allocation failure: $leftovers"
+  [ -f "$dir/home/state/.afk-return-catchup" ] || fail "failed return lost its fail-closed gate"
+  pass "early return cleans temporaries and retains the gate"
+}
+
+test_return_cleans_temps_after_interrupt() {
+  local dir
+  dir="$TMP_ROOT/interrupt-cleanup"
+  install_runner "$dir"
+  cat > "$dir/bin/fm-wake-drain.sh" <<'SH'
+#!/usr/bin/env bash
+touch "$FM_HOME/drain-started"
+while [ ! -e "$FM_HOME/release-drain" ]; do sleep 0.1; done
+SH
+  chmod +x "$dir/bin/fm-wake-drain.sh"
+  python3 - "$dir" <<'PYTEST' || fail "INT did not promptly clean return temporaries"
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+directory = pathlib.Path(sys.argv[1])
+home = directory / "home"
+env = dict(os.environ, FM_HOME=str(home), FM_STATE_OVERRIDE=str(home / "state"))
+def restore_int():
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+with (directory / "out").open("w") as output:
+    process = subprocess.Popen([str(directory / "bin/fm-afk-return.sh"), "check"],
+                               env=env, stdout=output, stderr=output, preexec_fn=restore_int,
+                               start_new_session=True)
+    try:
+        for _ in range(300):
+            if (home / "drain-started").exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("return did not reach drain")
+        os.killpg(process.pid, signal.SIGINT)
+        code = process.wait(timeout=10)
+        assert code in (-signal.SIGINT, 128 + signal.SIGINT), code
+        assert not list((home / "state").glob(".afk-return-tmp.*"))
+        assert (home / "state/.afk-return-catchup").is_file()
+    finally:
+        (home / "release-drain").touch()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+PYTEST
+  pass "INT promptly cleans return temporaries and retains the gate"
+}
+
+test_return_cleans_temps_after_signal() {
+  local dir pid i rc leftovers
+  dir="$TMP_ROOT/signal-cleanup"
+  install_runner "$dir"
+  cat > "$dir/bin/fm-wake-drain.sh" <<'SH'
+#!/usr/bin/env bash
+touch "$FM_HOME/drain-started"
+while [ ! -e "$FM_HOME/release-drain" ]; do sleep 0.1; done
+SH
+  chmod +x "$dir/bin/fm-wake-drain.sh"
+  FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" "$dir/bin/fm-afk-return.sh" check > "$dir/out" 2>&1 &
+  pid=$!
+  for ((i=0; i<300; i++)); do
+    [ -e "$dir/home/drain-started" ] && break
+    sleep 0.1
+  done
+  [ -e "$dir/home/drain-started" ] || fail "return did not reach drain"
+  kill -TERM "$pid" || fail "could not signal return"
+  for ((i=0; i<100; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    touch "$dir/home/release-drain"
+    wait "$pid" 2>/dev/null || true
+    fail "TERM did not stop return while the drain was blocked"
+  fi
+  touch "$dir/home/release-drain"
+  set +e
+  wait "$pid"
+  rc=$?
+  set -e
+  [ "$rc" -eq 143 ] || fail "return did not exit on TERM (rc=$rc)"
+  leftovers=$(find "$dir/home/state" -maxdepth 1 \( -name '.afk-return-evidence.*' -o -name '.afk-return-blockers.*' -o -name '.afk-return-drain.*' -o -name '.afk-return-decisions.*' -o -name '.afk-return-tmp.*' -o -name '.afk-return-catchup.pending.*' \) -print)
+  [ -z "$leftovers" ] || fail "return left temporary files after TERM: $leftovers"
+  [ -f "$dir/home/state/.afk-return-catchup" ] || fail "interrupted return lost its fail-closed gate"
+  pass "TERM cleans return temporaries and retains the gate"
+}
+
+test_return_cleans_temps_after_early_failure
+test_return_cleans_temps_after_interrupt
+test_return_cleans_temps_after_signal
 test_return_gate_owns_remediation_and_reports_catchup_to_bearings
 test_explicit_reclassification_requires_durable_reason
 test_captain_decision_does_not_masquerade_as_firstmate_blocker

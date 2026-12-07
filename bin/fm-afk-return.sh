@@ -99,7 +99,7 @@ EOF
 remove_evidence() {  # <kind> <text> <file>
   local kind=$1 text=$2 file=$3 record pending
   record=$(printf 'evidence\t%s\t%s' "$kind" "$text")
-  pending=$(mktemp "$(dirname "$file")/.afk-return-evidence-filter.XXXXXX") || return 1
+  pending=$(mktemp "$RETURN_TMPDIR/evidence-filter.XXXXXX") || return 1
   grep -Fvx "$record" "$file" > "$pending" 2>/dev/null || true
   mv "$pending" "$file"
 }
@@ -107,7 +107,7 @@ remove_evidence() {  # <kind> <text> <file>
 remove_evidence_prefix() {  # <kind> <text-prefix> <file>
   local kind=$1 text=$2 file=$3 prefix pending
   prefix=$(printf 'evidence\t%s\t%s' "$kind" "$text")
-  pending=$(mktemp "$(dirname "$file")/.afk-return-evidence-filter.XXXXXX") || return 1
+  pending=$(mktemp "$RETURN_TMPDIR/evidence-filter.XXXXXX") || return 1
   awk -v prefix="$prefix" 'index($0, prefix) != 1 { print }' "$file" > "$pending" 2>/dev/null || true
   mv "$pending" "$file"
 }
@@ -127,7 +127,7 @@ append_superseded_record() {  # <path> <file>
 remove_superseded_record() {  # <path> <file>
   local path=$1 file=$2 row pending
   row=$(printf 'superseded\t%s' "$path")
-  pending=$(mktemp "$(dirname "$file")/.afk-return-superseded-filter.XXXXXX") || return 1
+  pending=$(mktemp "$RETURN_TMPDIR/superseded-filter.XXXXXX") || return 1
   grep -Fvx "$row" "$file" > "$pending" 2>/dev/null || true
   mv "$pending" "$file"
 }
@@ -230,7 +230,7 @@ write_pending_seed() {  # <window-epoch> <contract-epoch>  Fail-closed marker be
   mkdir -p "$STATE" || return 1
   started=$(awk -F '\t' '$1 == "started" { print $2; exit }' "$GATE" 2>/dev/null || true)
   [ -n "$started" ] || started=$(date +%s)
-  pending=$(mktemp "$STATE/.afk-return-catchup.pending.XXXXXX") || return 1
+  pending=$(mktemp "$RETURN_TMPDIR/catchup.pending.XXXXXX") || return 1
   {
     printf 'schema\tfm-afk-return.v1\n'
     printf 'started\t%s\n' "$started"
@@ -244,7 +244,7 @@ write_pending_seed() {  # <window-epoch> <contract-epoch>  Fail-closed marker be
 
 write_gate() {  # <evidence-file> <blockers-file>
   local evidence=$1 blockers=$2 pending started window_epoch contract_epoch
-  pending=$(mktemp "$STATE/.afk-return-catchup.pending.XXXXXX") || return 1
+  pending=$(mktemp "$RETURN_TMPDIR/catchup.pending.XXXXXX") || return 1
   started=$(awk -F '\t' '$1 == "started" { print $2; exit }' "$GATE" 2>/dev/null || true)
   [ -n "$started" ] || started=$(date +%s)
   window_epoch=$(gate_window_epoch)
@@ -711,10 +711,10 @@ EOF
 return_reconcile() {
   local evidence blockers decisions drain_err drained drain_ok=1 wake_ack_line wake_ack_through wake_ack_generation wedge escalations lifecycle_ok=1 since contract_since superseded_record retained_record
   local archived_contract tag kind text retained_live restored_epoch
-  evidence=$(mktemp "$STATE/.afk-return-evidence.XXXXXX") || return 1
-  blockers=$(mktemp "$STATE/.afk-return-blockers.XXXXXX") || { rm -f "$evidence"; return 1; }
-  drain_err=$(mktemp "$STATE/.afk-return-drain.XXXXXX") || { rm -f "$evidence" "$blockers"; return 1; }
-  decisions=$(mktemp "$STATE/.afk-return-decisions.XXXXXX") || { rm -f "$evidence" "$blockers" "$drain_err"; return 1; }
+  evidence=$(mktemp "$RETURN_TMPDIR/evidence.XXXXXX") || return 1
+  blockers=$(mktemp "$RETURN_TMPDIR/blockers.XXXXXX") || { rm -f "$evidence"; return 1; }
+  drain_err=$(mktemp "$RETURN_TMPDIR/drain.XXXXXX") || { rm -f "$evidence" "$blockers"; return 1; }
+  decisions=$(mktemp "$RETURN_TMPDIR/decisions.XXXXXX") || { rm -f "$evidence" "$blockers" "$drain_err"; return 1; }
   preserve_evidence "$evidence"
   since=$(gate_window_epoch)
   contract_since=$(gate_contract_epoch)
@@ -900,6 +900,14 @@ EOF
   return 0
 }
 
+RETURN_TMPDIR=
+return_cleanup() {
+  if [ -n "$RETURN_TMPDIR" ]; then
+    rm -rf -- "$RETURN_TMPDIR"
+  fi
+  fm_lock_release "$LOCK"
+}
+
 main() {
   local mode=${1:-begin} rc window_epoch contract_epoch
   case "$mode" in
@@ -924,19 +932,18 @@ main() {
   . "$SCRIPT_DIR/fm-pr-lib.sh"
 
   mkdir -p "$STATE" || return 1
-  fm_lock_acquire_wait "$LOCK"
-  trap 'fm_lock_release "$LOCK"' EXIT
+  fm_lock_acquire_wait "$LOCK" || return 1
+  trap 'return_cleanup' EXIT
+  RETURN_TMPDIR=$(mktemp -d "$STATE/.afk-return-tmp.XXXXXX") || return 1
   window_epoch=$(window_start_epoch)
   contract_epoch=$(gate_contract_epoch)
   if [ -z "$contract_epoch" ] && fm_afk_contract_present "$STATE"; then
     contract_epoch=$("$CONTRACT" field entered_epoch 2>/dev/null || true)
     case "$contract_epoch" in ''|*[!0-9]*) contract_epoch= ;; esac
   fi
-  write_pending_seed "$window_epoch" "$contract_epoch" || { fm_lock_release "$LOCK"; trap - EXIT; return 1; }
+  write_pending_seed "$window_epoch" "$contract_epoch" || return 1
   return_reconcile
   rc=$?
-  fm_lock_release "$LOCK"
-  trap - EXIT
   return "$rc"
 }
 
