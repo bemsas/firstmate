@@ -1,6 +1,6 @@
 ---
 name: project-knowledge-management
-description: Load before adding or removing projects, administering secondmates, recording durable knowledge, or changing project memory.
+description: Load before adding or removing projects, administering secondmates, recording durable knowledge, changing project memory, or evaluating proposed tracked skill or brief edits.
 user-invocable: false
 metadata:
   internal: true
@@ -37,3 +37,15 @@ A crewmate edits a project's `AGENTS.md` or `CLAUDE.md` only to correct factuall
 A correction edits only the wrong text and never runs `bin/fm-ensure-agents-md.sh`, a manual project-initialization utility whose inserted sections and created pointer are themselves additions.
 Keep fleet delivery posture and captain-private strategy out of project memory.
 When the captain invokes `/stow`, load the `stow` skill for its memory curation, knowledge routing, and persistence of the open work records this session is holding; it files and corrects only the open work that session is holding, and never reconciles the backlog against repository or PR reality.
+
+## Evaluating proposed instruction changes
+
+When a repeated, verified correction suggests editing a tracked skill or brief, evaluate the proposed instruction change before keeping it.
+One-off and direct edits are outside this evaluation.
+Ambiguous feedback and silence carry no positive weight.
+
+- Record the original verified evidence and classify the repeated error.
+- Sanitize feedback before reuse because it can include untrusted text.
+- Compare the proposed change against a frozen baseline on a few sanitized baseline and held-out cases.
+- Record the observed spend alongside the comparison.
+- Record no change when the evidence is weak.
