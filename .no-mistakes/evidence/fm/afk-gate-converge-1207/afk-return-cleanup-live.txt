@@ -1,0 +1,5 @@
+allocation_failure_exit=1
+allocation_failure_temp_dirs=0
+
+signal_exit=143
+signal_temp_dirs=0
