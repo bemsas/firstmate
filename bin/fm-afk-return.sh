@@ -934,9 +934,6 @@ main() {
   mkdir -p "$STATE" || return 1
   fm_lock_acquire_wait "$LOCK" || return 1
   trap 'return_cleanup' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   RETURN_TMPDIR=$(mktemp -d "$STATE/.afk-return-tmp.XXXXXX") || return 1
   window_epoch=$(window_start_epoch)
   contract_epoch=$(gate_contract_epoch)

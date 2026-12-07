@@ -1432,6 +1432,54 @@ SH
   pass "early return cleans temporaries and retains the gate"
 }
 
+test_return_cleans_temps_after_interrupt() {
+  local dir
+  dir="$TMP_ROOT/interrupt-cleanup"
+  install_runner "$dir"
+  cat > "$dir/bin/fm-wake-drain.sh" <<'SH'
+#!/usr/bin/env bash
+touch "$FM_HOME/drain-started"
+while [ ! -e "$FM_HOME/release-drain" ]; do sleep 0.1; done
+SH
+  chmod +x "$dir/bin/fm-wake-drain.sh"
+  python3 - "$dir" <<'PYTEST' || fail "INT did not promptly clean return temporaries"
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+directory = pathlib.Path(sys.argv[1])
+home = directory / "home"
+env = dict(os.environ, FM_HOME=str(home), FM_STATE_OVERRIDE=str(home / "state"))
+def restore_int():
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+with (directory / "out").open("w") as output:
+    process = subprocess.Popen([str(directory / "bin/fm-afk-return.sh"), "check"],
+                               env=env, stdout=output, stderr=output, preexec_fn=restore_int,
+                               start_new_session=True)
+    try:
+        for _ in range(300):
+            if (home / "drain-started").exists():
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("return did not reach drain")
+        os.killpg(process.pid, signal.SIGINT)
+        code = process.wait(timeout=10)
+        assert code in (-signal.SIGINT, 128 + signal.SIGINT), code
+        assert not list((home / "state").glob(".afk-return-tmp.*"))
+        assert (home / "state/.afk-return-catchup").is_file()
+    finally:
+        (home / "release-drain").touch()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+PYTEST
+  pass "INT promptly cleans return temporaries and retains the gate"
+}
+
 test_return_cleans_temps_after_signal() {
   local dir pid i rc leftovers
   dir="$TMP_ROOT/signal-cleanup"
@@ -1450,6 +1498,15 @@ SH
   done
   [ -e "$dir/home/drain-started" ] || fail "return did not reach drain"
   kill -TERM "$pid" || fail "could not signal return"
+  for ((i=0; i<100; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    touch "$dir/home/release-drain"
+    wait "$pid" 2>/dev/null || true
+    fail "TERM did not stop return while the drain was blocked"
+  fi
   touch "$dir/home/release-drain"
   set +e
   wait "$pid"
@@ -1463,6 +1520,7 @@ SH
 }
 
 test_return_cleans_temps_after_early_failure
+test_return_cleans_temps_after_interrupt
 test_return_cleans_temps_after_signal
 test_return_gate_owns_remediation_and_reports_catchup_to_bearings
 test_explicit_reclassification_requires_durable_reason
