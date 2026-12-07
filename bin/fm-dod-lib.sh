@@ -655,8 +655,21 @@ If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the 
 EOF
 }
 
+# Rebase and conflict decision boundary shared by every ship Definition of
+# done: ordinary rebases stay with the worker when both intents remain intact
+# and checks pass, while incompatible behavior escalates via needs-decision.
+fm_dod_rebase_boundary_block() {
+  cat <<'EOF'
+
+## Rebase and conflict boundary
+Handle ordinary rebases yourself, and combine overlapping changes when both approved intents remain intact and the affected contract still passes its checks.
+If a rebase or conflict reveals incompatible behavior - unclear intent, competing values, duplicate registrations, or ordering changes that alter the contract - do not guess which behavior wins: stop and escalate the exact conflict with `needs-decision [at=<epoch>]: {summary of options}` as rule 6 requires.
+EOF
+}
+
 fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>]
   fm_dod_block_mode "$@" || return 1
+  fm_dod_rebase_boundary_block
   fm_dod_ui_proof_block "$2"
 }
 

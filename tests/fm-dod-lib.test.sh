@@ -635,6 +635,21 @@ test_every_ship_dod_carries_the_ui_proof_rider() {
   pass "every ship Definition of done carries the UI visual-proof rider"
 }
 
+test_every_ship_dod_carries_the_rebase_boundary() {
+  local mode out
+  for mode in no-mistakes direct-PR local-only; do
+    out="$TMP_ROOT/dod-rebase-$mode.md"
+    fm_dod_block "$mode" dod-rebase-task > "$out"
+    assert_grep '## Rebase and conflict boundary' "$out" "$mode: DoD missing the rebase boundary section"
+    assert_grep 'both approved intents remain intact' "$out" "$mode: DoD missing the combined-change boundary"
+    assert_grep 'needs-decision' "$out" "$mode: DoD missing the escalation rule"
+  done
+  out="$TMP_ROOT/dod-rebase-gerrit.md"
+  fm_dod_block no-mistakes dod-rebase-task fm/dod-rebase-task gerrit > "$out"
+  assert_grep '## Rebase and conflict boundary' "$out" "gerrit: DoD missing the rebase boundary section"
+  pass "every ship Definition of done carries the rebase and conflict boundary"
+}
+
 test_pr_based_dod_draft_check_uses_gh_axi() {
   local mode out
   for mode in direct-PR no-mistakes; do
@@ -720,6 +735,7 @@ test_non_done_lines_are_not_gated
 test_fenced_and_indented_captain_lines_are_not_intent
 test_pr_based_dod_draft_check_uses_gh_axi
 test_every_ship_dod_carries_the_ui_proof_rider
+test_every_ship_dod_carries_the_rebase_boundary
 test_promotion_keeps_the_recorded_base_branch
 
 # The launch role is the generated text a worker receives. It must keep the
