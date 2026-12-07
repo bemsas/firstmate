@@ -41,6 +41,7 @@ When the captain invokes `/stow`, load the `stow` skill for its memory curation,
 ## Evaluating proposed instruction changes
 
 When a repeated, verified correction suggests editing a tracked skill or brief, evaluate the proposed instruction change before keeping it.
+One-off and direct edits are outside this evaluation.
 Ambiguous feedback and silence carry no positive weight.
 
 - Record the original verified evidence and classify the repeated error.
