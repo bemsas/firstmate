@@ -4345,6 +4345,15 @@ recovery_queue_empty() {
 }
 
 RECOVERY_EMPTY_LOGGED=0
+recovery_open_decision_pending() {
+  local f
+  for f in "$STATE"/*.status; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    [ -z "$(status_open_decisions "$f")" ] || return 0
+  done
+  return 1
+}
+
 resurface_after_downtime() {
   # Handling successors already have a predecessor-delivered wake on the way.
   # Re-announcing from this cycle is what turned a lost handshake into an
@@ -4366,7 +4375,7 @@ resurface_after_downtime() {
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
   fi
-  if recovery_queue_empty; then
+  if recovery_queue_empty && ! recovery_open_decision_pending; then
     if [ "$RECOVERY_EMPTY_LOGGED" -eq 0 ]; then
       triage_log "watcher recovery: check: rearm-resurface (no pending rows)"
       RECOVERY_EMPTY_LOGGED=1
