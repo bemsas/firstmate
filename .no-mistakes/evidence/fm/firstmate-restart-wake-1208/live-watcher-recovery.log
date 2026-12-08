@@ -1,0 +1,14 @@
+Empty queue after pending restart marker:
+LIVE: watcher stayed running through pending empty recovery; no supervisor wake emitted.
+
+Durable append after empty recovery:
+LIVE: durable append produced recovery wake.
+--- watcher output ---
+check: rearm-resurface
+
+Unchanged open remote decision after restart:
+LIVE INPUT: remote decision ingested; baseline drain folded it.
+ios [key=remote-signoff] needs-decision: remote secondmate is held for captain sign-off
+LIVE RESULT: unchanged open remote decision caused restart recovery to wake.
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation live-open-decision
+ios [key=remote-signoff] needs-decision: remote secondmate is held for captain sign-off
