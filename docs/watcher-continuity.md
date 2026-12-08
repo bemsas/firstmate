@@ -243,7 +243,7 @@ The away return brief treats a still-open handling episode as a wake in progress
 
 An unacknowledged downtime generation is announced at most once.
 The first recovery marks that generation announced.
-When the queue is empty, the watcher logs the recovery and keeps running without waking the supervisor; queued rows or a queue read failure still cause a wake.
+When the queue is empty and no open decisions remain, the watcher logs the recovery and keeps running without waking the supervisor; queued rows, open decisions, or a queue read failure still cause a wake.
 The watcher continues checking for rows that arrive after an empty recovery.
 A non-successor watcher start checks the durable queue and recovery marker under their locks.
 If an announced-but-unacknowledged episode has an empty queue, the arm leaves that generation announced, making repeated empty-queue arms idempotent while a long-poll source is merely alive.
@@ -277,7 +277,7 @@ It is a non-fatal result that names its own remedy: re-drain, then acknowledge t
 The acknowledgement retires the marker only when no rows remain after sequence-bound consumption.
 A concurrently appended wake has a higher sequence, remains queued, and keeps the episode pending for presentation.
 A watcher close during handling republishes the same generation as pending, while the outstanding generation-bound acknowledgement stays valid.
-An empty queue is logged without a recovery turn.
+An empty queue with no open decisions is logged without a recovery turn.
 An acknowledged episode does not freeze the generation, because the next downtime after it opens an episode of its own.
 
 ## Per-actor acknowledgement

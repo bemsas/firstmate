@@ -376,7 +376,7 @@ test_attached_arm_hands_a_stalled_holder_to_its_replacement() {
     FM_ARM_CONFIRM_TIMEOUT=10 FM_GUARD_GRACE=5 FM_WATCHER_STALL_BOUND=12 "$WATCH_ARM" > "$rearmout" 2>&1 &
   ARM_PID=$!
   i=0
-  while [ "$i" -lt 30 ] && ! grep -qF 'watcher: started pid=' "$rearmout" 2>/dev/null; do
+  while [ "$i" -lt "$REARM_REPORT_POLLS" ] && ! grep -qF 'watcher: started pid=' "$rearmout" 2>/dev/null; do
     sleep 0.1
     i=$((i + 1))
   done

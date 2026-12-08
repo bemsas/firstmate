@@ -4346,10 +4346,16 @@ recovery_queue_empty() {
 
 RECOVERY_EMPTY_LOGGED=0
 recovery_open_decision_pending() {
-  local f
+  local f exclude open
+  exclude=$(status_scan_parent_channel_exclude "$STATE")
   for f in "$STATE"/*.status; do
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
-    [ -z "$(status_open_decisions "$f")" ] || return 0
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    [ "$f" = "$exclude" ] && continue
+    [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
+    if ! open=$(status_open_decisions_cursor_resume "$f"); then
+      open=$(status_open_decisions "$f") || return 0
+    fi
+    [ -z "$open" ] || return 0
   done
   return 1
 }
