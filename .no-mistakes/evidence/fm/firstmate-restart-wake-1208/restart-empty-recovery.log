@@ -1,0 +1,11 @@
+--- after empty recovery (before append) ---
+watcher: started pid=1363935 (beacon fresh)
+1363882 S    bash
+ok - watch-arm: appending work reopens an announced empty recovery
+
+--- after durable append ---
+watcher: started pid=1363935 (beacon fresh)
+check: rearm-resurface
+
+--- durable queue ---
+1796744392	1	check	inbox:fixture	check: captain inbox note fixture
