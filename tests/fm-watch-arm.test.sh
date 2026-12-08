@@ -913,32 +913,30 @@ SH
 }
 
 test_append_wakes_live_announced_watcher() {
-  local dir home state fakebin first_out idle_out
+  local dir home state fakebin first_out
   dir=$(make_case append-after-empty-recovery)
   home="$dir/home"
   state="$dir/state"
   fakebin="$dir/fakebin"
   first_out="$dir/first-arm.out"
-  idle_out="$dir/idle-arm.out"
   mkdir -p "$home/data"
   printf 'pending:downtime:append-after-empty.fixture\n' > "$state/.watcher-down"
 
   start_rearm_arm "$home" "$state" "$fakebin" "$first_out"
-  wait_for_exit "$ARM_PID" 80 || fail "the initial empty recovery did not surface"
-  grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
-    || fail "the initial empty recovery was not announced"
+  sleep 3
+  is_live_non_zombie "$ARM_PID" \
+    || fail "the empty recovery stopped the watcher: $(cat "$first_out")"
+  ! grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
+    || fail "the initial empty recovery woke the supervisor"
   [ ! -s "$state/.wake-queue" ] \
     || fail "the empty recovery unexpectedly queued durable work"
 
-  start_rearm_arm "$home" "$state" "$fakebin" "$idle_out"
-  is_live_non_zombie "$ARM_PID" \
-    || fail "the announced empty recovery did not leave a live watcher"
   append_wake "$state" check inbox:fixture 'check: captain inbox note fixture' \
     || fail "the generic producer could not append its wake"
   wait_for_exit "$ARM_PID" 80 \
     || fail "the live watcher stranded work appended after an empty recovery"
-  grep -F 'check: rearm-resurface' "$idle_out" >/dev/null \
-    || fail "the appended wake did not reopen recovery: $(cat "$idle_out")"
+  grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
+    || fail "the appended wake did not reopen recovery: $(cat "$first_out")"
   grep "$(printf '\tcheck\tinbox:fixture\t')" "$state/.wake-queue" >/dev/null \
     || fail "the appended wake was not durable when recovery surfaced"
   pass "watch-arm: appending work reopens an announced empty recovery"
