@@ -4325,6 +4325,26 @@ rerecord_device_shifted_pr_poll() {  # <id>
   return 0
 }
 
+# An unsafe or failed read is not proof of an empty queue.
+recovery_queue_empty() {
+  local nonempty=0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if [ -L "$FM_WAKE_QUEUE" ] || { [ -e "$FM_WAKE_QUEUE" ] && [ ! -f "$FM_WAKE_QUEUE" ]; }; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
+    return 1
+  fi
+  if [ -e "$FM_WAKE_QUEUE" ]; then
+    if ! cat "$FM_WAKE_QUEUE" >/dev/null 2>&1; then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
+      return 1
+    fi
+    [ ! -s "$FM_WAKE_QUEUE" ] || nonempty=1
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 1
+  [ "$nonempty" -eq 0 ]
+}
+
+RECOVERY_EMPTY_LOGGED=0
 resurface_after_downtime() {
   # Handling successors already have a predecessor-delivered wake on the way.
   # Re-announcing from this cycle is what turned a lost handshake into an
@@ -4337,8 +4357,7 @@ resurface_after_downtime() {
       exit 1
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
-    [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ] || return 0
-    wake "check: rearm-resurface"
+    WATCHER_RECOVERY_PENDING=1
   fi
   if [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
     if ! fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER"; then
@@ -4346,6 +4365,14 @@ resurface_after_downtime() {
       exit 1
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
+  fi
+  if recovery_queue_empty; then
+    if [ "$RECOVERY_EMPTY_LOGGED" -eq 0 ]; then
+      triage_log "watcher recovery: check: rearm-resurface (no pending rows)"
+      RECOVERY_EMPTY_LOGGED=1
+    fi
+    WATCHER_RECOVERY_PENDING=1
+    return 0
   fi
   wake "check: rearm-resurface"
 }

@@ -1453,11 +1453,15 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
     i=$((i + 1))
   done
   [ "$(cat "$state/.watcher-down")" != "$acknowledged" ] || fail "takeover restored the old acknowledgement"
+  sleep 3
+  is_live_non_zombie "$ARM_PID" || fail "empty recovery stopped the fresh watcher: $(cat "$armout")"
+  ! grep -q '^check: rearm-resurface' "$armout" || fail "empty recovery woke the supervisor"
+  append_wake "$state" signal after-restart "signal: work after restart"
   wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS"
   status=$?
-  expect_code 0 "$status" "fresh takeover must surface recovery cleanly"
-  assert_contains "$(cat "$armout")" 'check: rearm-resurface' "self-exit downtime must surface as recovery"
-  pass "watch-arm: takeover preserves self-exit downtime and surfaces a recovery wake"
+  expect_code 0 "$status" "fresh takeover must surface subsequent work"
+  assert_contains "$(cat "$armout")" 'check: rearm-resurface' "queued work must surface after empty recovery"
+  pass "watch-arm: empty recovery stays quiet and subsequent work wakes"
 }
 
 test_downtime_marker_does_not_follow_symlink() {
