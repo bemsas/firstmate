@@ -333,7 +333,7 @@ test_attached_arm_follows_a_slow_live_holder() {
 # the typed stalled-holder line, and its owner's retry replaces the holder
 # instead of being refused.
 test_attached_arm_hands_a_stalled_holder_to_its_replacement() {
-  local dir state fakebin armout rearmout holder identity status
+  local dir state fakebin armout rearmout holder identity status i
   dir=$(make_case attached-stalled-holder)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -369,22 +369,32 @@ test_attached_arm_hands_a_stalled_holder_to_its_replacement() {
     || fail "the stalled-holder close was not classified in the lifecycle ledger"
   is_live_non_zombie "$holder" || fail "the attached arm signalled the holder it follows"
 
-  # The owner's retry: a fresh arm reaches the watcher's eviction path, and the
-  # replacement surfaces an ordinary wake instead of the refusal that used to
-  # end in the auto-arm FAILED notice.
+  # The owner's retry replaces the stalled holder. Empty recovery stays quiet,
+  # while later durable work must still wake the replacement.
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_ARM_CONFIRM_TIMEOUT=10 FM_GUARD_GRACE=5 FM_WATCHER_STALL_BOUND=12 "$WATCH_ARM" > "$rearmout" 2>&1 &
   ARM_PID=$!
-  wait_for_exit "$ARM_PID" 300
-  status=$?
-  grep -qF "watcher: replaced stalled pid $holder " "$rearmout" \
-    || fail "the retry did not replace the stalled holder: $(cat "$rearmout")"
+  i=0
+  while [ "$i" -lt 30 ] && ! grep -qF 'watcher: started pid=' "$rearmout" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grep -qF 'watcher: started pid=' "$rearmout" \
+    || fail "the retry did not start a replacement watcher: $(cat "$rearmout")"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" != "$holder" ] \
+    || fail "the stalled holder still owns the watcher lock"
   ! grep -qF 'watcher: FAILED' "$rearmout" \
     || fail "the retry failed instead of replacing the stalled holder: $(cat "$rearmout")"
-  grep -Eq '^(signal|stale|check):' "$rearmout" \
-    || fail "the replacement surfaced no ordinary wake: $(cat "$rearmout")"
-  expect_code 0 "$status" "the retry that replaced a stalled holder must close with an ordinary wake"
+  is_live_non_zombie "$ARM_PID" || fail "empty recovery stopped the replacement watcher: $(cat "$rearmout")"
+  ! grep -Eq '^(signal|stale|check):' "$rearmout" \
+    || fail "empty recovery woke the supervisor: $(cat "$rearmout")"
+  [ ! -s "$state/.wake-queue" ] || fail "empty recovery unexpectedly queued durable work"
+  append_wake "$state" check inbox:stalled-replacement 'check: captain inbox note stalled replacement' \
+    || fail "could not append work for the replacement watcher"
+  wait_for_exit "$ARM_PID" 80 || fail "the replacement watcher stranded newly appended work"
+  grep -F 'check: rearm-resurface' "$rearmout" >/dev/null \
+    || fail "the appended wake did not reopen replacement recovery: $(cat "$rearmout")"
   wait_for_pid_gone "$holder" 50 || fail "the stalled holder survived its replacement"
   wait "$holder" 2>/dev/null || true
   pass "watch-arm: an attached arm hands a holder stalled past the bound to its owner's replacement"
