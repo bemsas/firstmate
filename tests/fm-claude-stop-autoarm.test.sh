@@ -476,10 +476,10 @@ test_decision_after_quiet_recovery_rewakes() {
   pid=$RUN_AUTOARM_BG_PID
   i=0
   while [ "$i" -lt 100 ]; do
-    [ "$(cat "$dir/state/.watcher-down" 2>/dev/null)" = 'announced:downtime:quiet.1' ] && break
+    grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$dir/state/.watch-triage.log" 2>/dev/null && break
     sleep 0.1; i=$((i + 1))
   done
-  [ "$(cat "$dir/state/.watcher-down" 2>/dev/null)" = 'announced:downtime:quiet.1' ] || fail "quiet recovery did not settle"
+  grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$dir/state/.watch-triage.log" 2>/dev/null || fail "quiet recovery did not settle"
   kill -0 "$pid" 2>/dev/null || fail "empty recovery woke the hook"
   ack=$(FM_HOME="$dir" "$dir/bin/fm-wake-drain.sh" 2>&1 | sed -n 's/^WAKE_ACK_REQUIRED: after handling completes run bin\/fm-wake-drain.sh //p' | tail -1)
   [ -n "$ack" ] || fail "quiet recovery drain did not request acknowledgement"

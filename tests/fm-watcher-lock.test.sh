@@ -1713,6 +1713,12 @@ test_watch_restart_rejects_reused_pid() {
     i=$((i + 1))
   done
   grep -qF 'watcher: started pid=' "$out" || fail "restart did not start a replacement watcher: $(cat "$out")"
+  i=0
+  while [ "$i" -lt 100 ]; do
+    grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$state/.watch-triage.log" 2>/dev/null && break
+    sleep 0.1; i=$((i + 1))
+  done
+  grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$state/.watch-triage.log" 2>/dev/null || fail "restart did not complete quiet recovery"
   is_live_non_zombie "$pid" || fail "empty recovery did not remain quiet"
   ! grep -qF 'check: rearm-resurface' "$out" || fail "empty recovery woke main"
   kill "$pid" "$(cat "$state/.watch.lock/pid")" 2>/dev/null || true
@@ -2073,6 +2079,14 @@ test_arm_starts_and_self_heals() {
       grep -qF 'watcher: started pid=' "$armout" 2>/dev/null && break
       sleep 0.1; i=$((i + 1))
     done
+    if [ "$row" = dead-pid ]; then
+      i=0
+      while [ "$i" -lt 100 ]; do
+        grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$state/.watch-triage.log" 2>/dev/null && break
+        sleep 0.1; i=$((i + 1))
+      done
+      grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$state/.watch-triage.log" 2>/dev/null || fail "arm did not complete quiet recovery"
+    fi
     is_live_non_zombie "$armpid" || fail "arm ($row) exited during empty recovery"
     ! grep -qF 'check: rearm-resurface' "$armout" || fail "arm ($row) woke on empty recovery"
     grep -qF 'watcher: started pid=' "$armout" || fail "arm ($row) did not report a started watcher"
