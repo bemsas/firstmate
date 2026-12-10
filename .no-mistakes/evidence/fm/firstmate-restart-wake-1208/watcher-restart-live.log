@@ -1,0 +1,30 @@
+Product: bin/fm-watch-arm.sh, bin/fm-procevent-remote-reply.sh, bin/fm-wake-drain.sh
+Input: synthetic remote delta on disposable marked lab home
+Baseline drain:
+OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+ios [key=remote-signoff] needs-decision: remote secondmate is held for captain sign-off
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+Initial arm:
+watcher: started pid=3169229 (beacon fresh)
+bin/fm-watch-arm.sh: line 897: 3169229 Killed                     "$WATCH" > "$child_out"
+watcher: FAILED - watcher cycle exited 137 without an actionable reason
+Post-crash recovery arm:
+watcher: started pid=3171227 (beacon fresh)
+check: rearm-resurface
+Post-recovery drain:
+OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+ios [key=remote-signoff] needs-decision: remote secondmate is held for captain sign-off
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation 3171227.1796927005.HKOMbY
+
+--- Quiet empty recovery and durable append, separate disposable marked lab ---
+Initial live watcher: watcher: started pid=3201369 (beacon fresh)
+bin/fm-watch-arm.sh: line 897: 3201369 Killed                     "$WATCH" > "$child_out"
+watcher: FAILED - watcher cycle exited 137 without an actionable reason
+Hard-killed watcher PID: 
+Restart recovery stayed armed for 2s with no surfaced wake.
+Durable append command: fm_wake_append check live-append "check: end-to-end live append"
+Recovery arm exit=0: watcher: started pid=3204240 (beacon fresh)
+check: rearm-resurface
