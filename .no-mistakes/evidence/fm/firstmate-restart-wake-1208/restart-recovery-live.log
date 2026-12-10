@@ -1,0 +1,11 @@
+Live watcher-arm recovery evidence
+
+Command: tests/fm-watch-arm.test.sh
+The test runs real bin/fm-watch.sh and bin/fm-watch-arm.sh processes with disposable synthetic homes; its tmux boundary is isolated by the test fixture.
+
+Observed output excerpts:
+ok - watch-arm: re-arm surfaces every queued wake and an open remote decision after downtime
+ok - watch-arm: marker publication failure retains quiet recovery evidence
+ok - watch-arm: quiet restart clears a reused-pid watcher lock safely
+ok - watch-arm: an idle Lavish source stays quiet and its real result wakes promptly
+ok - watch-arm: appending work reopens an announced empty recovery
