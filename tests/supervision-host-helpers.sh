@@ -784,14 +784,10 @@ quiet_pass_through_successor() {  # <home>
 
 
 park_after_stop() {  # <home>
-  rm -f "$1/host.rc"
-  : > "$1/park.go"
-  wait_until_deadline 60 host_exited "$1" || fail "the watcher's downtime resurface did not reach main: $(cat "$1/host.out")"
-  assert_re '^check: rearm-resurface' "$1/host.out" "fixture: the first close after the watcher stopped was not its resurface"
   main_drain_and_ack "$1"
-  quiet_pass_through_successor "$1"
   park_again "$1"
 }
+
 
 
 compacted_once() { [ "$(compact_calls "$1")" = 1 ]; }

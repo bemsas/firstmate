@@ -4386,7 +4386,7 @@ resurface_after_downtime() {
       triage_log "watcher recovery: check: rearm-resurface (no pending rows)"
       RECOVERY_EMPTY_LOGGED=1
     fi
-    WATCHER_RECOVERY_PENDING=1
+    WATCHER_RECOVERY_PENDING=0
     return 0
   fi
   wake "check: rearm-resurface"
