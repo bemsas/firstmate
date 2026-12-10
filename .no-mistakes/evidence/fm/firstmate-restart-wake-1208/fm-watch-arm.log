@@ -17,23 +17,23 @@ ok - watch-arm: the test reaper stops a watcher armed for a tracked temporary ho
 ok - watch-arm: a cycle that delivered no wake of its own still fails loudly
 ok - watch-arm: an attached arm keeps following a slow live holder and reports its wake
 ok - watch-arm: an attached arm hands a holder stalled past the bound to its owner's replacement
-{run-worktree}/bin/fm-watch-arm.sh: line 897: 927557 Killed                     "$WATCH" > "$child_out"
-WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 929356.1796750257.Rqcw8M
+{run-worktree}/bin/fm-watch-arm.sh: line 897: 954114 Killed                     "$WATCH" > "$child_out"
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 956047.1796940650.FAvgB4
 ok - watch-arm: re-arm surfaces every queued wake and an open remote decision after downtime
-{run-worktree}/bin/fm-watch-arm.sh: line 897: 954004 Killed                     "$WATCH" > "$child_out"
-WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 956135.1796750264.MzKFLk
+{run-worktree}/bin/fm-watch-arm.sh: line 897: 968847 Killed                     "$WATCH" > "$child_out"
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 969723.1796940665.QvDCvL
 ok - watch-arm: a re-arm whose recovery cycle runs slowly still surfaces it
 watcher: recovery state could not be persisted; retaining stale lock evidence
 ok - watch-arm: marker publication failure retains quiet recovery evidence
-WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 1001236.1796750284.IJzkMk
-WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 1008716.1796750286.v9dIy3
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 2 --recovery-generation 997491.1796940690.RHU8z9
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 3 --recovery-generation 1005337.1796940693.jrbERJ
 ok - watch-arm: a wake queued after handling drain is recovered once at successor arm
 ok - watch-arm: interrupted handling leaves its wake durable for successor re-drain
 ok - watch-arm: malformed recovery state is quarantined without a successor loop
-WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 1041496.1796750295.Xys6MC
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 1035848.1796940712.21gDoL
 ok - watch-arm: publication after recovery handoff is surfaced
 ok - watch-arm: quiet restart clears a reused-pid watcher lock safely
-WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 --recovery-generation 1049131.1796750299.pdDL37
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 7 --recovery-generation 1048449.1796940718.iT4Qy5
 ok - watch-arm: markerless legacy queues are adopted and recovered
 ok - watch-arm: an idle Lavish source stays quiet and its real result wakes promptly
 ok - watch-arm: appending work reopens an announced empty recovery

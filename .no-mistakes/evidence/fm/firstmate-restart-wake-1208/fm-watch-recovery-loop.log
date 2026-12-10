@@ -1,0 +1,11 @@
+ok - handling successor surfaces a pending episode consumed at startup
+T2_WATCH_OUTPUT=signal: /tmp/fm-watch-recovery-loop.rePT8t/recovery-gap-successor/state/crew.status 
+T2_QUEUE_ROW=1796940834	2	signal	crew.status	signal: /tmp/fm-watch-recovery-loop.rePT8t/recovery-gap-successor/state/crew.status
+ok - a resurfacing handling successor stays alive and supervises instead of going blind
+ok - a handling successor resurfaces a row appended during startup
+ok - a superseded remote capture settles recovery while a real newer episode survives
+T1_MESSAGES=1
+T1_LOCK_PID=1245645
+T1_MARKER=announced:downtime:seed.1.aaa
+ok - unacknowledged recovery is announced at most once per generation and the successor stays alive
+EXIT_STATUS=0
