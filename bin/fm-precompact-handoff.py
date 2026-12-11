@@ -36,7 +36,11 @@
 # changes the obligations ledger. A transcript_path that is not a regular file
 # (a FIFO, device, or directory) is not opened. When the home keeps an
 # obligations ledger (bin/fm-obligations.py), the block also lists its current
-# findings. stdout carries a one-line instruction for the compaction summarizer.
+# findings. When regular files matching <home>/data/asks/*.md hold open
+# "- [ ] " lines, the block lists them with their file path, newest file name
+# first, at most 10 in total, and states how many are open. A symlinked data,
+# data/asks, or checklist file is not read.
+# stdout carries a one-line instruction for the compaction summarizer.
 #
 # inject (UserPromptSubmit, SessionStart): prints a
 # hookSpecificOutput.additionalContext object built only from local records
@@ -59,6 +63,8 @@
 # compact (SessionStart): called by fm-sessionstart-run.sh after startup and
 # lock proof. Render at most 1660 UTF-8 bytes from the matching native
 # transcript's last proven human turn and the existing local backlog projection.
+# Open ask checklist lines (selected as for precompact) come before the task
+# rows: at most 3, each shortened, with the total open count.
 # Dependencies and the hold inventory provide decision pointers. Only a
 # matching captain resolution record supplies a decision excerpt. Task state
 # limits the next step; it never supplies authorization. Wakes, assistant
@@ -241,7 +247,27 @@ def obligation_lines(home):
         return ['obligations digest unavailable; run bin/fm-obligations.py validate']
 
 
-def render_block(payload, prompts, commands, prs, note, obligations=()):
+def open_ask_items(home):
+    # Newest file first (names start with the date), so a stale checklist
+    # cannot crowd the current ask out of the cap.
+    rows = []
+    asks_dir = home / 'data' / 'asks'
+    if asks_dir.parent.is_symlink() or asks_dir.is_symlink():
+        return rows
+    for path in sorted(asks_dir.glob('*.md'), reverse=True):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError as exc:
+            warn('ask checklist unreadable (%s)' % type(exc).__name__)
+            continue
+        rows.extend(clean('data/asks/%s: %s' % (path.name, line.strip()[2:]), 240)
+                    for line in lines if line.lstrip().startswith('- [ ] '))
+    return rows
+
+
+def render_block(payload, prompts, commands, prs, note, obligations=(), asks=()):
     stamp = time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime())
     session = payload.get('session_id')
     session = session[:8] if isinstance(session, str) and re.match(r'^[A-Za-z0-9_-]{1,128}$', session) else '-'
@@ -256,6 +282,10 @@ def render_block(payload, prompts, commands, prs, note, obligations=()):
         ('Obligation ledger findings (derived; the ledger, not this list, is authoritative)',
          list(obligations)),
     ]
+    if asks:
+        shown = list(asks[:10])
+        sections.insert(1, ('Open ask checklist items (%d of %d shown; data/asks/ is authoritative)'
+                            % (len(shown), len(asks)), shown))
     for title, rows in sections:
         out.append('### ' + title)
         empty = '- none' if title.startswith('Obligation') else '- none in the read transcript tail'
@@ -330,7 +360,8 @@ def cmd_precompact(args):
                 # newline='' and surrogateescape keep every byte outside the block.
                 with open(out, encoding='utf-8', errors='surrogateescape', newline='') as handle:
                     existing = handle.read()
-            atomic_write(out, splice(existing, render_block(payload, prompts, commands, prs, note, obligations)))
+            block = render_block(payload, prompts, commands, prs, note, obligations, open_ask_items(home))
+            atomic_write(out, splice(existing, block))
     except OSError as exc:
         warn('could not write %s (%s)' % (out, type(exc).__name__))
         return 0
@@ -594,6 +625,12 @@ def render_compact(home, state, session, entries):
     if queued:
         lines.append('Durable wake records pending.')
     lines.append('Before fleet action or a decision request, run bin/fm-wake-drain.sh; handle then ack as directed.')
+    asks = open_ask_items(home)
+    if asks:
+        # Ahead of the task rows, which give way to the byte bound first.
+        lines.append(f'Open ask checklist items ({len(asks[:3])} of {len(asks)} shown; '
+                     'read data/asks/ before reporting an ask done):')
+        lines.extend('  ' + excerpt(item.removeprefix('data/asks/'), 110) for item in asks[:3])
     footer = ['Task/decision detail: bin/fm-tasks-axi.sh show <id> --full (or data/backlog.md and archive).',
               'Full recovery: bin/fm-session-start.sh --reemit.']
     try:

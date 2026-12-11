@@ -102,6 +102,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Project and secondmate registries.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
+- Ask checklists under `data/asks/` (`task-lifecycle` skill).
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
 
 `state/` holds runtime records:
@@ -505,6 +506,7 @@ This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocom
 It is opt-in per home: register it in that home's private `.claude/settings.local.json`, never in the tracked `.claude/settings.json`, so worker sessions never run it.
 
 - `precompact` on the `PreCompact` event writes a delimited, machine-written handoff block into `data/session-progress.md` from the session transcript, and leaves every line outside that block as the operator wrote it.
+  The block also lists up to 10 open `- [ ]` items from regular, non-symlink Markdown files in the home's `data/asks/`, newest filename first; it skips the checklists if `data/` or `data/asks/` is a symlink.
 - `inject` on `UserPromptSubmit` and `SessionStart` adds a short, timestamp-free digest to model context: open captain holds whose `hold-until` date has passed, the lines of `state/turn-context.alerts`, and the home's obligation findings when it keeps an obligations ledger.
 
 `state/turn-context.alerts` is the home's cached-alert channel: any home check that has already run its own probes may rewrite it with one plain alert per line, and the digest only reads it, so a prompt never waits on a network check.
