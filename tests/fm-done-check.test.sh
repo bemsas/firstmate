@@ -310,6 +310,34 @@ test_tests_must_have_run() {
   pass "tests named in the brief must be shown run and passing"
 }
 
+test_generated_brief_receipt_is_accepted_by_done_check() {
+  local brief head command
+  reset_pr
+  commit_file bin/tool.sh two
+  head=$(git -C "$REPO" rev-parse HEAD)
+  command='bash tests/a.test.sh'
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-brief.sh" task-a widget --mode direct-PR >/dev/null 2>&1 \
+    || fail "the production ship brief generator must succeed"
+  brief="$HOME_DIR/data/task-a/brief.md"
+  awk -v command="$command" '{
+    if ($0 == "## Tests") print $0 "\n- `" command "`";
+    else print;
+  }' "$brief" > "$brief.tmp"
+  mv "$brief.tmp" "$brief"
+  printf '{"head_sha":"%s","tests":[{"cmd":"%s","exit":0}]}\n' "$head" "$command" \
+    > "$HOME_DIR/data/task-a/receipt.json"
+  check FM_DONE_CHECK=on
+  expect_code 0 "$RC" "a receipt using the generated contract"
+  assert_equals pass "$(result_of tests)" "the production done-check accepts the generated receipt shape"
+
+  printf '{"head_sha":"%s","tests":[{"cmd":"bash tests/other.test.sh","exit":0}]}\n' "$head" \
+    > "$HOME_DIR/data/task-a/receipt.json"
+  check FM_DONE_CHECK=on
+  expect_code 10 "$RC" "a receipt mapped to a different command"
+  assert_equals fail "$(result_of tests)" "the done-check rejects a plausible wrong command mapping"
+  pass "generated brief receipt contract is accepted and mismatches fail"
+}
+
 write_status_done() { printf '%s\n' "$@" > "$HOME_DIR/state/task-a.status"; }
 
 test_proof_rider_on_ui_prs() {
@@ -1752,3 +1780,4 @@ test_native_report_displaces_acceptance
 test_scout_retirement_keeps_unrecorded_blocker
 test_acceptance_inspects_pipeline_objects
 test_acceptance_requires_complete_builder_lineage
+test_generated_brief_receipt_is_accepted_by_done_check

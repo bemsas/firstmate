@@ -216,10 +216,6 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep '## Base branch' "$brief" "$id: base checklist heading absent"
     assert_grep '## Files in scope' "$brief" "$id: scope checklist heading absent"
     assert_grep '## Tests' "$brief" "$id: tests checklist heading absent"
-    assert_grep "write \`$home/data/$id/receipt.json\`" "$brief" "$id: brief does not tell the worker to write the test receipt"
-    # shellcheck disable=SC2016 # Literal Markdown code span.
-    assert_grep '`{"head_sha": "<git rev-parse HEAD>", "tests": [{"cmd": "<command>", "exit": 0}]}`' "$brief" \
-      "$id: brief does not give the receipt shape"
     assert_grep '## Visual proof for UI changes' "$brief" "$id: brief missing the visual-proof rider"
     assert_grep 'never a bare number such as "PR 108"' "$brief" "$id: brief missing the full-PR-URL rule"
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
