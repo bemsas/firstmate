@@ -14,7 +14,7 @@
 #      redacted, a malformed trigger cannot forge a delimiter, and manual CRLF
 #      bytes outside the block survive.
 #   5. precompact lists the open lines of data/asks/*.md checklists, redacted,
-#      newest file first, at most 10, and skips a non-regular file.
+#      newest file first, at most 10, and skips non-regular files and symlinks.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -184,12 +184,15 @@ test_precompact_lists_open_ask_items() {
 EOF
   printf -- '- [ ] 1. new open item token=abc123secret\n' > "$home/data/asks/2026-02-02-new.md"
   mkfifo "$home/data/asks/2026-03-03-pipe.md" || fail "create fifo"
+  printf -- '- [ ] 1. linked open item\n' > "$home/data/outside-asks.md"
+  ln -s "$home/data/outside-asks.md" "$home/data/asks/2026-03-04-linked.md" || fail "create checklist symlink"
   printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
   assert_grep 'Open ask checklist items (2 of 2 shown' "$progress" "open items counted"
   assert_grep '- data/asks/2026-01-01-old.md: [ ] 3. old open item' "$progress" "open item listed with its file"
   assert_grep '- data/asks/2026-02-02-new.md: [ ] 1. new open item' "$progress" "second file listed"
   assert_no_grep 'shipped item' "$progress" "ticked items are not listed"
   assert_no_grep 'parked item' "$progress" "deferred items are not listed"
+  assert_no_grep 'linked open item' "$progress" "symlinked checklist is not read"
   assert_no_grep 'abc123secret' "$progress" "checklist text is redacted"
   for i in $(seq 1 12); do
     printf -- '- [ ] %s. bulk item %s.\n' "$i" "$i"
@@ -199,7 +202,7 @@ EOF
   assert_grep 'Open ask checklist items (10 of 14 shown' "$progress" "the omitted remainder is disclosed"
   assert_grep 'bulk item 1.' "$progress" "the newest checklist is listed first"
   assert_no_grep 'old open item' "$progress" "the oldest checklist gives way at the cap"
-  pass "precompact lists open ask checklist items, newest file first, capped at 10"
+  pass "precompact lists open ask checklist items and skips symlinks"
 }
 
 test_compact_page_lists_open_ask_items() (

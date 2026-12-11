@@ -251,7 +251,7 @@ def open_ask_items(home):
     # cannot crowd the current ask out of the cap.
     rows = []
     for path in sorted((home / 'data' / 'asks').glob('*.md'), reverse=True):
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             continue
         try:
             lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
