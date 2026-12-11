@@ -49,8 +49,29 @@ The host resource gate bounds every local launch, including a relaunch and a loc
 A fresh ship or scout beyond any of these limits exits 75 without launching, and its item stays queued rather than blocked.
 The host gate defers other launches with the same exit 75: a secondmate has no backlog item and nothing is created, a relaunch refused before its stop leaves the agent running and its record unchanged, and one refused after its stop leaves the lane idle with its record and work kept, waiting for a deliberate relaunch (`docs/configuration.md` "Host resource gate").
 Serialize only for a true semantic dependency, shared mutable external state, incompatible concurrent migration, or another concrete condition that makes independent progress or reconciliation unsafe; same-file editing alone is insufficient, and genuine blockers remain durable.
+Before dispatching a ship for work tied to issue number `<N>`, search for an existing fix with `gh-axi search prs "<N> is:merged" --repo <owner/repo> --limit 10` and `gh-axi search prs "<N>" --repo <owner/repo> --state open --limit 10` (`--state merged` is rejected, so `is:merged` goes inside the query).
+A hit is a signal, never proof, and never closes anything: read it, including which base branch it targets compared with this work's, then either skip the dispatch and report the existing fix, or name the PRs in the brief so the worker checks them first.
 Write the task-specific brief under section 11 before spawning.
 Fill the task subsections according to section 11.
+
+### Ask checklist
+
+Write `data/asks/<date>-<slug>.md`, in the home that owns the ask, before its first brief when the ask has 5 or more distinct requirements, goes to 2 or more workers, or touches money, sign-in, security, data loss, or anything irreversible; otherwise write no file.
+It holds the ask verbatim, then one numbered checkbox per requirement, constraint, and edge case:
+
+```markdown
+> <the ask, verbatim>
+
+- [ ] 1. <open item>
+- [x] 2. <item> - proof: <report path or PR URL>
+- [~] 3. <item> - deferred: <reason>
+```
+
+Mark `[x]` only with that proof, and `[~]` only with the captain's yes.
+Never report the ask done while a `[ ]` box is open.
+
+Before closing such an ask that was split across workers or touches money, sign-in, data loss, or anything irreversible, run the coverage check: one fresh scout that did none of the work gets the original words, the checklist path, and the output paths, and reports what is missing, wrong, or unaddressed, item by item.
+Run at most 3 check-and-fix rounds, then report what is still open.
 
 ### Dispatch and supervision handoff
 
@@ -79,6 +100,7 @@ When piping validation output, preserve and inspect the originating command's ex
 When no-mistakes is selected, no-mistakes alone owns review, fixes, tests, documentation, push, PR, and CI; otherwise follow the faster path without adding an independent reviewer.
 Never hold work outside no-mistakes for a manual clean verdict, stack serial manual reviews, or infer authority for one from security, architecture, or risk alone.
 A separate review or audit is allowed only when the captain explicitly requests that deliverable or the authorized task is a knowledge-only review; one named question remains scoped to that question.
+The one named exception is the ask coverage check under "Ask checklist", which gates only the ask's done report, never a PR or a merge.
 If fast-path risk needs more rigor, escalate whether to use no-mistakes instead of inventing a manual gate.
 The path's worker, automated gates, and captain approval remain authoritative:
 

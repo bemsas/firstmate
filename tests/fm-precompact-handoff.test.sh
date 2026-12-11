@@ -13,6 +13,8 @@
 #   4. a held handoff lock is skipped within a bounded wait, PR links are
 #      redacted, a malformed trigger cannot forge a delimiter, and manual CRLF
 #      bytes outside the block survive.
+#   5. precompact lists the open lines of data/asks/*.md checklists, redacted,
+#      newest file first, at most 10, and skips a non-regular file.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -162,6 +164,42 @@ PY
   expect_code 0 "$rc" "a held handoff lock is skipped within its bounded wait"
   assert_equals "$(cksum < "$progress")" "$before" "a skipped refresh keeps the existing handoff"
   pass "precompact bounds lock waits, redacts links, neutralizes the trigger, and keeps outside bytes"
+}
+
+test_precompact_lists_open_ask_items() {
+  local home="$TMP_ROOT/asks" progress i
+  mkdir -p "$home/data"
+  progress="$home/data/session-progress.md"
+  printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'Open ask checklist items' "$progress" "a home without checklists gets no section"
+  mkdir -p "$home/data/asks"
+  cat > "$home/data/asks/2026-01-01-old.md" <<'EOF'
+# Ask: old
+
+> please do all of it
+
+- [x] 1. shipped item - proof: https://github.com/acme/app/pull/1
+- [~] 2. parked item - deferred: later
+- [ ] 3. old open item
+EOF
+  printf -- '- [ ] 1. new open item token=abc123secret\n' > "$home/data/asks/2026-02-02-new.md"
+  mkfifo "$home/data/asks/2026-03-03-pipe.md" || fail "create fifo"
+  printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_grep 'Open ask checklist items (2 of 2 shown' "$progress" "open items counted"
+  assert_grep '- data/asks/2026-01-01-old.md: [ ] 3. old open item' "$progress" "open item listed with its file"
+  assert_grep '- data/asks/2026-02-02-new.md: [ ] 1. new open item' "$progress" "second file listed"
+  assert_no_grep 'shipped item' "$progress" "ticked items are not listed"
+  assert_no_grep 'parked item' "$progress" "deferred items are not listed"
+  assert_no_grep 'abc123secret' "$progress" "checklist text is redacted"
+  for i in $(seq 1 12); do
+    printf -- '- [ ] %s. bulk item %s.\n' "$i" "$i"
+  done > "$home/data/asks/2026-04-04-bulk.md"
+  printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_equals "$(grep -c '^- data/asks/' "$progress")" "10" "at most 10 open lines in total"
+  assert_grep 'Open ask checklist items (10 of 14 shown' "$progress" "the omitted remainder is disclosed"
+  assert_grep 'bulk item 1.' "$progress" "the newest checklist is listed first"
+  assert_no_grep 'old open item' "$progress" "the oldest checklist gives way at the cap"
+  pass "precompact lists open ask checklist items, newest file first, capped at 10"
 }
 
 test_compact_page_and_recovery() (
@@ -454,4 +492,4 @@ test_review_gated_signoff() (
 
 fm_test_run test_precompact_writes_and_replaces_block test_precompact_never_blocks test_inject_digest \
   test_precompact_bounds_and_preservation test_compact_page_and_recovery test_observe_compact_attachment \
-  test_review_gated_signoff
+  test_review_gated_signoff test_precompact_lists_open_ask_items

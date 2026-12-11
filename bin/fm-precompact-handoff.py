@@ -36,7 +36,10 @@
 # changes the obligations ledger. A transcript_path that is not a regular file
 # (a FIFO, device, or directory) is not opened. When the home keeps an
 # obligations ledger (bin/fm-obligations.py), the block also lists its current
-# findings. stdout carries a one-line instruction for the compaction summarizer.
+# findings. When regular files matching <home>/data/asks/*.md hold open
+# "- [ ] " lines, the block lists them with their file path, newest file name
+# first, at most 10 in total, and states how many are open.
+# stdout carries a one-line instruction for the compaction summarizer.
 #
 # inject (UserPromptSubmit, SessionStart): prints a
 # hookSpecificOutput.additionalContext object built only from local records
@@ -241,7 +244,24 @@ def obligation_lines(home):
         return ['obligations digest unavailable; run bin/fm-obligations.py validate']
 
 
-def render_block(payload, prompts, commands, prs, note, obligations=()):
+def open_ask_items(home):
+    # Newest file first (names start with the date), so a stale checklist
+    # cannot crowd the current ask out of the cap.
+    rows = []
+    for path in sorted((home / 'data' / 'asks').glob('*.md'), reverse=True):
+        if not path.is_file():
+            continue
+        try:
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except OSError as exc:
+            warn('ask checklist unreadable (%s)' % type(exc).__name__)
+            continue
+        rows.extend(clean('data/asks/%s: %s' % (path.name, line.strip()[2:]), 240)
+                    for line in lines if line.lstrip().startswith('- [ ] '))
+    return rows
+
+
+def render_block(payload, prompts, commands, prs, note, obligations=(), asks=()):
     stamp = time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime())
     session = payload.get('session_id')
     session = session[:8] if isinstance(session, str) and re.match(r'^[A-Za-z0-9_-]{1,128}$', session) else '-'
@@ -256,6 +276,10 @@ def render_block(payload, prompts, commands, prs, note, obligations=()):
         ('Obligation ledger findings (derived; the ledger, not this list, is authoritative)',
          list(obligations)),
     ]
+    if asks:
+        shown = list(asks[:10])
+        sections.insert(1, ('Open ask checklist items (%d of %d shown; data/asks/ is authoritative)'
+                            % (len(shown), len(asks)), shown))
     for title, rows in sections:
         out.append('### ' + title)
         empty = '- none' if title.startswith('Obligation') else '- none in the read transcript tail'
@@ -330,7 +354,8 @@ def cmd_precompact(args):
                 # newline='' and surrogateescape keep every byte outside the block.
                 with open(out, encoding='utf-8', errors='surrogateescape', newline='') as handle:
                     existing = handle.read()
-            atomic_write(out, splice(existing, render_block(payload, prompts, commands, prs, note, obligations)))
+            block = render_block(payload, prompts, commands, prs, note, obligations, open_ask_items(home))
+            atomic_write(out, splice(existing, block))
     except OSError as exc:
         warn('could not write %s (%s)' % (out, type(exc).__name__))
         return 0
