@@ -85,8 +85,11 @@ DISPATCH = re.compile(r'fm-(send|spawn|control|captain-hold|pr-merge|merge-local
 PR_URL = re.compile(r'https://[A-Za-z0-9.-]+/[^\s)\]>"\']+/pull/[0-9]+')
 SECRET = re.compile(
     r'(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}'
-    r'|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})')
+    r'|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
+    r'|(?<![A-Za-z0-9])(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{3,}|(?<![A-Za-z0-9])ddpat_[A-Za-z0-9_-]{3,})')
 SECRET_ASSIGN = re.compile(r'(?i)\b((?:api[_-]?key|token|secret|password|passwd)\s*[=:]\s*)\S+')
+# URL credentials with or without a colon, through the last @ before / ? #.
+SECRET_URL = re.compile(r'((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)[^\s/?#]*@')
 MARKER = re.compile(r'<!--\s*fm-precompact-handoff', re.IGNORECASE)
 HOLD = re.compile(r'^- \[ \] (\S+) - .*\(hold-kind: captain\).*\(hold-until: (\d{4}-\d{2}-\d{2})\)')
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -133,6 +136,7 @@ def read_payload():
 def clean(text, limit):
     text = MARKER.sub('<!- fm-precompact-handoff', text)
     text = SECRET.sub('[redacted]', text)
+    text = SECRET_URL.sub(r'\1[redacted]@', text)
     text = SECRET_ASSIGN.sub(r'\1[redacted]', text)
     text = ' '.join(text.split())
     return text if len(text) <= limit else text[:limit - 3] + '...'

@@ -452,6 +452,34 @@ test_review_gated_signoff() (
   pass "the Eve sign-off needs Done and passing B, then only human answer intake clears it"
 )
 
+test_clean_redacts_url_and_vendor_tokens() {
+  # Invented strings only. Each pair is (input, fragment that must not survive).
+  python3 - "$HOOK" <<'PY' || fail "clean() leaked a URL credential or vendor token, or changed a clean URL"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('fm_precompact_handoff', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+leaks = [
+    ('git clone https://tok0inventedAbc9@github.com/o/r.git', 'tok0inventedAbc9'),
+    ('db postgresql://dbuser:pw0inventedXyz7@db.example.invalid:5432/app', 'pw0inventedXyz7'),
+    ('db https://dbuser:p@ss0inventedQrs@db.example.invalid/app', 'ss0inventedQrs'),
+    ('key sk_live_inv0Abc123', 'inv0Abc123'),
+    ('key pk_live_inv0Def456', 'inv0Def456'),
+    ('key sk_test_inv0Ghi789', 'inv0Ghi789'),
+    ('key pk_test_inv0Jkl012', 'inv0Jkl012'),
+    ('X_pk_live_inv0Mno345', 'inv0Mno345'),
+    ('dd ddpat_inv0Pqr-stu678', 'inv0Pqr'),
+    ('X_ddpat_inv0Vwx901', 'inv0Vwx901'),
+]
+bad = [(src, out) for src, frag in leaks for out in [mod.clean(src, 4000)] if frag in out]
+assert not bad, bad
+for src in ('see https://example.com/path?q=1#frag and a@example.com',
+            'https://example.com/p?from=a@b.c', 'https://github.com/acme/app/pull/42'):
+    assert mod.clean(src, 4000) == src, (src, mod.clean(src, 4000))
+PY
+  pass "clean() redacts URL credentials and vendor tokens and leaves clean URLs unchanged"
+}
+
 fm_test_run test_precompact_writes_and_replaces_block test_precompact_never_blocks test_inject_digest \
   test_precompact_bounds_and_preservation test_compact_page_and_recovery test_observe_compact_attachment \
-  test_review_gated_signoff
+  test_review_gated_signoff test_clean_redacts_url_and_vendor_tokens

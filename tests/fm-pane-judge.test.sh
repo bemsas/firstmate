@@ -616,7 +616,35 @@ PY
   pass "a stop during the interval starts no new collection and each verdict row mirrors verified and atomically to the authorized host only"
 }
 
-fm_test_run test_gate_classes test_request_shape_and_redaction test_verdict_contract_and_dedupe \
+test_redact_url_and_vendor_tokens() {
+  # Invented strings only. Each pair is (input, fragment that must not survive).
+  python3 - "$JUDGE" <<'PY' || fail "redact() leaked a URL credential or vendor token, or changed a clean URL"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('fm_pane_judge', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+leaks = [
+    ('git clone https://tok0inventedAbc9@github.com/o/r.git', 'tok0inventedAbc9'),
+    ('db postgresql://dbuser:pw0inventedXyz7@db.example.invalid:5432/app', 'pw0inventedXyz7'),
+    ('db https://dbuser:p@ss0inventedQrs@db.example.invalid/app', 'ss0inventedQrs'),
+    ('key sk_live_inv0Abc123', 'inv0Abc123'),
+    ('key pk_live_inv0Def456', 'inv0Def456'),
+    ('key sk_test_inv0Ghi789', 'inv0Ghi789'),
+    ('key pk_test_inv0Jkl012', 'inv0Jkl012'),
+    ('X_pk_live_inv0Mno345', 'inv0Mno345'),
+    ('dd ddpat_inv0Pqr-stu678', 'inv0Pqr'),
+    ('X_ddpat_inv0Vwx901', 'inv0Vwx901'),
+]
+bad = [(src, out) for src, frag in leaks for out in [mod.redact(src)] if frag in out]
+assert not bad, bad
+for src in ('see https://example.com/path?q=1#frag and a@example.com',
+            'https://example.com/p?from=a@b.c', 'https://github.com/acme/app/pull/42'):
+    assert mod.redact(src) == src, (src, mod.redact(src))
+PY
+  pass "redact() catches URL credentials and vendor tokens and leaves clean URLs unchanged"
+}
+
+fm_test_run test_gate_classes test_request_shape_and_redaction test_redact_url_and_vendor_tokens test_verdict_contract_and_dedupe \
   test_hysteresis_contradiction_and_pid_override test_budget_lock_and_fail_closed \
   test_collection_exclusion_and_identity test_shadow_manifests_and_summary \
   test_keyed_status_and_browser_artifacts test_shadow_stop_and_publish
