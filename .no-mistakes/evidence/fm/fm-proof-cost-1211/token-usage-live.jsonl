@@ -1,0 +1,4 @@
+recorded claude-task s1796990458.1.fixture
+recorded codex-task s1796990458.1.fixture
+{"task":"claude-task","harness":"claude","spend_worker":{"source":"claude-transcripts","match":"worktree","sessions":1,"total":{"input_tokens":20,"output_tokens":55,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}
+{"task":"codex-task","harness":"codex","spend_worker":{"source":"codex-sessions","match":"private-home","sessions":1,"total":{"input_tokens":110,"cached_input_tokens":10,"output_tokens":11,"reasoning_output_tokens":2}}}

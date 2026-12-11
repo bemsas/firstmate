@@ -1,0 +1,5 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-lab-spawn/home
+notice: none-reason ships mode=local-only while the standing posture for project is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+WORKER_GUARDRAILS: raw launch: tool-hook installation is not guaranteed
+spawned none-reason harness=sleep kind=ship mode=local-only yolo=off window=primary:fm-none-reason worktree=~/.treehouse/project-58003c/1/project
+SPAWN_EXIT=0

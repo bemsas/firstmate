@@ -1,0 +1,3 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home {run-worktree}/.validation-lab-spawn/home
+error: {run-worktree}/.validation-lab-spawn/home/data/live-empty/brief.md has an empty ## Tests section; list each check that must pass as a bullet naming its command (- `bash tests/x.test.sh`), or write - none: <reason>, then spawn again
+SPAWN_EXIT=1
