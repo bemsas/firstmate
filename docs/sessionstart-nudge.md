@@ -249,7 +249,7 @@ Above the cap the model receives a preview of the first 2,000 characters plus th
 A context re-emit therefore prints a short `RE-EMIT CUE` first, which tells the model to read the saved file.
 An opted-in Claude primary with proven startup and current lock ownership receives a bounded read-first page for native compaction.
 The page identifies the last attributed captain turn and shows prioritized task state from the existing local backlog projection.
-It also shows the first few open items from the home's ask checklists in `data/asks/` and how many are open.
+It also shows up to 3 open items from the home's ask checklists in `data/asks/` and the total open count.
 Before fleet action, the agent uses the ordinary wake drain, which preserves actionable records and acknowledgement state until their normal presentation.
 The complete recovery digest remains available through `bin/fm-session-start.sh --reemit`.
 See [Claude continuity hooks](configuration.md#supervisor-continuity-hooks-claude-primary) for opt-in and private replay setup.
