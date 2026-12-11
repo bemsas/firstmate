@@ -635,11 +635,6 @@ git -C "$UPSRC" -c user.name=t -c user.email=t@example.invalid commit -qm source
 # turn on the gate instead of running a foreground polling command.
 WORKSRC="$TMP_ROOT/worker-source"
 cp -R "$UPSRC" "$WORKSRC"
-cat > "$WORKSRC/bin/fm-brief.sh" <<'SH'
-#!/usr/bin/env bash
-mkdir -p "$FM_HOME/data/$1"
-printf '{TASK}\n{FIRSTMATE_SPEC}\n' > "$FM_HOME/data/$1/brief.md"
-SH
 cat > "$WORKSRC/bin/fm-tasks-axi.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -663,7 +658,7 @@ done
 printf 'window=firstmate:fm-%s\n' "$id" > "$FM_HOME/state/$id.meta"
 printf 'working [at=1]: setting up\n' > "$FM_HOME/state/$id.status"
 SH
-chmod +x "$WORKSRC/bin/"{fm-brief,fm-tasks-axi,fm-spawn}.sh
+chmod +x "$WORKSRC/bin/"{fm-tasks-axi,fm-spawn}.sh
 git -C "$WORKSRC" add -A
 git -C "$WORKSRC" -c user.name=t -c user.email=t@example.invalid commit -qm stubs
 W="$TMP_ROOT/worker-up"
@@ -678,6 +673,9 @@ assert_contains "$brief" "append one paused status line naming the gate file" "w
 assert_contains "$brief" "and end your turn" "worker ends its waiting turn"
 assert_contains "$brief" "Do not poll or sleep in a foreground command" "worker does not run a blocking wait"
 assert_contains "$brief" "When a later message resumes you, check that" "worker checks the gate after a message"
+# The real fm-spawn.sh is stubbed here, so ask its pass-condition gate directly.
+bash -c '. "$1/bin/fm-dod-lib.sh"; ! fm_brief_tests_empty "$2"' _ "$ROOT" "$W/home/data/$worker_id/brief.md" \
+  || fail "spawn would refuse the lab worker brief for its empty ## Tests section"
 assert_contains "$out" "fail worker: the worker is not currently parked" "final readiness remains strict"
 node -e 'const j=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.exit(j.projects?.[process.argv[2]]?.hasTrustDialogAccepted===true?0:1)' "$HOME/.claude.json" "$W/home" || fail "primary trust was not registered before launch"
 out=$("$LIVE_LAB" down "$W" 2>&1)

@@ -12,6 +12,8 @@
 # bin/fm-teardown.sh calls record for every ship and scout task whose local copy
 # it cleans up, immediately after optional pipeline-spend recording and before
 # the task branch is removed. The ledger is private and gitignored with data/.
+# Worker token totals come from bin/fm-token-usage.py; when it cannot read or
+# identify them the record is still written, with that spend "unknown".
 #
 # docs/cost-ledger.md owns the public record contract and query shape.
 # Exit status: 0 when a record was written or already present, on an empty query,
@@ -66,16 +68,17 @@ if [ "$cmd" = record ]; then
   PIPELINE="$DATA/pipeline-spend.jsonl"
   command -v python3 >/dev/null 2>&1 || fail "python3 is required"
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    python3 - "$LEDGER" "$ID" "$META" "$STATUS" "$PIPELINE" <<'PY' || fail "could not build the cost ledger record for $ID"
+    python3 - "$LEDGER" "$ID" "$META" "$STATUS" "$PIPELINE" "$SCRIPT_DIR/fm-token-usage.py" "$STATE" <<'PY' || fail "could not build the cost ledger record for $ID"
 import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-ledger, task_id, meta_path, status_path, pipeline_path = sys.argv[1:6]
+ledger, task_id, meta_path, status_path, pipeline_path, token_reader, state_dir = sys.argv[1:8]
 
 
 def utc(epoch):
@@ -168,6 +171,22 @@ def load_pipeline(task, spawn_gen, path):
     return None
 
 
+def worker_spend():
+    try:
+        run = subprocess.run(
+            [sys.executable, token_reader, meta_path, state_dir, task_id],
+            capture_output=True, text=True, timeout=120,
+        )
+        value = json.loads(run.stdout) if run.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        value = None
+    if isinstance(value, dict):
+        return value
+    if value != "unknown":
+        sys.stderr.write("fm-cost-ledger: could not read worker tokens for %s; recording them as unknown\n" % task_id)
+    return "unknown"
+
+
 meta = meta_map(meta_path)
 spawn_gen = meta.get("spawn_gen")
 project = meta.get("project") or ""
@@ -197,7 +216,7 @@ record = {
         "rework": rework,
     },
     "spend": {
-        "worker": "unknown",
+        "worker": worker_spend(),
         "pipeline": pipeline,
     },
     "timing": {

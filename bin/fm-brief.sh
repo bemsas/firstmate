@@ -9,8 +9,12 @@
 # direct address) and `{FIRSTMATE_SPEC}`
 # under `## Firstmate spec` (build instructions, which are never the captain's
 # intent). Ship scaffolds also carry `## Base branch` from --base-branch and
-# empty `## Files in scope` and `## Tests` sections; fill the latter with path
-# globs and executable test commands as bullets before dispatch when required.
+# empty `## Files in scope` and `## Tests` sections. Fill scope with path globs
+# as bullets when required. Fill `## Tests` before dispatch with one bullet per
+# command that must pass, the command in backticks (- `bash tests/x.test.sh`),
+# or `- none: <reason>`; bin/fm-spawn.sh refuses a fresh ship that has neither,
+# and the brief tells the worker to record each command's result in
+# data/<task-id>/receipt.json.
 # bin/fm-dod-lib.sh owns the no-mistakes `--intent` contract those
 # subsections feed; bin/fm-spawn.sh refuses leftover placeholders and a
 # `## Captain's intent` line opening with a Captain label or address. Secondmate
@@ -821,8 +825,12 @@ case "$MODE" in
 esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT") || exit 1
-# These sections are consumed by fm-done-check.sh. Fill scope/test lists before
-# dispatch; empty sections declare no requirement rather than fake placeholders.
+# These sections are consumed by fm-done-check.sh. Fill them before dispatch: an
+# empty scope list declares no requirement, while fm-spawn.sh refuses an empty
+# Tests list. Both start empty rather than holding fake placeholders.
+# The receipt instruction sits with the list it reports on, outside the
+# Definition of done that bin/fm-promote.sh renders identically.
+RECEIPT_BLOCK=$(fm_dod_receipt_block "$DATA" "$ID")
 TASK_SECTION="$TASK_SECTION
 
 ## Base branch
@@ -830,7 +838,9 @@ $BASE_BRANCH
 
 ## Files in scope
 
-## Tests"
+## Tests
+
+$RECEIPT_BLOCK"
 
 cat > "$BRIEF" <<EOF
 You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.
