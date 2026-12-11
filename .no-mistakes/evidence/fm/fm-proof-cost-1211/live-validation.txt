@@ -1,0 +1,23 @@
+Live local product validation (isolated synthetic task/transcript inputs)
+
+Command: bash tests/fm-cost-ledger.test.sh
+Observed:
+ok - claude usage counts once per message id across lines, files, subagents, and both stores
+ok - a relaunched task keeps the sessions of its earlier launch
+ok - without a worktree match the task inbox path identifies the session
+ok - codex usage takes each session file's maximum from the task's private home
+ok - codex without a private home matches by worktree and spawn time
+ok - unmatched, unsupported, and unreadable spend is recorded as unknown
+
+Command: bash tests/fm-done-check.test.sh
+Observed:
+ok - a - none: <reason> bullet declares no test command
+ok - tests named in the brief must be shown run and passing
+ok - generated brief receipt contract is accepted and mismatches fail
+
+Command: bash tests/fm-spawn-dispatch-profile.test.sh
+Observed:
+ok - a fresh ship spawn is refused while ## Tests names no check
+ok - a ship spawn with a command or a reasoned none launches
+ok - a scout spawn does not require pass conditions
+# all fm-spawn-dispatch-profile tests passed
