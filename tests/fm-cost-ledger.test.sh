@@ -163,6 +163,27 @@ test_claude_relaunch_keeps_earlier_sessions() {
   pass "a relaunched task keeps the sessions of its earlier launch"
 }
 
+# shellcheck disable=SC2016 # Literal Markdown backticks in the fixture lines.
+test_claude_inbox_in_a_home_path_with_spaces() {
+  local d store
+  d=$(make_harness_case 'fleet home' claude)
+  sed -i.bak "s/^spawn_gen=.*/spawn_gen=s$((START + 1000)).2.def/" "$d/home/state/task.meta"
+  printf '%s bytes=1 source_bytes=1\n' "$(iso "$START" | sed 's/\.000Z/Z/')" > "$d/home/state/task.launch-context.log"
+  store="$d/user/.claude/projects/$(slug "$d/wt")"
+  claude_open "$store/first.jsonl" "$d/wt" "$((START + 5))"
+  printf '{"type":"user","text":"inbox `%s/home/state/task.inbox`"}\n' "$d" >> "$store/first.jsonl"
+  claude_reply "$store/first.jsonl" msg_1 1 1 1 1
+  claude_open "$store/second.jsonl" "$d/wt" "$((START + 1005))"
+  claude_reply "$store/second.jsonl" msg_2 2 2 2 2
+  # A longer path that merely ends like this task's inbox belongs to another home.
+  claude_open "$store/copy.jsonl" "$d/wt" "$((START + 6))"
+  printf '{"type":"user","text":"inbox `/backup%s/home/state/task.inbox`"}\n' "$d" >> "$store/copy.jsonl"
+  claude_reply "$store/copy.jsonl" msg_3 500 500 500 500
+  in_user_home "$d" record task >/dev/null || fail "spaced home record failed"
+  assert_worker "$d" '.sessions == 2 and .total.input_tokens == 3' "a spaced home path must still name the inbox"
+  pass "an earlier launch is identified when the home path contains spaces"
+}
+
 test_claude_inbox_fallback() {
   local d store
   d=$(make_harness_case claude-inbox claude)
@@ -246,6 +267,7 @@ test_record_and_query
 test_disabled_without_flag
 test_claude_counts_each_reply_once
 test_claude_relaunch_keeps_earlier_sessions
+test_claude_inbox_in_a_home_path_with_spaces
 test_claude_inbox_fallback
 test_codex_takes_each_session_maximum
 test_codex_shared_store_matches_worktree_and_time

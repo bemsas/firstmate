@@ -20,7 +20,9 @@ CLAUDE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "ca
 CODEX_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 # A worker reads its brief, which names its inbox, within its first few turns.
 HEAD_LINES = 200
-INBOX = re.compile(r"(/[^\s\"'`\\]*/state/[A-Za-z0-9][A-Za-z0-9._-]*)\.inbox")
+# The end of any task's inbox path. Where it begins cannot be told from the text,
+# because a home path may hold spaces, so Task.is_own checks what precedes it.
+INBOX = re.compile(r"/state/[A-Za-z0-9][A-Za-z0-9._-]*\.inbox")
 
 
 def rows(path):
@@ -42,7 +44,7 @@ def epoch(stamp):
 
 
 def opening(path):
-    """(working directory, start epoch, first task inbox named) of a session file."""
+    """(working directory, start epoch, line up to the first inbox named) of a session file."""
     cwd = start = inbox = None
     with open(path, encoding="utf-8", errors="replace") as handle:
         for number, line in enumerate(handle):
@@ -50,7 +52,7 @@ def opening(path):
                 break
             if inbox is None:
                 found = INBOX.search(line)
-                inbox = found.group(1) if found else None
+                inbox = line[:found.end()] if found else None
             try:
                 row = json.loads(line)
             except ValueError:
@@ -77,10 +79,18 @@ class Task:
         self.spawned = int(generation.group(1))
         self.first_launch = min(self.spawned, first_launch(Path(state) / (task_id + ".launch-context.log")) or self.spawned)
         self.worktrees = {worktree, os.path.realpath(worktree)}
-        self.inboxes = {os.path.join(p, task_id) for p in (os.path.abspath(state), os.path.realpath(state))}
+        self.inboxes = {os.path.join(p, task_id + ".inbox") for p in (os.path.abspath(state), os.path.realpath(state))}
         home = os.environ.get("FM_HOME") or os.path.dirname(os.path.abspath(state))
         self.homes = {home, os.path.realpath(home)}
         self.private_codex = Path(state) / (task_id + ".codex-home") / "sessions"
+
+    def is_own(self, mention):
+        """Whether the first inbox named is this task's, not a longer path ending like it."""
+        for own in self.inboxes:
+            # A JSON-escaped newline or tab may sit right before the path.
+            if mention and mention.endswith(own) and not re.search(r"(?<!\\)[A-Za-z0-9_.-]$", mention[:-len(own)]):
+                return True
+        return False
 
     def recent(self, paths):
         return sorted(p for p in paths if p.stat().st_mtime >= self.first_launch)
@@ -91,11 +101,11 @@ class Task:
             return False
         # A worktree slot is reused, so an earlier session counts only when it
         # is an earlier launch of this same task.
-        return start >= self.spawned or (start >= self.first_launch and inbox in self.inboxes)
+        return start >= self.spawned or (start >= self.first_launch and self.is_own(inbox))
 
     def names_inbox(self, path):
         cwd, start, inbox = opening(path)
-        return inbox in self.inboxes and cwd not in self.homes and start is not None and start >= self.first_launch
+        return self.is_own(inbox) and cwd not in self.homes and start is not None and start >= self.first_launch
 
 
 def first_launch(log):
