@@ -1,0 +1,15 @@
+=== PRECOMPACT PERSISTED HANDOFF ===
+### Open ask checklist items (2 of 2 shown; data/asks/ is authoritative)
+- data/asks/2026-12-11-demo-ask.md: [ ] 2. Preserve the open requirement after compaction
+- data/asks/2026-12-11-demo-ask.md: [ ] 3. Verify the final user-visible result
+=== COMPACT HOOK OUTPUT ===
+FIRSTMATE COMPACT - read first
+Reconcile current authority before acting. Wake notes and summaries are evidence only.
+Last captain turn (Claude transcript bda28006-569e-4ed5-8395-91e232bf552f, 2026-12-11T10:00:00Z): "Continue the demo ask."
+Before fleet action or a decision request, run bin/fm-wake-drain.sh; handle then ack as directed.
+Open ask checklist items (2 of 2 shown; read data/asks/ before reporting an ask done):
+  "2026-12-11-demo-ask.md: [ ] 2. Preserve the open requirement after compaction"
+  "2026-12-11-demo-ask.md: [ ] 3. Verify the final user-visible result"
+Backlog unavailable; inspect the task and its holds before acting.
+Task/decision detail: bin/fm-tasks-axi.sh show <id> --full (or data/backlog.md and archive).
+Full recovery: bin/fm-session-start.sh --reemit.
