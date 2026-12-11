@@ -445,8 +445,10 @@ test_unresolvable_relative_overrides_fail_loudly() {
 
 test_ship_spawn_requires_pass_conditions() {
   local rec id out status body n=0
+  # shellcheck disable=SC2016 # Literal Markdown code spans.
   for body in '' 'It should work.' '- none:' '- none' '- none:   ' \
-    '- all tests should pass' '- bash tests/a.test.sh' '1. it should work' '- ``'; do
+    '- all tests should pass' '- bash tests/a.test.sh' '1. it should work' '- ``' \
+    '- `` then `bash tests/a.test.sh`'; do
     n=$((n + 1))
     id=no-tests-z$n
     rec=$(make_spawn_case "no-tests-$n" claude "$id")

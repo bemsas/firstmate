@@ -266,7 +266,13 @@ test_tests_declared_none_are_skipped() {
   write_brief '## Tests' '- none: docs' '- `bash tests/a.test.sh`'
   check FM_DONE_CHECK=on
   assert_equals fail "$(result_of tests)" "a command listed beside none is still required"
-  pass "a - none: <reason> bullet declares no test command"
+  rm -f "$HOME_DIR/state/task-a.done-check"
+  write_brief '## Tests' '- `bash tests/a.test.sh`' '- none:' '- none' '- None:'
+  printf '{"head_sha":"%s","tests":[{"cmd":"bash tests/a.test.sh","exit":0}]}\n' "$(git -C "$REPO" rev-parse HEAD)" \
+    > "$HOME_DIR/data/task-a/receipt.json"
+  check FM_DONE_CHECK=on
+  assert_equals pass "$(result_of tests)" "a reasonless none beside a command is not a second command"
+  pass "a none bullet declares no test command"
 }
 
 test_tests_must_have_run() {

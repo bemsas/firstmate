@@ -87,8 +87,9 @@ class Task:
     def is_own(self, mention):
         """Whether the first inbox named is this task's, not a longer path ending like it."""
         for own in self.inboxes:
-            # A JSON-escaped newline or tab may sit right before the path.
-            if mention and mention.endswith(own) and not re.search(r"(?<!\\)[A-Za-z0-9_.-]$", mention[:-len(own)]):
+            # The path must start where text can start one: after a space, quote,
+            # backtick, "=", "(", or a JSON-escaped newline or tab.
+            if mention and mention.endswith(own) and re.search(r"(^|[\s\"'`=(]|\\[nrt])$", mention[:-len(own)]):
                 return True
         return False
 

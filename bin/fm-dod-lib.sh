@@ -498,19 +498,20 @@ fm_brief_section_items() {  # <brief> <heading>
 
 # The commands a brief's ## Tests section names; a `none` bullet is not one.
 fm_brief_test_commands() {  # <brief>
-  fm_brief_section_items "$1" Tests | grep -vE '^[Nn]one:[[:space:]]*[^[:space:]].*$' || true
+  fm_brief_section_items "$1" Tests | grep -vE '^[Nn]one(:|$)' || true
 }
 
 # Return 0 when the brief has a ## Tests section that states no pass condition:
 # no bullet with a `code span` and no `none: <reason>` bullet. A bullet without a
 # code span never counts, because an unquoted command cannot be told from prose.
+# Only the first span is judged, since that is the one read as the command.
 # A brief without the section is not judged.
 fm_brief_tests_empty() {  # <brief>
   local section
   grep -qiE '^## +tests[[:space:]]*$' "$1" 2>/dev/null || return 1
   section=$(fm_brief_section "$1" Tests)
   # shellcheck disable=SC2016 # Literal Markdown code-span delimiters.
-  ! grep -qE '^([-*]|[0-9]{1,2}\.) +([Nn]one:[[:space:]]*[^[:space:]]|.*`[^`]*[^`[:space:]][^`]*`)' <<< "$section"
+  ! grep -qE '^([-*]|[0-9]{1,2}\.) +([Nn]one:[[:space:]]*[^[:space:]]|[^`]*`[^`]*[^`[:space:]][^`]*`)' <<< "$section"
 }
 
 # The ship brief's instruction to leave the evidence bin/fm-done-check.sh reads;

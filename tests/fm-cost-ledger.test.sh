@@ -179,6 +179,9 @@ test_claude_inbox_in_a_home_path_with_spaces() {
   claude_open "$store/copy.jsonl" "$d/wt" "$((START + 6))"
   printf '{"type":"user","text":"inbox `/backup%s/home/state/task.inbox`"}\n' "$d" >> "$store/copy.jsonl"
   claude_reply "$store/copy.jsonl" msg_3 500 500 500 500
+  claude_open "$store/punctuated.jsonl" "$d/wt" "$((START + 7))"
+  printf '{"type":"user","text":"inbox `/archive(1)%s/home/state/task.inbox`"}\n' "$d" >> "$store/punctuated.jsonl"
+  claude_reply "$store/punctuated.jsonl" msg_4 700 700 700 700
   in_user_home "$d" record task >/dev/null || fail "spaced home record failed"
   assert_worker "$d" '.sessions == 2 and .total.input_tokens == 3' "a spaced home path must still name the inbox"
   pass "an earlier launch is identified when the home path contains spaces"
