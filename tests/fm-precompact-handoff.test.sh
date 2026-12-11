@@ -202,6 +202,16 @@ EOF
   assert_grep 'Open ask checklist items (10 of 14 shown' "$progress" "the omitted remainder is disclosed"
   assert_grep 'bulk item 1.' "$progress" "the newest checklist is listed first"
   assert_no_grep 'old open item' "$progress" "the oldest checklist gives way at the cap"
+  local linked_home="$TMP_ROOT/linked-asks" linked_dir="$TMP_ROOT/external-asks"
+  mkdir -p "$linked_home/data" "$linked_dir"
+  printf -- '- [ ] 1. external directory item\n' > "$linked_dir/external.md"
+  ln -s "$linked_dir" "$linked_home/data/asks" || fail "create asks directory symlink"
+  printf '{}' | "$HOOK" precompact --home "$linked_home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'external directory item' "$linked_home/data/session-progress.md" "an asks directory symlink is not read"
+  rm "$linked_home/data/asks"
+  ln -s "$linked_dir" "$linked_home/data" || fail "create data directory symlink"
+  printf '{}' | "$HOOK" precompact --home "$linked_home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'external directory item' "$linked_home/data/session-progress.md" "an ancestor symlink outside home is not read"
   pass "precompact lists open ask checklist items and skips symlinks"
 }
 

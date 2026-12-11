@@ -250,10 +250,19 @@ def open_ask_items(home):
     # Newest file first (names start with the date), so a stale checklist
     # cannot crowd the current ask out of the cap.
     rows = []
-    for path in sorted((home / 'data' / 'asks').glob('*.md'), reverse=True):
+    home = home.resolve()
+    asks_dir = home / 'data' / 'asks'
+    try:
+        if not asks_dir.resolve().is_relative_to(home):
+            return rows
+    except OSError:
+        return rows
+    for path in sorted(asks_dir.glob('*.md'), reverse=True):
         if path.is_symlink() or not path.is_file():
             continue
         try:
+            if not path.resolve().is_relative_to(home):
+                continue
             lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
         except OSError as exc:
             warn('ask checklist unreadable (%s)' % type(exc).__name__)
