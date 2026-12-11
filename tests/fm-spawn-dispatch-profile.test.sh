@@ -445,7 +445,7 @@ test_unresolvable_relative_overrides_fail_loudly() {
 
 test_ship_spawn_requires_pass_conditions() {
   local rec id out status body n=0
-  for body in '' 'It should work.' '- none:' '- none'; do
+  for body in '' 'It should work.' '- none:' '- none' '- none:   '; do
     n=$((n + 1))
     id=no-tests-z$n
     rec=$(make_spawn_case "no-tests-$n" claude "$id")

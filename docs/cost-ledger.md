@@ -49,6 +49,8 @@ Codex reports a running total, so each session file contributes its largest read
 - `worktree` means they started in the task's recorded worktree at or after the spawn; an earlier session from this task's first launch also qualifies when its opening lines name this task's inbox.
 - `inbox` is the fallback when no session matches the worktree: sessions started at or after this task's first launch, outside the supervising home, whose opening lines name this task's `state/<id>.inbox` before any other task's.
 
+Inbox matching cannot prove that a session is a worker when its working directory is outside the supervising home. A supervisor session in that situation can name the same inbox and be counted as worker spend; treat inbox-matched totals as potentially including supervisor usage.
+
 ## Query
 
 Run `bin/fm-cost-ledger.sh query` from any directory with the home's environment variables set as usual.

@@ -488,7 +488,7 @@ fm_brief_section_items() {  # <brief> <heading>
     item=$(printf '%s' "$line" | sed -e 's/^[-*][[:space:]]*//' -e 's/^[0-9][0-9]*\.[[:space:]]*//')
     # shellcheck disable=SC2016 # Literal Markdown code-span delimiters.
     case "$item" in
-      [Nn]one|[Nn]one:*) ;;
+      [Nn]one:*) ;;
       *'`'*'`'*) item=$(printf '%s' "$item" | sed -e 's/^[^`]*`//' -e 's/`.*$//') ;;
     esac
     item=$(printf '%s' "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
@@ -498,7 +498,7 @@ fm_brief_section_items() {  # <brief> <heading>
 
 # The commands a brief's ## Tests section names; a `none` bullet is not one.
 fm_brief_test_commands() {  # <brief>
-  fm_brief_section_items "$1" Tests | grep -vE '^[Nn]one(:|$)' || true
+  fm_brief_section_items "$1" Tests | grep -vE '^[Nn]one:[[:space:]]*[^[:space:]].*$' || true
 }
 
 # Return 0 when the brief has a ## Tests section that states no pass condition:
@@ -507,6 +507,7 @@ fm_brief_tests_empty() {  # <brief>
   local items
   grep -qiE '^## +tests[[:space:]]*$' "$1" 2>/dev/null || return 1
   items=$(fm_brief_section_items "$1" Tests)
+  grep -qE '^[Nn]one:[[:space:]]*[^[:space:]].*$' <<< "$items" && return 1
   ! grep -qvE '^([Nn]one:?[[:space:]]*)?$' <<< "$items"
 }
 
