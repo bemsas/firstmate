@@ -46,8 +46,8 @@ Codex reports a running total, so each session file contributes its largest read
 `match` says how the sessions were identified:
 
 - `private-home` means they came from the task's private Codex home.
-- `worktree` means they started in the task's recorded worktree after it was spawned; a session from before a relaunch also has to name the task's inbox.
-- `inbox` is the fallback when no session matches the worktree: sessions started after the spawn, outside the supervising home, whose opening lines name this task's `state/<id>.inbox` before any other task's.
+- `worktree` means they started in the task's recorded worktree at or after the spawn; an earlier session from this task's first launch also qualifies when its opening lines name this task's inbox.
+- `inbox` is the fallback when no session matches the worktree: sessions started at or after this task's first launch, outside the supervising home, whose opening lines name this task's `state/<id>.inbox` before any other task's.
 
 ## Query
 
