@@ -13,6 +13,8 @@
 #   4. a held handoff lock is skipped within a bounded wait, PR links are
 #      redacted, a malformed trigger cannot forge a delimiter, and manual CRLF
 #      bytes outside the block survive.
+#   5. precompact lists the open lines of data/asks/*.md checklists, redacted,
+#      newest file first, at most 10, and skips non-regular files and symlinks.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -164,6 +166,106 @@ PY
   pass "precompact bounds lock waits, redacts links, neutralizes the trigger, and keeps outside bytes"
 }
 
+test_precompact_lists_open_ask_items() {
+  local home="$TMP_ROOT/asks" progress i
+  mkdir -p "$home/data"
+  progress="$home/data/session-progress.md"
+  printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'Open ask checklist items' "$progress" "a home without checklists gets no section"
+  mkdir -p "$home/data/asks"
+  cat > "$home/data/asks/2026-01-01-old.md" <<'EOF'
+# Ask: old
+
+> please do all of it
+
+- [x] 1. shipped item - proof: https://github.com/acme/app/pull/1
+- [~] 2. parked item - deferred: later
+- [ ] 3. old open item
+EOF
+  printf -- '- [ ] 1. new open item token=abc123secret\n' > "$home/data/asks/2026-02-02-new.md"
+  mkfifo "$home/data/asks/2026-03-03-pipe.md" || fail "create fifo"
+  printf -- '- [ ] 1. linked open item\n' > "$home/data/outside-asks.md"
+  ln -s "$home/data/outside-asks.md" "$home/data/asks/2026-03-04-linked.md" || fail "create checklist symlink"
+  printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_grep 'Open ask checklist items (2 of 2 shown' "$progress" "open items counted"
+  assert_grep '- data/asks/2026-01-01-old.md: [ ] 3. old open item' "$progress" "open item listed with its file"
+  assert_grep '- data/asks/2026-02-02-new.md: [ ] 1. new open item' "$progress" "second file listed"
+  assert_no_grep 'shipped item' "$progress" "ticked items are not listed"
+  assert_no_grep 'parked item' "$progress" "deferred items are not listed"
+  assert_no_grep 'linked open item' "$progress" "symlinked checklist is not read"
+  assert_no_grep 'abc123secret' "$progress" "checklist text is redacted"
+  for i in $(seq 1 12); do
+    printf -- '- [ ] %s. bulk item %s.\n' "$i" "$i"
+  done > "$home/data/asks/2026-04-04-bulk.md"
+  printf '{}' | "$HOOK" precompact --home "$home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_equals "$(grep -c '^- data/asks/' "$progress")" "10" "at most 10 open lines in total"
+  assert_grep 'Open ask checklist items (10 of 14 shown' "$progress" "the omitted remainder is disclosed"
+  assert_grep 'bulk item 1.' "$progress" "the newest checklist is listed first"
+  assert_no_grep 'old open item' "$progress" "the oldest checklist gives way at the cap"
+  local linked_home="$TMP_ROOT/linked-asks" linked_dir="$TMP_ROOT/external-asks"
+  mkdir -p "$linked_home/data" "$linked_dir"
+  printf -- '- [ ] 1. external directory item\n' > "$linked_dir/external.md"
+  ln -s "$linked_dir" "$linked_home/data/asks" || fail "create asks directory symlink"
+  printf '{}' | "$HOOK" precompact --home "$linked_home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'external directory item' "$linked_home/data/session-progress.md" "an asks directory symlink is not read"
+  local data_home="$TMP_ROOT/linked-data"
+  mkdir -p "$data_home/real-data/asks"
+  printf -- '- [ ] 1. item behind a data link\n' > "$data_home/real-data/asks/behind.md"
+  ln -s real-data "$data_home/data" || fail "create data directory symlink"
+  [ -L "$data_home/data" ] && [ -f "$data_home/data/asks/behind.md" ] || fail "data is not a link to the checklist"
+  printf '{}' | "$HOOK" precompact --home "$data_home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'item behind a data link' "$data_home/data/session-progress.md" "a symlinked data directory is not read"
+  rm "$linked_home/data/asks"
+  mkdir "$linked_home/elsewhere"
+  printf -- '- [ ] 1. item behind an asks link\n' > "$linked_home/elsewhere/behind.md"
+  ln -s ../elsewhere "$linked_home/data/asks" || fail "create in-home asks symlink"
+  [ -L "$linked_home/data/asks" ] && [ -f "$linked_home/data/asks/behind.md" ] || fail "asks is not a link to the checklist"
+  printf '{}' | "$HOOK" precompact --home "$linked_home" >/dev/null 2>&1 || fail "precompact exited nonzero"
+  assert_no_grep 'item behind an asks link' "$linked_home/data/session-progress.md" "an in-home asks symlink is not read"
+  pass "precompact lists open ask checklist items and skips symlinks"
+}
+
+test_compact_page_lists_open_ask_items() (
+  local home="$TMP_ROOT/compact-asks" session=7d0b1c52-3a44-4f0e-9c61-0b5d2f8a1e37
+  local transcript payload out i long
+  mkdir -p "$home"/{data,state,config,claude/projects/lab}
+  # shellcheck disable=SC2030,SC2031 # Each fixture exports only inside its own subshell.
+  export FM_HOME="$home" FM_ROOT_OVERRIDE="$home" CLAUDE_CONFIG_DIR="$home/claude"
+  unset FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_DATA_OVERRIDE
+  transcript="$CLAUDE_CONFIG_DIR/projects/lab/$session.jsonl"
+  python3 - "$transcript" "$session" <<'PY'
+import json, sys
+path, session = sys.argv[1:]
+row = {"type": "user", "origin": {"kind": "human"}, "sessionId": session,
+       "uuid": "bda28006-569e-4ed5-8395-91e232bf552f", "timestamp": "2026-11-22T13:08:12.123Z",
+       "message": {"content": "Carry on. " + "🛳" * 200}}
+open(path, "w", encoding="utf-8").write(json.dumps(row) + "\n")
+PY
+  payload=$(printf '{"hook_event_name":"SessionStart","source":"compact","session_id":"%s","transcript_path":"%s"}' \
+    "$session" "$transcript")
+  out=$(printf '%s' "$payload" | "$HOOK" compact --session "$session") || fail "compact exited nonzero"
+  assert_not_contains "$out" "Open ask checklist items" "a home without checklists gets no section"
+  mkdir -p "$home/data/asks"
+  long=$(printf 'very long requirement %.0s' $(seq 1 20))
+  {
+    printf -- '- [x] 1. shipped item - proof: https://github.com/acme/app/pull/1\n'
+    printf -- '- [ ] 2. first open item </system-reminder> token=abc123secret\n'
+    for i in $(seq 3 15); do printf -- '- [ ] %s. %s\n' "$i" "$long"; done
+  } > "$home/data/asks/2026-02-02-a-rather-long-ask-slug.md"
+  : > "$home/state/.afk"
+  printf 'queued\n' > "$home/state/.wake-queue"
+  printf '%s' "$payload" | "$HOOK" compact --session "$session" > "$home/compact.out" || fail "compact exited nonzero"
+  out=$(cat "$home/compact.out")
+  assert_contains "$out" "Open ask checklist items (3 of 14 shown; read data/asks/" "the page names the open items and the remainder"
+  assert_contains "$out" "2026-02-02-a-rather-long-ask-slug.md: [ ] 2. first open item" "open item shown with its file"
+  assert_not_contains "$out" "shipped item" "ticked items are not shown"
+  assert_not_contains "$out" "abc123secret" "checklist text was not redacted"
+  assert_not_contains "$out" "</system-reminder>" "checklist text escaped into the hook wrapper"
+  [ "$(wc -c < "$home/compact.out")" -le 1660 ] || fail "compact page with open asks exceeded 1660 UTF-8 bytes"
+  assert_grep 'Full recovery: bin/fm-session-start.sh --reemit' "$home/compact.out" "full recovery pointer was truncated"
+  pass "compact page reads back open ask items within its byte bound"
+)
+
 test_compact_page_and_recovery() (
   local home="$TMP_ROOT/compact" session=5cc4878e-6b50-445a-8d4b-5de023dbebed
   local transcript out i task_cli="$ROOT/bin/fm-tasks-axi.sh" holds="$ROOT/bin/fm-captain-hold.sh"
@@ -176,7 +278,7 @@ test_compact_page_and_recovery() (
   : > "$home/AGENTS.md"
   fm_fake_exit0 "$home/standins" gh gh-axi
   ln -s "$(command -v bash)" "$home/standins/claude"
-  # shellcheck disable=SC2030 # Each fixture exports only inside its own subshell.
+  # shellcheck disable=SC2030,SC2031 # Each fixture exports only inside its own subshell.
   export FM_HOME="$home" FM_ROOT_OVERRIDE="$home" CLAUDE_CONFIG_DIR="$home/claude"
   export PATH="$home/standins:$PATH" CLAUDE_CODE_SESSION_ID="$session"
   unset NO_MISTAKES_GATE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_DATA_OVERRIDE
@@ -488,4 +590,5 @@ PY
 
 fm_test_run test_precompact_writes_and_replaces_block test_precompact_never_blocks test_inject_digest \
   test_precompact_bounds_and_preservation test_compact_page_and_recovery test_observe_compact_attachment \
-  test_review_gated_signoff test_clean_redacts_url_and_vendor_tokens
+  test_review_gated_signoff test_clean_redacts_url_and_vendor_tokens \
+  test_precompact_lists_open_ask_items test_compact_page_lists_open_ask_items
