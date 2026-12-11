@@ -1,0 +1,167 @@
+ok - checklist sections stop at the next top-level heading
+ok - base metadata uses base_branch before legacy base
+ok - off by default, by config, and for unrecognized values
+ok - the switch reads config/done-check and FM_DONE_CHECK overrides it
+ok - a clean PR passes every check and sends nothing
+ok - base must equal the intended branch when one is declared
+ok - mergeable fails on a forge conflict and on a local merge conflict
+ok - VISION.md must be unchanged by the PR itself
+ok - AI co-author trailers and generated-with footers fail, human co-authors pass
+ok - changed files must match the brief's declared scope
+ok - a none bullet declares no test command
+ok - tests named in the brief must be shown run and passing
+ok - shadow computes and logs the verdict without steering
+ok - at most 2 bounces, then exit 11 escalates without another steer
+ok - an unconfirmed steer is not counted against the limit
+ok - unreadable facts are unknown and never bounce
+ok - fm-pr-check stops on a bounce and arms as before when the checklist is off
+ok - a UI PR's ready report must carry a verified proof rider
+ok - auto binds canonical pr even with checklist off and records head when available
+ok - watcher runs auto checklist on latest ship done URLs; other roles stay unbound
+ok - watcher runs auto checklist on latest ship done URLs; other roles stay unbound
+ok - exact source fetch requires scoped supervisor authentication when forge objects demand it
+ok - exact diff rejects test and assertion deletion, skips, tautologies, renames and worker scope edits
+ok - common test and runner paths and embedded Rust tests are protected by exact Git tree comparison
+ok - default Karma and pytest configs are protected and standalone packaging edits still admit
+ok - pinned tests permit benign stubs and refuse recognized skip, focus and trivial assertions
+ok - same test fails at the pinned base and passes at the candidate; missing, passing-before, broken, skipped and failing tests refuse
+armed: state/ship-accept.check.sh
+armed: state/ship-accept.check.sh
+ok - ordinary PR registration requires a current exact candidate, native independent review and explicit supervisor acceptance
+ok - retrying a recorded review appends nothing and a later decision on the same head stays effective
+ok - a native review report displaces the saved verdict at every acceptance entry point before it is recorded
+ok - retiring a refute scout never removes the only evidence of a current blocker
+ok - pipeline objects missing from the worker copy use a private pinned forge fetch
+ok - review dispatch excludes every recorded builder provider
+ok - generated brief receipt contract is accepted and mismatches fail
+ok - record captures quality metrics and query filters by harness
+ok - recording stays off without config/cost-ledger
+ok - claude usage counts once per message id across lines, files, subagents, and both stores
+ok - a relaunched task keeps the sessions of its earlier launch
+ok - an earlier launch is identified when the home path contains spaces
+ok - without a worktree match the task inbox path identifies the session
+ok - codex usage takes each session file's maximum from the task's private home
+ok - codex without a private home matches by worktree and spawn time
+fm-cost-ledger: could not read worker tokens for task; recording them as unknown
+ok - unmatched, unsupported, and unreadable spend is recorded as unknown
+ok - allowlist=absent preserves the operational floor and filters only when opted in
+ok - allowlist=missing-config preserves the operational floor and filters only when opted in
+ok - allowlist=enabled preserves the operational floor and filters only when opted in
+ok - allowlist=empty preserves the operational floor and filters only when opted in
+ok - invalid allowlist names refuse before launch or task publication
+ok - inaccessible config with present allowlist refuses before launch or task publication
+ok - inaccessible config with absent allowlist refuses before launch or task publication
+ok - inaccessible ancestor with present allowlist refuses before launch or task publication
+ok - inaccessible ancestor with absent allowlist refuses before launch or task publication
+ok - secondmate launch inherits the allowlist for subsequent worker launches
+ok - local inheritance preserves the allowlist on source errors and mirrors proven absence
+ok - remote inheritance preserves the allowlist on source errors and mirrors proven absence
+ok - Codex absent, bypass, and restricted modes preserve flags for ships, scouts, and secondmates
+ok - invalid Codex permission files refuse spawns and relaunches before mutation
+ok - Codex restricted mode leaves other harness launch flags unchanged
+WORKER-RAN
+WORKER-RAN
+WORKER-RAN
+WORKER-RAN
+skip: fish not found (fish pane launch); only a static syntax check ran
+ok - launch appends the hooks config while preserving inherited Git credentials in sh, bash and zsh
+ok - fm-spawn: actual ship/scout launch commands deliver the worker role contract
+ok - no --model/--effort records defaults and types the claude launch instructions
+ok - a claude launch publishes the brief as an operational-inbox record and passes only the doorbell
+ok - a secondmate claude launch publishes its brief record into the secondmate's own home
+ok - a claude spawn whose launch-brief record cannot publish stops with a clear error and sends no launch
+ok - non-cursor launches clear inherited Cursor identity markers
+ok - relative home overrides ignore CDPATH and become absolute before spawn launch construction
+ok - FM_HOME defaults resolve relative paths and preserve absolute spellings
+ok - absolute override spellings are preserved in spawn launch paths
+ok - unresolvable relative spawn overrides fail with named diagnostics
+ok - a fresh ship spawn is refused while ## Tests names no check
+ok - a ship spawn with a command or a reasoned none launches
+ok - a scout spawn does not require pass conditions
+ok - active crew-dispatch profile requires an explicit harness for ship spawns
+ok - active crew-dispatch profile requires an explicit harness for scout spawns
+ok - a non-clear dispatch record accepts the explicit flags of the manual intake
+ok - a recorded dispatch selection refuses conflicting explicit launch flags
+ok - a recorded dispatch selection allows the matching launch flags
+ok - a task override with its reason permits a different launch and is recorded
+ok - an effort the clear selection leaves unset is not bound
+ok - a clear dispatch selection refuses a raw launch command unless a task override is recorded
+ok - active dispatch refuses a spawn whose task has no recorded resolution
+ok - batch dispatch checks each task against its own recorded selection
+ok - active crew-dispatch profile allows the legacy positional harness form
+ok - active crew-dispatch profile allows the raw launch-command escape hatch
+ok - a raw launch ending in a separator or a comment still runs the worker, its disarm, and config warnings
+ok - a raw launch keeps a reporter only for an established agent below its native floor
+ok - a chained raw launch commits through the AI-trailer strip in every step
+ok - claude receives --model and --effort profile flags
+ok - codex receives --model and model_reasoning_effort profile flags
+ok - codex Luna receives --model and model_reasoning_effort max profile flags
+ok - codex omits max for models without the catalog capability
+ok - a codex crewmate launches with a private hook home, automatic approval review, and its turn-end signal
+ok - a codex secondmate keeps the project hook layer its primary session runs on and uses automatic approval review
+ok - Codex defaults remain bypass; persistent fallback is direct and invalid values refuse
+ok - grok receives --model and --reasoning-effort profile flags
+ok - grok omits unsupported max reasoning effort
+ok - grok omits unsupported xhigh reasoning effort
+ok - cursor receives its model-qualified reasoning class and exact task workspace
+ok - cursor refuses model ids absent from its resolved binary's live catalog
+ok - cursor preserves the requested model when its live catalog is unreachable
+ok - opencode receives the model and effort through its config
+ok - opencode without an effort keeps the model pin and omits variant
+ok - opencode emits the variant for an effort the openai family exposes
+ok - opencode omits the variant for an effort outside the model family's list
+ok - opencode 1.x keeps the --model flag and the variant-only config
+ok - opencode 1.x without an effort keeps its permission-only launch config
+ok - opencode probe and launch share the same resolved executable path
+ok - opencode with an unparseable version falls back to the 1.x launch path
+ok - opencode 2 delivery gate accepts an auto-submitted brief without pressing Enter
+ok - opencode 2 delivery gate sends exactly one Enter for a brief left in the composer
+ok - opencode 2 delivery gate keeps polling an unknown composer and sends one Enter once it reads pending
+ok - opencode 2 delivery gate sends its one Enter at the deadline when the composer only reads unknown
+ok - opencode 2 delivery gate fails the spawn when the brief turn never starts
+ok - opencode 1.x launches keep their pre-gate delivery
+ok - opencode provisions a busy-state plugin for every detected major, including the 1.x fallback
+ok - native effort validator checks harness and model as separate axes
+ok - Ultra is explicit for native Pi and Pi-signed, including direct-PR, and refuses unsupported profiles before provisioning
+ok - batch dispatch preserves native Ultra in metadata and launch flags
+ok - Pi scout spawn enters the recorded worktree before launch
+ok - pi receives --model and --thinking max profile flags
+ok - Pi launch probing omits --tui-mode on older Pi and preserves it on supporting Pi
+ok - pi-signed shares Pi launch semantics while preserving its configured and recorded identity
+ok - pi-signed refuses safely and actionably when the selected executable is unavailable
+ok - pi-signed is a distinct persistent secondmate runtime with shared Pi supervision semantics
+ok - seeded Pi/pi-signed secondmate launches carry session --approve when advertised
+ok - ordinary Pi worker launches omit --approve
+ok - Pi approve probing omits --approve when help does not advertise it
+ok - Pi and pi-signed ship and scout launches carry the configured tool exclusions
+ok - Claude ship and scout launches carry the configured tool exclusions ahead of the prompt
+ok - a Claude exclusion list adds only its own flag to the launch
+ok - Pi worker registries report unmatched and unverified exclusions without reporting exact matches
+ok - an absent or empty exclusion list leaves every runtime unaffected
+ok - a runtime that cannot hide tools, or a raw launch, refuses a non-empty exclusion list
+ok - a malformed exclusion entry refuses the spawn before any launch or record
+ok - Pi and pi-signed ship and scout launches refuse when the exclusion file disappears after its checks
+ok - exclusions stay in the home that configured them and skip secondmate agents
+ok - batch dispatch forwards shared --harness, --model, and --effort to every pair
+ok - claude forwards firstmate's CLAUDE_CONFIG_DIR so the crewmate uses the same credential store
+ok - the primary-owned Lavish server address reaches every worker launch
+cat: /tmp/fm-spawn-dispatch-profile.4khVXz/profile-lavish-ambient/pane.log: No such file or directory
+ok - absent Lavish configuration preserves the destination environment
+ok - claude omits the config-dir prefix when firstmate runs with the single-store default
+ok - absent config/claude-permission-mode defaults to --dangerously-skip-permissions
+ok - config/claude-permission-mode=auto opts into the model-reviewed launch
+ok - explicit config/claude-permission-mode=bypass uses --dangerously-skip-permissions
+ok - config/claude-permission-mode=auto reaches scout launches too
+ok - claude worker launches cover the task-channel directories in bypass and auto modes
+ok - an unrecognized config/claude-permission-mode token refuses before any endpoint or metadata
+ok - config/claude-permission-mode changes claude launches only
+ok - non-claude harnesses do not receive the claude CLAUDE_CONFIG_DIR prefix
+ok - a claude task launch establishes only Firstmate's task control channels through the system prompt
+ok - a persistent claude secondmate keeps its supervisor contract without a task-worker authority overlay
+ok - fm-spawn: a Claude launch longer than 1024 bytes is delivered intact through the staging path
+ok - a claude crewmate launch carries the attribution-off policy in its own settings
+ok - keep-ai-trailers omits Claude attribution settings and the pane strip hooks
+ok - keep-ai-trailers is inherited so a secondmate's crew launch keeps AI trailers
+ok - a claude secondmate launch carries the attribution-off policy too
+ok - active crew-dispatch profile does not block secondmate launches
+# all fm-spawn-dispatch-profile tests passed
