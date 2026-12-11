@@ -1,0 +1,26 @@
+Targeted executable acceptance checks (workspace-local synthetic homes and queues)
+
+$ bash tests/fm-cd-pretool-check.test.sh
+exit: 0
+ok - cd-guard acceptance matrix: 79 cases x 5 harness entry forms, block/allow all correct
+ok - cd-guard: raw stdin fast path allows cd-free payloads without jq and still denies escaped cd
+ok - cd-guard: 220 generated commands (65 denies) decide exactly as the original prefilter plus policy on both transports
+
+$ bash tests/fm-subagent-pretool-check.test.sh
+exit: 0
+ok - the raw stdin fast path allows stem-free payloads without jq and leaves every decision unchanged
+ok - 150 generated tool names classify identically to the reference model on both transports
+
+$ bash tests/fm-wake-queue.test.sh
+exit: 0
+ok - drain asserts watcher liveness: warns on a lapse, stays silent for a live watcher with a fresh beacon
+ok - presented rows are reported as awaiting acknowledgement, while an unpresented row still earns the drain warning
+ok - a new session after an unacknowledged presentation gets the drain warning, and its own drain re-presents the rows
+
+$ bash tests/fm-watch-triage.test.sh
+exit: 0
+FM_TEST_COMPLETE
+ok - a keyed decision signal reads only the newly appended span, not the whole log
+ok - the liveness beacon stays fresh while the watcher absorbs benign wakes (fm-guard never false-alarms)
+
+The triage script emitted an rm-on-directory diagnostic and a Broken pipe diagnostic in unrelated cases, but completed with exit 0 and FM_TEST_COMPLETE.
