@@ -1,0 +1,1 @@
+precompact handoff persisted: credential/token samples absent; redaction marker present; clean URL, query, fragment, and email preserved
