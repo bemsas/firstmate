@@ -1,0 +1,2 @@
+exit=1
+error: {run-worktree}/.validation-spawn.vcPQEr/home/data/live-no-tests/brief.md ## Tests has no pass condition: only a bullet with its command in backticks, or '- none: <reason>', counts (for example: - `bash tests/x.test.sh`); fix the section and spawn again
