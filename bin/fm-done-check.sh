@@ -23,7 +23,8 @@
 #   scope      every changed file matches a glob in the brief's "## Files in scope"
 #              section (bullets; `dir/` is a prefix); skipped when the brief has none.
 #   tests      every command in the brief's "## Tests" section (bullets; first `code span`,
-#              else the whole bullet) was run. Evidence is data/<id>/receipt.json
+#              else the whole bullet; a `none: <reason>` bullet names no command) was
+#              run. Evidence is data/<id>/receipt.json
 #              ({head_sha, tests:[{cmd, exit}]}; a missing command or nonzero exit fails),
 #              else data/<id>/report.md or tests.log mentioning the command; with no
 #              evidence file the check is unknown. A receipt head that differs from the
@@ -72,6 +73,8 @@ BOUNCE_LIMIT=2
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-dod-lib.sh
+. "$SCRIPT_DIR/fm-dod-lib.sh"
 
 if [ "${1:-}" = --help ]; then
   cat <<'EOF'
@@ -202,39 +205,12 @@ if [ "$AUTO" -eq 1 ]; then
   stamp_pr "$HEAD" || unknown_exit "the task PR head could not be recorded"
 fi
 
-# Text of a "## <heading>" section, up to the next heading at the same or higher level.
-brief_section() {  # <heading>
-  [ -f "$BRIEF" ] || return 0
-  awk -v want="$1" '
-    /^# / { on = 0; next }
-    /^## / { sub(/^## */, ""); sub(/[ \t]+$/, ""); on = (tolower($0) == tolower(want)); next }
-    on { print }
-  ' "$BRIEF"
-}
-
-# Bullet items of a section, one per line: the first `code span` when present, else the bullet text.
-section_items() {  # <heading>
-  brief_section "$1" | while IFS= read -r line; do
-    case "$line" in
-      '- '*|'* '*|[0-9].' '*|[0-9][0-9].' '*) ;;
-      *) continue ;;
-    esac
-    item=$(printf '%s' "$line" | sed -e 's/^[-*][[:space:]]*//' -e 's/^[0-9][0-9]*\.[[:space:]]*//')
-    # shellcheck disable=SC2016 # Literal Markdown code-span delimiters.
-    case "$item" in
-      *'`'*'`'*) item=$(printf '%s' "$item" | sed -e 's/^[^`]*`//' -e 's/`.*$//') ;;
-    esac
-    item=$(printf '%s' "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-    [ -z "$item" ] || printf '%s\n' "$item"
-  done
-}
-
 # --- base ---------------------------------------------------------------
 WANT_BASE=$(meta_get base_branch)
 [ -n "$WANT_BASE" ] || WANT_BASE=$(meta_get base)
 WANT_BASE=${FM_DONE_CHECK_BASE:-$WANT_BASE}
 if [ -z "$WANT_BASE" ]; then
-  WANT_BASE=$(brief_section 'Base branch' | sed -e '/^[[:space:]]*$/d' -e 's/`//g' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | head -1)
+  WANT_BASE=$(fm_brief_section "$BRIEF" 'Base branch' | sed -e '/^[[:space:]]*$/d' -e 's/`//g' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | head -1)
 fi
 if [ -z "$WANT_BASE" ]; then
   note base skip "no intended base is declared"
@@ -295,7 +271,7 @@ if [ "$GIT_OK" = 1 ]; then
     note trailers pass "no AI trailer in the PR commits"
   fi
 
-  GLOBS=$(section_items 'Files in scope')
+  GLOBS=$(fm_brief_section_items "$BRIEF" 'Files in scope')
   if [ -z "$GLOBS" ]; then
     note scope skip "the brief declares no files in scope"
   else
@@ -327,7 +303,7 @@ else
 fi
 
 # --- tests ----------------------------------------------------------------
-TESTS=$(section_items 'Tests')
+TESTS=$(fm_brief_test_commands "$BRIEF")
 if [ -z "$TESTS" ]; then
   note tests skip "the brief names no tests"
 else

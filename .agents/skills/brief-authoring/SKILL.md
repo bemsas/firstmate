@@ -15,6 +15,7 @@ Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions t
 When the ask has a checklist (`task-lifecycle` "Ask checklist"), add `Checklist: <path>, items N, M` under `## Firstmate spec` and require the worker's report to answer each number.
 `bin/fm-dod-lib.sh` owns intent authoring without added speaker labels or direct address, its provenance markers, what a no-mistakes worker may pass as `--intent`, and the string's self-sufficiency rule.
 Keep additions task-specific rather than repeating lifecycle instructions, and alter generated sections only when the task genuinely differs from the standard shape.
+Before dispatching a ship, fill `## Tests` with commands that would fail if the work were not done, or `- none: <reason>` when no command can show it; spawn refuses an empty section.
 
 Every ship brief must retain the worktree-isolation assertion and stop if launched in the primary checkout.
 If a ship task touches firstmate's shared tracked material, explicitly require `firstmate-coding-guidelines` before editing.

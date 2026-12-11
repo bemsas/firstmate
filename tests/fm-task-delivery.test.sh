@@ -58,6 +58,7 @@ fill_brief_subsections() {  # <file> <intent> <spec>
   content=$(cat "$file")
   content=${content//'{TASK}'/$intent}
   content=${content//'{FIRSTMATE_SPEC}'/$spec}
+  content=${content//$'\n## Tests\n'/$'\n## Tests\n- none: test fixture\n'}
   printf '%s\n' "$content" > "$file"
 }
 

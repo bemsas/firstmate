@@ -443,6 +443,52 @@ test_unresolvable_relative_overrides_fail_loudly() {
   pass "unresolvable relative spawn overrides fail with named diagnostics"
 }
 
+test_ship_spawn_requires_pass_conditions() {
+  local rec id out status body n=0
+  for body in '' 'It should work.' '- none:' '- none'; do
+    n=$((n + 1))
+    id=no-tests-z$n
+    rec=$(make_spawn_case "no-tests-$n" claude "$id")
+    read_case_record "$rec"
+    printf '\n## Tests\n%s\n' "$body" >> "$HOME_DIR/data/$id/brief.md"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 1 "$status" "ship spawn with Tests body '$body' should be refused"
+    assert_contains "$out" "has an empty ## Tests section" "refusal does not name the problem: $out"
+    assert_contains "$out" "- none: <reason>" "refusal does not name the fix: $out"
+    assert_absent "$HOME_DIR/state/$id.meta" "refusal should happen before meta is written"
+  done
+  pass "a fresh ship spawn is refused while ## Tests names no check"
+}
+
+test_ship_spawn_accepts_declared_pass_conditions() {
+  local rec id out status body n=0
+  # shellcheck disable=SC2016 # Literal Markdown code spans.
+  for body in '- `bash tests/a.test.sh`' '- none: prose only change'; do
+    n=$((n + 1))
+    id=has-tests-z$n
+    rec=$(make_spawn_case "has-tests-$n" claude "$id")
+    read_case_record "$rec"
+    printf '\n## Tests\n%s\n' "$body" >> "$HOME_DIR/data/$id/brief.md"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 0 "$status" "ship spawn with Tests body '$body' should launch: $out"
+  done
+  pass "a ship spawn with a command or a reasoned none launches"
+}
+
+test_scout_spawn_ignores_empty_pass_conditions() {
+  local rec id out status
+  id=scout-no-tests-z1
+  rec=$(make_spawn_case scout-no-tests claude "$id")
+  read_case_record "$rec"
+  printf '\n## Tests\n' >> "$HOME_DIR/data/$id/brief.md"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+  status=$?
+  expect_code 0 "$status" "scout spawn should not require pass conditions: $out"
+  pass "a scout spawn does not require pass conditions"
+}
+
 test_active_dispatch_profile_requires_explicit_harness_for_ship() {
   local rec id out status
   id=profile-required-ship-z11
@@ -2650,6 +2696,7 @@ test_worker_launch_delivers_role_scope() {
       content=$(cat "$brief")
       content=${content//'{TASK}'/brief for $id}
       content=${content//'{FIRSTMATE_SPEC}'/Exercise the spawn behavior under test.}
+      content=${content//$'\n## Tests\n'/$'\n## Tests\n- none: test fixture\n'}
       printf '%s\n' "$content" > "$brief"
     fi
     cp "$HOME_DIR/data/$id/brief.md" "$CASE_DIR/brief-before"
@@ -3035,6 +3082,9 @@ test_relative_home_overrides_launch_with_absolute_cross_process_paths
 test_home_defaults_preserve_absolute_or_resolve_relative_paths
 test_absolute_override_spelling_is_preserved_in_launch_paths
 test_unresolvable_relative_overrides_fail_loudly
+test_ship_spawn_requires_pass_conditions
+test_ship_spawn_accepts_declared_pass_conditions
+test_scout_spawn_ignores_empty_pass_conditions
 test_active_dispatch_profile_requires_explicit_harness_for_ship
 test_active_dispatch_profile_requires_explicit_harness_for_scout
 test_active_dispatch_profile_allows_explicit_harness

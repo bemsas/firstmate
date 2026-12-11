@@ -464,6 +464,63 @@ fm_brief_task_content_valid() {  # <file>
   [ -n "$(printf '%s' "$task" | tr -d '[:space:]')" ]
 }
 
+# Brief checklist sections: the "## <heading>" lists bin/fm-spawn.sh requires and
+# bin/fm-done-check.sh verifies, read here so both see the same items.
+# fm_brief_section prints a section's text up to the next heading of its level or higher.
+fm_brief_section() {  # <brief> <heading>
+  [ -f "$1" ] || return 0
+  awk -v want="$2" '
+    /^# / { on = 0; next }
+    /^## / { sub(/^## */, ""); sub(/[ \t]+$/, ""); on = (tolower($0) == tolower(want)); next }
+    on { print }
+  ' "$1"
+}
+
+# Bullet items of a section, one per line: the first `code span` when present,
+# else the bullet text. A `none: <reason>` bullet is kept whole, so a path quoted
+# in its reason is never read as a command.
+fm_brief_section_items() {  # <brief> <heading>
+  fm_brief_section "$1" "$2" | while IFS= read -r line; do
+    case "$line" in
+      '- '*|'* '*|[0-9].' '*|[0-9][0-9].' '*) ;;
+      *) continue ;;
+    esac
+    item=$(printf '%s' "$line" | sed -e 's/^[-*][[:space:]]*//' -e 's/^[0-9][0-9]*\.[[:space:]]*//')
+    # shellcheck disable=SC2016 # Literal Markdown code-span delimiters.
+    case "$item" in
+      [Nn]one|[Nn]one:*) ;;
+      *'`'*'`'*) item=$(printf '%s' "$item" | sed -e 's/^[^`]*`//' -e 's/`.*$//') ;;
+    esac
+    item=$(printf '%s' "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -z "$item" ] || printf '%s\n' "$item"
+  done
+}
+
+# The commands a brief's ## Tests section names; a `none` bullet is not one.
+fm_brief_test_commands() {  # <brief>
+  fm_brief_section_items "$1" Tests | grep -vE '^[Nn]one(:|$)' || true
+}
+
+# Return 0 when the brief has a ## Tests section that states no pass condition:
+# no command and no `none: <reason>`. A brief without the section is not judged.
+fm_brief_tests_empty() {  # <brief>
+  local items
+  grep -qiE '^## +tests[[:space:]]*$' "$1" 2>/dev/null || return 1
+  items=$(fm_brief_section_items "$1" Tests)
+  ! grep -qvE '^([Nn]one:?[[:space:]]*)?$' <<< "$items"
+}
+
+# The ship brief's instruction to leave the evidence bin/fm-done-check.sh reads;
+# that script's header owns the receipt format.
+fm_dod_receipt_block() {  # <data-dir> <task-id>
+  cat <<EOF
+## Test receipt
+When \`## Tests\` above names commands, run them before you report \`done:\` and write \`$1/$2/receipt.json\`:
+\`{"head_sha": "<git rev-parse HEAD>", "tests": [{"cmd": "<command>", "exit": 0}]}\`
+Give one \`tests\` entry per command, with \`cmd\` copied exactly from its bullet (the code span when it has one) and \`exit\` the status you actually got.
+EOF
+}
+
 # Rework intake contract for spawn and promotion. A Decisions link using the
 # local tasks-axi: scheme needs the current resolved pointer printed by
 # fm-captain-hold.sh design-decision, plus an Origin: tasks-axi:<id> line

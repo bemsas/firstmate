@@ -38,6 +38,7 @@ make_case() {
   content=$(cat "$HOME_DIR/data/$id/brief.md")
   content=${content//'{TASK}'/Write the PR text by hand.}
   content=${content//'{FIRSTMATE_SPEC}'/Exercise the spawn path.}
+  content=${content//$'\n## Tests\n'/$'\n## Tests\n- none: test fixture\n'}
   printf '%s\n' "$content" > "$HOME_DIR/data/$id/brief.md"
 }
 

@@ -255,6 +255,20 @@ test_scope_follows_the_brief() {
   pass "changed files must match the brief's declared scope"
 }
 
+test_tests_declared_none_are_skipped() {
+  reset_pr
+  commit_file bin/tool.sh two
+  write_brief '## Tests' '- none: only `docs/guide.md` prose changes'
+  printf '{"head_sha":"%s","tests":[]}\n' "$(git -C "$REPO" rev-parse HEAD)" > "$HOME_DIR/data/task-a/receipt.json"
+  check FM_DONE_CHECK=on
+  expect_code 0 "$RC" "a declared none is never a bounce"
+  assert_equals skip "$(result_of tests)" "none with a reason names no command"
+  write_brief '## Tests' '- none: docs' '- `bash tests/a.test.sh`'
+  check FM_DONE_CHECK=on
+  assert_equals fail "$(result_of tests)" "a command listed beside none is still required"
+  pass "a - none: <reason> bullet declares no test command"
+}
+
 test_tests_must_have_run() {
   reset_pr
   commit_file bin/tool.sh two
@@ -527,6 +541,7 @@ if [ -z "${1:-}" ]; then
   test_vision_must_be_unchanged_against_base
   test_ai_trailers_fail
   test_scope_follows_the_brief
+  test_tests_declared_none_are_skipped
   test_tests_must_have_run
   test_shadow_logs_and_never_acts
   test_bounces_are_bounded

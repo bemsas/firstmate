@@ -125,6 +125,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |
 | `fm-pipeline-spend.sh`   | Attribute a task's no-mistakes pipeline spend to the task and keep it in the private spend ledger |
 | `fm-cost-ledger.sh`      | Record and query the opt-in per-task cost and quality ledger ([contract](cost-ledger.md))         |
+| `fm-token-usage.py`      | Read one task's worker token totals from Claude or Codex session files for the cost ledger        |
 | `fm-job-ticket.sh` | Explicitly record and check the opt-in software-feature job ticket ([contract](job-ticket.md)) |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-timeout-lib.sh`      | Single owner of hard-bounded command execution and its fallback watchdog |
