@@ -333,7 +333,7 @@ test_attached_arm_follows_a_slow_live_holder() {
 # the typed stalled-holder line, and its owner's retry replaces the holder
 # instead of being refused.
 test_attached_arm_hands_a_stalled_holder_to_its_replacement() {
-  local dir state fakebin armout rearmout holder identity status
+  local dir state fakebin armout rearmout holder identity status i
   dir=$(make_case attached-stalled-holder)
   state="$dir/state"
   fakebin="$dir/fakebin"
@@ -369,22 +369,32 @@ test_attached_arm_hands_a_stalled_holder_to_its_replacement() {
     || fail "the stalled-holder close was not classified in the lifecycle ledger"
   is_live_non_zombie "$holder" || fail "the attached arm signalled the holder it follows"
 
-  # The owner's retry: a fresh arm reaches the watcher's eviction path, and the
-  # replacement surfaces an ordinary wake instead of the refusal that used to
-  # end in the auto-arm FAILED notice.
+  # The owner's retry replaces the stalled holder. Empty recovery stays quiet,
+  # while later durable work must still wake the replacement.
   PATH="$fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_ARM_CONFIRM_TIMEOUT=10 FM_GUARD_GRACE=5 FM_WATCHER_STALL_BOUND=12 "$WATCH_ARM" > "$rearmout" 2>&1 &
   ARM_PID=$!
-  wait_for_exit "$ARM_PID" 300
-  status=$?
-  grep -qF "watcher: replaced stalled pid $holder " "$rearmout" \
-    || fail "the retry did not replace the stalled holder: $(cat "$rearmout")"
+  i=0
+  while [ "$i" -lt "$REARM_REPORT_POLLS" ] && ! grep -qF 'watcher: started pid=' "$rearmout" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grep -qF 'watcher: started pid=' "$rearmout" \
+    || fail "the retry did not start a replacement watcher: $(cat "$rearmout")"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" != "$holder" ] \
+    || fail "the stalled holder still owns the watcher lock"
   ! grep -qF 'watcher: FAILED' "$rearmout" \
     || fail "the retry failed instead of replacing the stalled holder: $(cat "$rearmout")"
-  grep -Eq '^(signal|stale|check):' "$rearmout" \
-    || fail "the replacement surfaced no ordinary wake: $(cat "$rearmout")"
-  expect_code 0 "$status" "the retry that replaced a stalled holder must close with an ordinary wake"
+  is_live_non_zombie "$ARM_PID" || fail "empty recovery stopped the replacement watcher: $(cat "$rearmout")"
+  ! grep -Eq '^(signal|stale|check):' "$rearmout" \
+    || fail "empty recovery woke the supervisor: $(cat "$rearmout")"
+  [ ! -s "$state/.wake-queue" ] || fail "empty recovery unexpectedly queued durable work"
+  append_wake "$state" check inbox:stalled-replacement 'check: captain inbox note stalled replacement' \
+    || fail "could not append work for the replacement watcher"
+  wait_for_exit "$ARM_PID" 80 || fail "the replacement watcher stranded newly appended work"
+  grep -F 'check: rearm-resurface' "$rearmout" >/dev/null \
+    || fail "the appended wake did not reopen replacement recovery: $(cat "$rearmout")"
   wait_for_pid_gone "$holder" 50 || fail "the stalled holder survived its replacement"
   wait "$holder" 2>/dev/null || true
   pass "watch-arm: an attached arm hands a holder stalled past the bound to its owner's replacement"
@@ -594,10 +604,13 @@ test_marker_publish_failure_retains_recovery_evidence() {
   rmdir "$state/.watcher-down"
   armout="$dir/recovery-arm.out"
   start_rearm_arm "$home" "$state" "$fakebin" "$armout"
-  wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "stale-lock recovery did not surface downtime"
-  grep -F 'check: rearm-resurface' "$armout" >/dev/null \
-    || fail "stale-lock recovery did not emit the recovery wake: $(cat "$armout")"
-  pass "watch-arm: marker publication failure retains stale-lock recovery evidence"
+  is_live_non_zombie "$ARM_PID" \
+    || fail "empty stale-lock recovery stopped its replacement watcher: $(cat "$armout")"
+  ! grep -Eq '^(signal|stale|check):' "$armout" \
+    || fail "empty stale-lock recovery woke the supervisor: $(cat "$armout")"
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "empty stale-lock recovery unexpectedly queued durable work"
+  pass "watch-arm: marker publication failure retains quiet recovery evidence"
 }
 
 test_delivery_gap_wake_is_recovered_once() {
@@ -742,15 +755,16 @@ test_malformed_marker_is_quarantined_once() {
   printf 'foreign state\n' > "$state/.watcher-down/payload"
 
   start_rearm_arm "$home" "$state" "$fakebin" "$dir/recovery-arm.out"
-  wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "malformed marker did not produce a bounded recovery wake"
-  grep -F 'check: rearm-resurface' "$dir/recovery-arm.out" >/dev/null \
-    || fail "malformed marker did not emit the recovery wake"
+  is_live_non_zombie "$ARM_PID" \
+    || fail "malformed marker stopped its replacement watcher: $(cat "$dir/recovery-arm.out")"
+  ! grep -Eq '^(signal|stale|check):' "$dir/recovery-arm.out" \
+    || fail "malformed marker recovery woke the supervisor: $(cat "$dir/recovery-arm.out")"
+  [ ! -s "$state/.wake-queue" ] || fail "malformed marker recovery unexpectedly queued work"
   invalid_count=$(find "$state" -maxdepth 1 -type d -name '.watcher-down.invalid.*' | wc -l | tr -d '[:space:]')
   [ "$invalid_count" -eq 1 ] || fail "malformed marker was not quarantined exactly once"
 
-  FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/recovery-drain.out" \
-    || fail "malformed-marker recovery drain failed"
-  ack_wakes "$state" || fail "malformed-marker handling acknowledgement failed"
+  kill "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
   start_rearm_arm "$home" "$state" "$fakebin" "$dir/stable-successor.out"
   is_live_non_zombie "$ARM_PID" || fail "malformed marker caused a persistent recovery loop"
   kill "$ARM_PID" 2>/dev/null || true
@@ -804,13 +818,17 @@ test_restart_preserves_recovery_across_reused_pid_lock() {
   ln -s "$owner" "$state/.watch.lock"
 
   start_rearm_arm "$home" "$state" "$fakebin" "$armout"
-  wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" || fail "restart did not surface recovery after clearing a reused-pid lock"
-  grep -F 'check: rearm-resurface' "$armout" >/dev/null \
-    || fail "restart cleared reused-pid lock evidence without a recovery wake: $(cat "$armout")"
+  is_live_non_zombie "$ARM_PID" \
+    || fail "quiet restart did not replace the reused-pid lock: $(cat "$armout")"
+  ! grep -Eq '^(signal|stale|check):' "$armout" \
+    || fail "empty reused-pid recovery woke the supervisor: $(cat "$armout")"
+  [ ! -s "$state/.wake-queue" ] || fail "empty reused-pid recovery unexpectedly queued work"
   is_live_non_zombie "$unrelated" || fail "restart signaled the unrelated process whose pid was reused"
   kill "$unrelated" 2>/dev/null || true
   wait "$unrelated" 2>/dev/null || true
-  pass "watch-arm: restart publishes recovery before clearing a reused-pid watcher lock"
+  kill "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
+  pass "watch-arm: quiet restart clears a reused-pid watcher lock safely"
 }
 
 test_markerless_legacy_queue_is_recovered_on_arm() {
@@ -880,11 +898,14 @@ SH
   printf 'pending:downtime:idle-lavish.1.fixture\n' > "$state/.watcher-down"
 
   FM_ROOT_OVERRIDE="$ROOT" start_rearm_arm "$home" "$state" "$fakebin" "$first_out"
-  wait_for_exit "$ARM_PID" 80 || fail "the first recovery arm did not surface"
-  grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
-    || fail "the pending recovery generation did not get its first announcement"
+  is_live_non_zombie "$ARM_PID" \
+    || fail "the first quiet recovery arm did not stay live: $(cat "$first_out")"
+  ! grep -Eq '^(signal|stale|check):' "$first_out" \
+    || fail "the pending empty recovery generation woke the supervisor"
   [ ! -s "$state/.wake-queue" ] \
     || fail "the idle Lavish source produced a wake before any result"
+  kill "$ARM_PID" 2>/dev/null || true
+  wait "$ARM_PID" 2>/dev/null || true
 
   FM_ROOT_OVERRIDE="$ROOT" start_rearm_arm "$home" "$state" "$fakebin" "$idle_out"
   i=0
@@ -913,32 +934,30 @@ SH
 }
 
 test_append_wakes_live_announced_watcher() {
-  local dir home state fakebin first_out idle_out
+  local dir home state fakebin first_out
   dir=$(make_case append-after-empty-recovery)
   home="$dir/home"
   state="$dir/state"
   fakebin="$dir/fakebin"
   first_out="$dir/first-arm.out"
-  idle_out="$dir/idle-arm.out"
   mkdir -p "$home/data"
   printf 'pending:downtime:append-after-empty.fixture\n' > "$state/.watcher-down"
 
   start_rearm_arm "$home" "$state" "$fakebin" "$first_out"
-  wait_for_exit "$ARM_PID" 80 || fail "the initial empty recovery did not surface"
-  grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
-    || fail "the initial empty recovery was not announced"
+  sleep 3
+  is_live_non_zombie "$ARM_PID" \
+    || fail "the empty recovery stopped the watcher: $(cat "$first_out")"
+  ! grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
+    || fail "the initial empty recovery woke the supervisor"
   [ ! -s "$state/.wake-queue" ] \
     || fail "the empty recovery unexpectedly queued durable work"
 
-  start_rearm_arm "$home" "$state" "$fakebin" "$idle_out"
-  is_live_non_zombie "$ARM_PID" \
-    || fail "the announced empty recovery did not leave a live watcher"
   append_wake "$state" check inbox:fixture 'check: captain inbox note fixture' \
     || fail "the generic producer could not append its wake"
   wait_for_exit "$ARM_PID" 80 \
     || fail "the live watcher stranded work appended after an empty recovery"
-  grep -F 'check: rearm-resurface' "$idle_out" >/dev/null \
-    || fail "the appended wake did not reopen recovery: $(cat "$idle_out")"
+  grep -F 'check: rearm-resurface' "$first_out" >/dev/null \
+    || fail "the appended wake did not reopen recovery: $(cat "$first_out")"
   grep "$(printf '\tcheck\tinbox:fixture\t')" "$state/.wake-queue" >/dev/null \
     || fail "the appended wake was not durable when recovery surfaced"
   pass "watch-arm: appending work reopens an announced empty recovery"
@@ -1453,11 +1472,15 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
     i=$((i + 1))
   done
   [ "$(cat "$state/.watcher-down")" != "$acknowledged" ] || fail "takeover restored the old acknowledgement"
+  sleep 3
+  is_live_non_zombie "$ARM_PID" || fail "empty recovery stopped the fresh watcher: $(cat "$armout")"
+  ! grep -q '^check: rearm-resurface' "$armout" || fail "empty recovery woke the supervisor"
+  append_wake "$state" signal after-restart "signal: work after restart"
   wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS"
   status=$?
-  expect_code 0 "$status" "fresh takeover must surface recovery cleanly"
-  assert_contains "$(cat "$armout")" 'check: rearm-resurface' "self-exit downtime must surface as recovery"
-  pass "watch-arm: takeover preserves self-exit downtime and surfaces a recovery wake"
+  expect_code 0 "$status" "fresh takeover must surface subsequent work"
+  assert_contains "$(cat "$armout")" 'check: rearm-resurface' "queued work must surface after empty recovery"
+  pass "watch-arm: empty recovery stays quiet and subsequent work wakes"
 }
 
 test_downtime_marker_does_not_follow_symlink() {

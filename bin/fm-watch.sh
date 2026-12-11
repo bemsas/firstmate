@@ -4226,10 +4226,10 @@ if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" != 1 ] \
 fi
 fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER" "$STARTUP_LOCK_BOUND" \
   || startup_lock_failed "could not be consumed safely"
-if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
-  WATCHER_RECOVERY_PENDING=0
-elif [ "$FM_RECOVERY_MARKER_ACTION" = recover ]; then
+if [ "$FM_RECOVERY_MARKER_ACTION" = recover ]; then
   WATCHER_RECOVERY_PENDING=1
+elif [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
+  WATCHER_RECOVERY_PENDING=0
 fi
 # Side-band ledger publication, detached from the poll loop.
 #
@@ -4325,20 +4325,54 @@ rerecord_device_shifted_pr_poll() {  # <id>
   return 0
 }
 
+# An unsafe or failed read is not proof of an empty queue.
+recovery_queue_empty() {
+  local nonempty=0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if [ -L "$FM_WAKE_QUEUE" ] || { [ -e "$FM_WAKE_QUEUE" ] && [ ! -f "$FM_WAKE_QUEUE" ]; }; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
+    return 1
+  fi
+  if [ -e "$FM_WAKE_QUEUE" ]; then
+    if ! cat "$FM_WAKE_QUEUE" >/dev/null 2>&1; then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
+      return 1
+    fi
+    [ ! -s "$FM_WAKE_QUEUE" ] || nonempty=1
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK" || return 1
+  [ "$nonempty" -eq 0 ]
+}
+
+RECOVERY_EMPTY_LOGGED=0
+recovery_open_decision_pending() {
+  local f exclude open
+  exclude=$(status_scan_parent_channel_exclude "$STATE")
+  for f in "$STATE"/*.status; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    [ "$f" = "$exclude" ] && continue
+    [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
+    if ! open=$(status_open_decisions_cursor_resume "$f"); then
+      open=$(status_open_decisions "$f") || return 0
+    fi
+    [ -z "$open" ] || return 0
+  done
+  return 1
+}
+
 resurface_after_downtime() {
   # Handling successors already have a predecessor-delivered wake on the way.
   # Re-announcing from this cycle is what turned a lost handshake into an
   # unbounded recovery loop. A handled host turn explicitly settles its
   # handoff after consuming the predecessor's rows, making any row left for
   # main a recoverable downtime episode.
-  if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
+  if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ] && [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
     if ! fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER"; then
       echo "watcher: recovery state could not be consumed safely" >&2
       exit 1
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
-    [ "$FM_RECOVERY_MARKER_QUEUED" = 1 ] || return 0
-    wake "check: rearm-resurface"
+    WATCHER_RECOVERY_PENDING=1
   fi
   if [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
     if ! fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER"; then
@@ -4346,6 +4380,14 @@ resurface_after_downtime() {
       exit 1
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
+  fi
+  if recovery_queue_empty && ! recovery_open_decision_pending; then
+    if [ "$RECOVERY_EMPTY_LOGGED" -eq 0 ]; then
+      triage_log "watcher recovery: check: rearm-resurface (no pending rows)"
+      RECOVERY_EMPTY_LOGGED=1
+    fi
+    WATCHER_RECOVERY_PENDING=0
+    return 0
   fi
   wake "check: rearm-resurface"
 }

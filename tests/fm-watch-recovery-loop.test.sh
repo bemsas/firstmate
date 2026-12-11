@@ -222,6 +222,38 @@ test_handling_successor_does_not_go_blind() {
   pass "a resurfacing handling successor stays alive and supervises instead of going blind"
 }
 
+# A handling successor must surface a pending episode consumed at startup.
+test_handling_successor_surfaces_startup_pending_episode() {
+  local dir state child now out
+  dir=$(make_case recovery-startup-pending)
+  state="$dir/state"
+  mkdir -p "$dir/home/data"
+  printf 'pending:downtime:startup.1.aaa\n' > "$state/.watcher-down"
+  chmod 600 "$state/.watcher-down"
+  printf '%s\t1\tcheck\tinbox:n1\tcheck: waiting row\n' "$(date +%s)" > "$state/.wake-queue"
+  out="$dir/watch.out"
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 \
+    FM_WATCH_HANDLING_SUCCESSOR=1 "$WATCH" > "$out" 2>&1 &
+  child=$!
+  now=0
+  while [ "$now" -lt 40 ] && kill -0 "$child" 2>/dev/null; do
+    sleep 0.25
+    now=$((now + 1))
+  done
+  if kill -0 "$child" 2>/dev/null; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    fail "handling successor lost its startup recovery: $(cat "$out")"
+  fi
+  wait "$child" 2>/dev/null || true
+  [ "$(grep -c '^check: rearm-resurface$' "$out")" -eq 1 ] \
+    || fail "expected one startup recovery wake: $(cat "$out")"
+  grep "$(printf '\tcheck\tinbox:n1\t')" "$state/.wake-queue" >/dev/null \
+    || fail "startup recovery lost the waiting row"
+  pass "handling successor surfaces a pending episode consumed at startup"
+}
+
 # T3: a row appended after the predecessor closes but before its handling
 # successor can inspect the queue must survive the handoff and reach main.
 test_handling_successor_resurfaces_a_row_appended_during_startup() {
@@ -439,6 +471,7 @@ test_superseded_remote_capture_does_not_hold_recovery_open() {
   pass "a superseded remote capture settles recovery while a real newer episode survives"
 }
 
+test_handling_successor_surfaces_startup_pending_episode
 test_handling_successor_does_not_go_blind
 test_handling_successor_resurfaces_a_row_appended_during_startup
 test_superseded_remote_capture_does_not_hold_recovery_open

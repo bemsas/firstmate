@@ -465,6 +465,41 @@ test_actionable_close_rewakes_with_reason() {
   pass "auto-arm: actionable close translates to exactly one exit-2 rewake with reason"
 }
 
+test_decision_after_quiet_recovery_rewakes() {
+  local dir out pid i status ack
+  dir=$(make_primary_dir "$TMP_ROOT/decision-after-quiet-recovery")
+  cp "$ROOT"/bin/*.sh "$dir/bin/"
+  : > "$dir/state/task.meta"
+  printf 'pending:downtime:quiet.1\n' > "$dir/state/.watcher-down"
+  out="$dir/hook.out"
+  FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 run_autoarm_bg "$dir" "$out"
+  pid=$RUN_AUTOARM_BG_PID
+  i=0
+  while [ "$i" -lt 100 ]; do
+    grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$dir/state/.watch-triage.log" 2>/dev/null && break
+    sleep 0.1; i=$((i + 1))
+  done
+  grep -qF 'watcher recovery: check: rearm-resurface (no pending rows)' "$dir/state/.watch-triage.log" 2>/dev/null || fail "quiet recovery did not settle"
+  kill -0 "$pid" 2>/dev/null || fail "empty recovery woke the hook"
+  ack=$(FM_HOME="$dir" "$dir/bin/fm-wake-drain.sh" 2>&1 | sed -n 's/^WAKE_ACK_REQUIRED: after handling completes run bin\/fm-wake-drain.sh //p' | tail -1)
+  [ -n "$ack" ] || fail "quiet recovery drain did not request acknowledgement"
+  # shellcheck disable=SC2086 # acknowledgement is the drain's argument list
+  FM_HOME="$dir" "$dir/bin/fm-wake-drain.sh" $ack >/dev/null || fail "recovery acknowledgement failed"
+  printf 'needs-decision [key=k1]: pick A or B\n' > "$dir/state/task.status"
+  i=0
+  while [ "$i" -lt 150 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "decision after quiet recovery did not wake the hook"
+  fi
+  status=0
+  wait "$pid" || status=$?
+  expect_code 2 "$status" "decision after quiet recovery must rewake"
+  assert_contains "$(cat "$out")" "signal:" "decision wake must carry the signal"
+  pass "auto-arm: a decision after quiet recovery and acknowledgement rewakes"
+}
+
 # pi-code (Pi's Claude-hook compatibility extension) delivers a Claude-shaped
 # Stop payload but awaits the hook with no asyncRewake support, so the hook
 # must stand down or it wedges Pi's turn for the declared timeout (issue
@@ -2399,6 +2434,7 @@ test_resolves_outermost_claude_pid_in_nested_bgspare_chain
 test_inert_when_fleet_idle
 test_actionable_close_rewakes_with_reason
 test_actionable_close_with_live_successor_rewakes_once
+test_decision_after_quiet_recovery_rewakes
 test_stopfailure_close_rewakes_paced_per_cooldown
 test_stopfailure_failure_continuations_are_paced
 test_stopfailure_paced_rewake_honors_afk_and_need_after_wait

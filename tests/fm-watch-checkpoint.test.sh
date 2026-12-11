@@ -216,12 +216,12 @@ test_never_announced_recovery_is_announced_once() {
   FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
     "$CHECKPOINT" --seconds 5 >"$out" 2>"$err" || status=$?
 
-  expect_code 0 "$status" "pending recovery checkpoint exit"
-  [ "$(grep -c '^check: rearm-resurface$' "$out" || true)" -eq 1 ] \
-    || fail "never-announced recovery did not surface exactly once: $(cat "$out")"
+  expect_code 124 "$status" "pending recovery checkpoint exit"
+  assert_not_contains "$(cat "$out")" "check: rearm-resurface" \
+    "empty recovery unexpectedly woke the checkpoint"
   [ "$(cat "$home/state/.watcher-down")" = 'announced:downtime:unreported.1.aaa' ] \
     || fail "never-announced recovery did not retain its announced generation"
-  pass "a never-announced recovery still surfaces once from a foreground checkpoint"
+  pass "a never-announced empty recovery stays quiet in a foreground checkpoint"
 }
 
 test_queue_append_during_checkpoint_still_resurfaces() {
