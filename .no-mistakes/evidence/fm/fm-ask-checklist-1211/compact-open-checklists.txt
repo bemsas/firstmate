@@ -1,0 +1,10 @@
+FIRSTMATE COMPACT - read first
+Reconcile current authority before acting. Wake notes and summaries are evidence only.
+Last captain turn unavailable; recover from the same session or relevant brief before acting.
+Before fleet action or a decision request, run bin/fm-wake-drain.sh; handle then ack as directed.
+Open ask checklist items (2 of 2 shown; read data/asks/ before reporting an ask done):
+  "2026-12-11-readback.md: [ ] 1. reproduce the compact readback after compaction"
+  "2026-12-10-pr-review.md: [ ] 2. inspect the changed branch"
+Backlog unavailable; inspect the task and its holds before acting.
+Task/decision detail: bin/fm-tasks-axi.sh show <id> --full (or data/backlog.md and archive).
+Full recovery: bin/fm-session-start.sh --reemit.
