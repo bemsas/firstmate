@@ -640,6 +640,9 @@ assert not bad, bad
 for src in ('see https://example.com/path?q=1#frag and a@example.com',
             'https://example.com/p?from=a@b.c', 'https://github.com/acme/app/pull/42'):
     assert mod.redact(src) == src, (src, mod.redact(src))
+# The URL credential rule must not run past a closing quote into the next JSON field.
+out = mod.redact('{"u":"https://example.com","e":"a@example.com"}')
+assert out.startswith('{"u":"https://example.com","e":'), out
 PY
   pass "redact() catches URL credentials and vendor tokens and leaves clean URLs unchanged"
 }

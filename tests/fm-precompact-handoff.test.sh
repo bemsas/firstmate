@@ -474,10 +474,16 @@ leaks = [
 bad = [(src, out) for src, frag in leaks for out in [mod.clean(src, 4000)] if frag in out]
 assert not bad, bad
 for src in ('see https://example.com/path?q=1#frag and a@example.com',
-            'https://example.com/p?from=a@b.c', 'https://github.com/acme/app/pull/42'):
+            'https://example.com/p?from=a@b.c', 'https://github.com/acme/app/pull/42',
+            '{"u":"//x","e":"a@b"}', '{"u":"https://example.com","e":"a@example.com"}'):
     assert mod.clean(src, 4000) == src, (src, mod.clean(src, 4000))
+# A long run with no URL must stay linear: a scheme-first rule took seconds here.
+import time
+start = time.perf_counter()
+mod.clean('a1' * 65536, 300)
+assert time.perf_counter() - start < 0.5, time.perf_counter() - start
 PY
-  pass "clean() redacts URL credentials and vendor tokens and leaves clean URLs unchanged"
+  pass "clean() redacts URL credentials and vendor tokens, keeps clean URLs and JSON fields, and stays linear"
 }
 
 fm_test_run test_precompact_writes_and_replaces_block test_precompact_never_blocks test_inject_digest \
