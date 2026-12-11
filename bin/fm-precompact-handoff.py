@@ -62,6 +62,8 @@
 # compact (SessionStart): called by fm-sessionstart-run.sh after startup and
 # lock proof. Render at most 1660 UTF-8 bytes from the matching native
 # transcript's last proven human turn and the existing local backlog projection.
+# Open ask checklist lines (selected as for precompact) come before the task
+# rows: at most 3, each shortened, with the total open count.
 # Dependencies and the hold inventory provide decision pointers. Only a
 # matching captain resolution record supplies a decision excerpt. Task state
 # limits the next step; it never supplies authorization. Wakes, assistant
@@ -619,6 +621,12 @@ def render_compact(home, state, session, entries):
     if queued:
         lines.append('Durable wake records pending.')
     lines.append('Before fleet action or a decision request, run bin/fm-wake-drain.sh; handle then ack as directed.')
+    asks = open_ask_items(home)
+    if asks:
+        # Ahead of the task rows, which give way to the byte bound first.
+        lines.append(f'Open ask checklist items ({len(asks[:3])} of {len(asks)} shown; '
+                     'read data/asks/ before reporting an ask done):')
+        lines.extend('  ' + excerpt(item.removeprefix('data/asks/'), 110) for item in asks[:3])
     footer = ['Task/decision detail: bin/fm-tasks-axi.sh show <id> --full (or data/backlog.md and archive).',
               'Full recovery: bin/fm-session-start.sh --reemit.']
     try:

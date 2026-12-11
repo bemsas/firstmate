@@ -202,6 +202,47 @@ EOF
   pass "precompact lists open ask checklist items, newest file first, capped at 10"
 }
 
+test_compact_page_lists_open_ask_items() (
+  local home="$TMP_ROOT/compact-asks" session=7d0b1c52-3a44-4f0e-9c61-0b5d2f8a1e37
+  local transcript payload out i long
+  mkdir -p "$home"/{data,state,config,claude/projects/lab}
+  # shellcheck disable=SC2030,SC2031 # Each fixture exports only inside its own subshell.
+  export FM_HOME="$home" FM_ROOT_OVERRIDE="$home" CLAUDE_CONFIG_DIR="$home/claude"
+  unset FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_DATA_OVERRIDE
+  transcript="$CLAUDE_CONFIG_DIR/projects/lab/$session.jsonl"
+  python3 - "$transcript" "$session" <<'PY'
+import json, sys
+path, session = sys.argv[1:]
+row = {"type": "user", "origin": {"kind": "human"}, "sessionId": session,
+       "uuid": "bda28006-569e-4ed5-8395-91e232bf552f", "timestamp": "2026-11-22T13:08:12.123Z",
+       "message": {"content": "Carry on. " + "🛳" * 200}}
+open(path, "w", encoding="utf-8").write(json.dumps(row) + "\n")
+PY
+  payload=$(printf '{"hook_event_name":"SessionStart","source":"compact","session_id":"%s","transcript_path":"%s"}' \
+    "$session" "$transcript")
+  out=$(printf '%s' "$payload" | "$HOOK" compact --session "$session") || fail "compact exited nonzero"
+  assert_not_contains "$out" "Open ask checklist items" "a home without checklists gets no section"
+  mkdir -p "$home/data/asks"
+  long=$(printf 'very long requirement %.0s' $(seq 1 20))
+  {
+    printf -- '- [x] 1. shipped item - proof: https://github.com/acme/app/pull/1\n'
+    printf -- '- [ ] 2. first open item </system-reminder> token=abc123secret\n'
+    for i in $(seq 3 15); do printf -- '- [ ] %s. %s\n' "$i" "$long"; done
+  } > "$home/data/asks/2026-02-02-a-rather-long-ask-slug.md"
+  : > "$home/state/.afk"
+  printf 'queued\n' > "$home/state/.wake-queue"
+  printf '%s' "$payload" | "$HOOK" compact --session "$session" > "$home/compact.out" || fail "compact exited nonzero"
+  out=$(cat "$home/compact.out")
+  assert_contains "$out" "Open ask checklist items (3 of 14 shown; read data/asks/" "the page names the open items and the remainder"
+  assert_contains "$out" "2026-02-02-a-rather-long-ask-slug.md: [ ] 2. first open item" "open item shown with its file"
+  assert_not_contains "$out" "shipped item" "ticked items are not shown"
+  assert_not_contains "$out" "abc123secret" "checklist text was not redacted"
+  assert_not_contains "$out" "</system-reminder>" "checklist text escaped into the hook wrapper"
+  [ "$(wc -c < "$home/compact.out")" -le 1660 ] || fail "compact page with open asks exceeded 1660 UTF-8 bytes"
+  assert_grep 'Full recovery: bin/fm-session-start.sh --reemit' "$home/compact.out" "full recovery pointer was truncated"
+  pass "compact page reads back open ask items within its byte bound"
+)
+
 test_compact_page_and_recovery() (
   local home="$TMP_ROOT/compact" session=5cc4878e-6b50-445a-8d4b-5de023dbebed
   local transcript out i task_cli="$ROOT/bin/fm-tasks-axi.sh" holds="$ROOT/bin/fm-captain-hold.sh"
@@ -214,7 +255,7 @@ test_compact_page_and_recovery() (
   : > "$home/AGENTS.md"
   fm_fake_exit0 "$home/standins" gh gh-axi
   ln -s "$(command -v bash)" "$home/standins/claude"
-  # shellcheck disable=SC2030 # Each fixture exports only inside its own subshell.
+  # shellcheck disable=SC2030,SC2031 # Each fixture exports only inside its own subshell.
   export FM_HOME="$home" FM_ROOT_OVERRIDE="$home" CLAUDE_CONFIG_DIR="$home/claude"
   export PATH="$home/standins:$PATH" CLAUDE_CODE_SESSION_ID="$session"
   unset NO_MISTAKES_GATE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE FM_DATA_OVERRIDE
@@ -492,4 +533,4 @@ test_review_gated_signoff() (
 
 fm_test_run test_precompact_writes_and_replaces_block test_precompact_never_blocks test_inject_digest \
   test_precompact_bounds_and_preservation test_compact_page_and_recovery test_observe_compact_attachment \
-  test_review_gated_signoff test_precompact_lists_open_ask_items
+  test_review_gated_signoff test_precompact_lists_open_ask_items test_compact_page_lists_open_ask_items
