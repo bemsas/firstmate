@@ -1,0 +1,22 @@
+COMMAND: bin/fm-precompact-handoff.py precompact --home <isolated synthetic home>
+INPUT: synthetic Claude PreCompact payload and transcript with URL credentials, database passwords, sk_live/sk_test, pk_live/pk_test, and ddpat_ values
+STDOUT: Compaction note: the pre-compaction handoff in /tmp/fm-redaction-live-q6uj6hgw/home/data/session-progress.md lists the captain's latest prompts, dispatch commands and PR links; keep open asks, promises and task assignments verbatim.
+
+PERSISTED HANDOFF:
+<!-- fm-precompact-handoff:begin - machine-written before compaction; edit outside this block -->
+## Pre-compaction handoff
+- Saved 2026-12-11T10:59Z, trigger auto, session syntheti
+### Captain's latest prompts (newest first)
+- "Investigate [redacted]"
+- "Investigate https://[redacted]@db.example.invalid/app"
+- "Investigate postgresql://[redacted]@db.example.invalid:5432/app"
+- "Investigate https://[redacted]@github.com/o/r.git"
+### Recent dispatch and steering commands (newest first)
+- none in the read transcript tail
+### Pull request links seen (newest first)
+- none in the read transcript tail
+### Obligation ledger findings (derived; the ledger, not this list, is authoritative)
+- none
+### Last assistant note
+> none in the read transcript tail
+<!-- fm-precompact-handoff:end -->
