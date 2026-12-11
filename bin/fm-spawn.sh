@@ -31,7 +31,8 @@
 #   placeholders, an empty Task, an incomplete pair of Task subsections, or a
 #   `## Captain's intent` line opening with a Captain label or address.
 #   A fresh ship spawn (not a scout or --relaunch) also refuses a `## Tests`
-#   section that names no command and no `- none: <reason>`.
+#   section with no bullet holding its command in backticks and no
+#   `- none: <reason>` bullet.
 #   When config/herdr-lifecycle-spawn-guard exists, a brief naming
 #   bin/fm-herdr-lab.sh or a listed Herdr session/server lifecycle command must
 #   carry the Herdr isolation contract emitted by bin/fm-brief.sh --herdr-lab;
@@ -4478,7 +4479,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     exit 1
   fi
   if [ "$KIND" = ship ] && [ "$RELAUNCH" -eq 0 ] && fm_brief_tests_empty "$BRIEF"; then
-    echo "error: $BRIEF has an empty ## Tests section; list each check that must pass as a bullet naming its command (- \`bash tests/x.test.sh\`), or write - none: <reason>, then spawn again" >&2
+    echo "error: $BRIEF ## Tests has no pass condition: only a bullet with its command in backticks, or '- none: <reason>', counts (for example: - \`bash tests/x.test.sh\`); fix the section and spawn again" >&2
     exit 1
   fi
   if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then

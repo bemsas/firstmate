@@ -502,13 +502,15 @@ fm_brief_test_commands() {  # <brief>
 }
 
 # Return 0 when the brief has a ## Tests section that states no pass condition:
-# no command and no `none: <reason>`. A brief without the section is not judged.
+# no bullet with a `code span` and no `none: <reason>` bullet. A bullet without a
+# code span never counts, because an unquoted command cannot be told from prose.
+# A brief without the section is not judged.
 fm_brief_tests_empty() {  # <brief>
-  local items
+  local section
   grep -qiE '^## +tests[[:space:]]*$' "$1" 2>/dev/null || return 1
-  items=$(fm_brief_section_items "$1" Tests)
-  grep -qE '^[Nn]one:[[:space:]]*[^[:space:]].*$' <<< "$items" && return 1
-  ! grep -qvE '^([Nn]one:?[[:space:]]*)?$' <<< "$items"
+  section=$(fm_brief_section "$1" Tests)
+  # shellcheck disable=SC2016 # Literal Markdown code-span delimiters.
+  ! grep -qE '^([-*]|[0-9]{1,2}\.) +([Nn]one:[[:space:]]*[^[:space:]]|.*`[^`]*[^`[:space:]][^`]*`)' <<< "$section"
 }
 
 # The ship brief's instruction to leave the evidence bin/fm-done-check.sh reads;

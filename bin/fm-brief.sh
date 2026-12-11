@@ -10,10 +10,11 @@
 # under `## Firstmate spec` (build instructions, which are never the captain's
 # intent). Ship scaffolds also carry `## Base branch` from --base-branch and
 # empty `## Files in scope` and `## Tests` sections. Fill scope with path globs
-# as bullets when required. Fill `## Tests` before dispatch with the commands
-# that must pass as bullets, or `- none: <reason>`; bin/fm-spawn.sh refuses a
-# fresh ship while it is empty, and the brief tells the worker to record each
-# command's result in data/<task-id>/receipt.json.
+# as bullets when required. Fill `## Tests` before dispatch with one bullet per
+# command that must pass, the command in backticks (- `bash tests/x.test.sh`),
+# or `- none: <reason>`; bin/fm-spawn.sh refuses a fresh ship that has neither,
+# and the brief tells the worker to record each command's result in
+# data/<task-id>/receipt.json.
 # bin/fm-dod-lib.sh owns the no-mistakes `--intent` contract those
 # subsections feed; bin/fm-spawn.sh refuses leftover placeholders and a
 # `## Captain's intent` line opening with a Captain label or address. Secondmate

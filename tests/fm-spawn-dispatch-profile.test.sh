@@ -445,7 +445,8 @@ test_unresolvable_relative_overrides_fail_loudly() {
 
 test_ship_spawn_requires_pass_conditions() {
   local rec id out status body n=0
-  for body in '' 'It should work.' '- none:' '- none' '- none:   '; do
+  for body in '' 'It should work.' '- none:' '- none' '- none:   ' \
+    '- all tests should pass' '- bash tests/a.test.sh' '1. it should work' '- ``'; do
     n=$((n + 1))
     id=no-tests-z$n
     rec=$(make_spawn_case "no-tests-$n" claude "$id")
@@ -454,8 +455,11 @@ test_ship_spawn_requires_pass_conditions() {
     out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
     status=$?
     expect_code 1 "$status" "ship spawn with Tests body '$body' should be refused"
-    assert_contains "$out" "has an empty ## Tests section" "refusal does not name the problem: $out"
-    assert_contains "$out" "- none: <reason>" "refusal does not name the fix: $out"
+    assert_contains "$out" "## Tests has no pass condition" "refusal does not name the problem: $out"
+    assert_contains "$out" "only a bullet with its command in backticks, or '- none: <reason>', counts" \
+      "refusal does not state the rule: $out"
+    # shellcheck disable=SC2016 # Literal Markdown code span.
+    assert_contains "$out" 'for example: - `bash tests/x.test.sh`' "refusal gives no example: $out"
     assert_absent "$HOME_DIR/state/$id.meta" "refusal should happen before meta is written"
   done
   pass "a fresh ship spawn is refused while ## Tests names no check"
@@ -464,7 +468,8 @@ test_ship_spawn_requires_pass_conditions() {
 test_ship_spawn_accepts_declared_pass_conditions() {
   local rec id out status body n=0
   # shellcheck disable=SC2016 # Literal Markdown code spans.
-  for body in '- `bash tests/a.test.sh`' '- none: prose only change'; do
+  for body in '- `bash tests/a.test.sh`' '1. the suite: `bash tests/a.test.sh`' '- none: prose only change' \
+    $'- the tests pass\n* `bash tests/a.test.sh`'; do
     n=$((n + 1))
     id=has-tests-z$n
     rec=$(make_spawn_case "has-tests-$n" claude "$id")
