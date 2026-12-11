@@ -41,7 +41,7 @@ Claude transcripts are read from `~/.claude/projects`, `~/.claude-2/projects`, t
 One reply is written as several lines that repeat its usage, so each message id counts once, taking the largest value of each field, across all files.
 
 Codex sessions are read from the task's private home, `state/<id>.codex-home/sessions`; only when that holds none are `CODEX_HOME` and `~/.codex` searched.
-Codex reports a running total, so each session file contributes its largest reading and readings are never added together.
+Codex reports a running total, so each session file contributes its largest reading; those per-session totals are summed across identified sessions, never across repeated readings within one session.
 
 `match` says how the sessions were identified:
 
