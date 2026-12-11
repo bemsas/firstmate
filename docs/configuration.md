@@ -509,6 +509,8 @@ It is opt-in per home: register it in that home's private `.claude/settings.loca
   The block also lists up to 10 open `- [ ]` items from regular, non-symlink Markdown files in the home's `data/asks/`, newest filename first; it skips the checklists if `data/` or `data/asks/` is a symlink.
 - `inject` on `UserPromptSubmit` and `SessionStart` adds a short, timestamp-free digest to model context: open captain holds whose `hold-until` date has passed, the lines of `state/turn-context.alerts`, and the home's obligation findings when it keeps an obligations ledger.
 
+Before transcript text is written into the handoff block, the script redacts URL userinfo with or without a username or password separator, as well as supported vendor tokens including Stripe `sk_`/`pk_` live and test keys and Datadog `ddpat_` tokens.
+
 `state/turn-context.alerts` is the home's cached-alert channel: any home check that has already run its own probes may rewrite it with one plain alert per line, and the digest only reads it, so a prompt never waits on a network check.
 A cache older than two hours is reported as stale instead of being repeated.
 Transcript text never changes task, decision, or obligation records.

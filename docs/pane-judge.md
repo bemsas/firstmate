@@ -30,7 +30,8 @@ Each lane becomes one JSON object; every field may be `null`, and `null` always 
 | `tool_ring` | the last 10 events of `state/<id>.tool-ring.jsonl`, any fields, when present |
 | `silence_seconds` | the caller's value, else the judge's own pane-change tracking and the newest tool-ring `ts` |
 
-Secrets, tokens, passwords, credentials in URLs, private keys, and JWT-shaped strings are redacted at collection and again before any request or log line.
+Secrets, tokens, passwords, URL userinfo with or without a username or password separator, private keys, and JWT-shaped strings are redacted at collection and again before any request or log line.
+This includes Stripe `sk_`/`pk_` live and test keys and Datadog `ddpat_` tokens.
 Callers may add fields; the judge ignores unknown fields and tolerates missing ones.
 
 ## Tier-1 gate
