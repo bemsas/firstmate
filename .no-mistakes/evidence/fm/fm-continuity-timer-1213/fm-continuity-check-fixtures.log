@@ -1,0 +1,16 @@
+1..14
+ok - idle and healthy homes stay silent without a pane probe or ledger write
+ok - one verified watcher prompt and a fifteen-minute retry
+ok - oldest unhandled wake wins even with a healthy watcher, recovery clears the episode
+ok - busy, unknown, switched, foreign, missing and disappearing targets never receive input
+ok - away and quiet only log, returning permits the first nudge
+ok - a missing first beat gets a bounded startup grace
+ok - tmux requires the foreground owner and carries a direct operational envelope
+ok - recovery or away during a probe cancels delivery and simultaneous polls send once
+ok - a live Stop claim covers startup but a stale generation cannot hide a lapse
+ok - a verified handoff owns delivery, a stale handoff does not
+ok - a transport failure after typing cannot trigger another send inside the cooldown
+ok - a detached Claude owner can reach its verified Herdr front end only in the same session
+ok - tmux requires the detached owner's original foreground Claude session
+ok - Herdr replacement blocks both a new send and Enter after typing without starting a server
+FM_TEST_COMPLETE
