@@ -140,9 +140,10 @@ primary_environment() {
     export TMUX="$socket" TMUX_PANE="$mux"
     backend=tmux
     target=$mux
-  elif [ "$h_env" = 1 ] && fm_backend_endpoint_atom_valid "$h_session" && [[ "$pane" =~ ^w[0-9]+:p[0-9]+$ ]]; then
+  elif [ "$h_env" = 1 ] && [[ "$pane" =~ ^w[0-9A-Za-z]+:p[0-9A-Za-z]+$ ]]; then
+    server=${h_session:-default}
+    fm_backend_endpoint_atom_valid "$server" || return 1
     backend=herdr
-    server=$h_session
     target="$server:$pane"
     export FM_BACKEND_HERDR_NO_AUTOSTART=1
   else
@@ -164,8 +165,10 @@ pane_owns_session() {
       pane=$FM_BACKEND_HERDR_PANE
       fm_backend_herdr_pane_owns_session "$server" "$pane" "$frontend" || return 1
       agent=$(fm_backend_herdr_cli "$server" agent get "$pane") || return 1
+      # A blocked agent needs attention but may be displaying a dialog.
       jq -e --arg h "$harness" --arg id "$session_id" --arg pane "$pane" '
         .result.agent | .agent == $h and (.agent_session.agent // $h) == $h and (.pane_id // $pane) == $pane
+        and (.agent_status == "idle" or .agent_status == "done")
         and ($id == "" or .agent_session.value == null or
              (.agent_session.kind == "id" and .agent_session.value == $id))
       ' <<<"$agent" >/dev/null || return 1 ;;

@@ -248,13 +248,14 @@ remember_frontend() {  # <verified-record>
   fi
 }
 
-# A /clear changes the trusted ID while the same model loop holds the
-# claim lock. Carry the exact old stamp only if both processes still match.
-rekey_frontend() {  # <previous-session>
-  local current stamp
+# A /clear can commit the new session ID before a proof write fails.
+# Retry from the proof's own ID while both processes still match.
+rekey_frontend() {
+  local prior current stamp
+  IFS= read -r prior < "$STATE/.lock-frontend" || return 1
   current=$(fm_session_lock_recorded_session_id "$STATE") || return 1
-  [ "$current" != "$1" ] || return 0
-  stamp=$(fm_session_lock_frontend "$STATE" "$me" "$1" --stamp) || return 1
+  [ "$current" != "$prior" ] || return 0
+  stamp=$(fm_session_lock_frontend "$STATE" "$me" "$prior" --stamp) || return 1
   remember_frontend "$current"$'\n'"$stamp"
 }
 
@@ -271,7 +272,7 @@ rekey_frontend() {  # <previous-session>
 # prior-session-sweep-is-finishing refusal is a takeover rule and does not
 # apply here.
 confirm_own_lock() {  # <recorded-pid>
-  local recorded pids waited=0 prior=''
+  local recorded pids waited=0
   if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
     fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
     CLAIM_LOCK_HELD=1
@@ -286,13 +287,10 @@ confirm_own_lock() {  # <recorded-pid>
       REANCHOR=$recorded
       return 0
     fi
-    if [ "$recorded" = "$me" ] && [ -f "$STATE/.lock-frontend" ]; then
-      prior=$(fm_session_lock_recorded_session_id "$STATE") || prior=''
-    fi
     publish_lock_session_or_die
     commit_lock_session
-    if [ -n "$prior" ]; then
-      rekey_frontend "$prior" 2>/dev/null || true
+    if [ "$recorded" = "$me" ] && [ -f "$STATE/.lock-frontend" ] && [ ! -L "$STATE/.lock-frontend" ]; then
+      rekey_frontend 2>/dev/null || true
     fi
     release_claim_lock
     echo "lock acquired: harness pid $recorded"

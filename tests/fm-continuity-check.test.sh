@@ -33,15 +33,36 @@ cat > "$tmp/reanchor" <<'SH'
 set -eu
 CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=$2 bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/acquired"
 if [ -e "$FM_HOME/rekey" ]; then
+  if [ -e "$FM_HOME/foreign-proof" ]; then
+    # Same PIDs, but a different conversation and a previous anchor lifetime.
+    awk 'NR == 1 { $0 = "foreign" } NR == 2 { $4 = 0 } 1' "$FM_HOME/state/.lock-frontend" > "$FM_HOME/stale"
+    mv "$FM_HOME/stale" "$FM_HOME/state/.lock-frontend"
+  fi
   cp "$FM_HOME/state/.lock-frontend" "$FM_HOME/original-proof"
   CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=cleared bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/confirmed"
+  if [ -e "$FM_HOME/retry" ] || [ -e "$FM_HOME/foreign-proof" ]; then
+    cp "$FM_HOME/state/.lock-session" "$FM_HOME/first-session"
+    cp "$FM_HOME/state/.lock-frontend" "$FM_HOME/first-proof"
+    CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=cleared bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/retried"
+  fi
 fi
 touch "$FM_HOME/ready-$$"
 exec "$1" 180
 SH
 REAL_DATE=$(type -P date)
 REAL_PS=$(type -P ps)
-export REAL_DATE REAL_PS
+REAL_MV=$(type -P mv)
+export REAL_DATE REAL_PS REAL_MV
+cat > "$fake/mv" <<'SH'
+#!/usr/bin/env bash
+# Fail only the first proof publication after the new session was committed.
+if [ "${!#}" = "$FM_HOME/state/.lock-frontend" ] && [ -e "$FM_HOME/retry" ] \
+  && [ -e "$FM_HOME/original-proof" ] && [ ! -e "$FM_HOME/write-failed" ]; then
+  touch "$FM_HOME/write-failed"
+  exit 1
+fi
+exec "$REAL_MV" "$@"
+SH
 cat > "$fake/date" <<'SH'
 #!/usr/bin/env bash
 if [ "$*" = +%s ]; then echo "$NOW"; else exec "$REAL_DATE" "$@"; fi
@@ -73,20 +94,23 @@ cat > "$fake/herdr" <<'SH'
 #!/usr/bin/env bash
 set -eu
 echo "$1 $2" >> "$FM_HOME/calls"
-[[ "$*" == *'--session desk' ]] || exit 1
+[[ "$*" == *"--session $EXPECTED_SESSION" ]] || exit 1
 case "$1 $2" in
   'status --json')
     if [ -e "$FM_HOME/offline" ]; then echo '{"server":{"running":false}}'
     elif [ -e "$FM_HOME/no-socket" ]; then echo '{"server":{"running":true}}'
     else printf '{"server":{"running":true,"socket":"%s/.server.socket"}}\n' "$FM_HOME"; fi ;;
   'agent get')
+    if [ -e "$FM_HOME/block-after-receipt" ] && compgen -G "$FM_HOME/state/operational-inbox/continuity-*.msg" >/dev/null; then
+      echo blocked > "$FM_HOME/status"
+    fi
     printf '{"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":{"agent":"claude","kind":"id","value":"%s"}}}}\n' \
       "$(cat "$FM_HOME/status")" "$(cat "$FM_HOME/binding")" ;;
   'pane process-info')
     pid=$(cat "$FM_HOME/pane-pid")
     group=$(ps -o pgid= -p "$pid" | tr -d ' ')
     [ ! -e "$FM_HOME/foreign" ] || group=99999999
-    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p9","shell_pid":%s,"foreground_process_group_id":%s}}}\n' "$pid" "$group" ;;
+    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":%s,"foreground_process_group_id":%s}}}\n' "$EXPECTED_PANE" "$pid" "$group" ;;
   'pane read')
     cat "$FM_HOME/screen"
     if [ -e "$FM_HOME/switch" ]; then echo changed > "$FM_HOME/state/.lock-session"; fi
@@ -98,7 +122,7 @@ case "$1 $2" in
     if [ -e "$FM_HOME/park" ]; then echo 'mode: quiet' > "$FM_HOME/state/.afk-contract"; fi
     if [ -e "$FM_HOME/disappear" ]; then touch "$FM_HOME/offline"; fi ;;
   'pane send-text')
-    [ "$3" = w1:p9 ] || exit 1
+    [ "$3" = "$EXPECTED_PANE" ] || exit 1
     echo "$4" >> "$FM_HOME/text"
     if [ -e "$FM_HOME/replace" ]; then touch "$FM_HOME/firstmate-server-replacing"; fi
     [ ! -e "$FM_HOME/lost" ] || exit 1
@@ -110,13 +134,14 @@ case "$1 $2" in
   *) echo "$*" >> "$FM_HOME/unexpected"; exit 1 ;;
 esac
 SH
-chmod +x "$fake"/{herdr,tmux,ps,date}
+chmod +x "$fake"/{herdr,tmux,ps,date,mv}
 # shellcheck source=bin/fm-operational-input.sh
 . "$ROOT/bin/fm-operational-input.sh"
 
 fixture() {
   stop_owner
   export FM_HOME="$tmp/$1" NOW
+  export EXPECTED_SESSION=${2:-desk} EXPECTED_PANE=${3:-w1:p9}
   NOW=$("$REAL_DATE" +%s)
   state=$FM_HOME/state
   log=$state/.continuity.log
@@ -136,7 +161,11 @@ fixture() {
     HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 setsid "$fake/claude" 180 &
   else
     echo main > "$state/.lock-session"
-    HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$fake/claude" 180 &
+    if [ "$EXPECTED_SESSION" = default ]; then
+      HERDR_ENV=1 HERDR_PANE_ID="$EXPECTED_PANE" "$fake/claude" 180 &
+    else
+      HERDR_ENV=1 HERDR_SESSION="$EXPECTED_SESSION" HERDR_PANE_ID="$EXPECTED_PANE" "$fake/claude" 180 &
+    fi
   fi
   owner=$!
   # The fake front end must predate its lock by at least one kernel tick.
@@ -239,14 +268,32 @@ test_queue() {
   pass "oldest unhandled wake wins even with a healthy watcher, recovery clears the episode"
 }
 
+test_herdr_default() {
+  fixture default-session default
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "a primary without HERDR_SESSION is reached on the default server"
+}
+
+test_herdr_alphanumeric() {
+  fixture alphanumeric desk w1:p1AK
+  echo 'done' > "$FM_HOME/status"
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "a done primary can receive a nudge on its exact alphanumeric pane"
+}
+
 test_refusals() {
   local fault
-  for fault in draft unknown busy foreign binding switch missing nonagent disappear no-socket; do
+  for fault in draft unknown busy blocked foreign binding switch missing nonagent disappear no-socket; do
     fixture "$fault"
     case "$fault" in
       draft) printf '❯ unsent text\n' > "$FM_HOME/screen" ;;
       unknown) echo unreadable > "$FM_HOME/screen" ;;
       busy) echo working > "$FM_HOME/status" ;;
+      blocked) echo blocked > "$FM_HOME/status" ;;
       foreign|switch|disappear|no-socket) touch "$FM_HOME/$fault" ;;
       binding) echo different > "$FM_HOME/binding" ;;
       missing) mv "$state/.lock" "$FM_HOME/unlocked" ;;
@@ -257,7 +304,18 @@ test_refusals() {
     count "$FM_HOME/keys" 0
     grep -q 'ERROR' "$log" || fail "no loud refusal for $fault"
   done
-  pass "busy, unknown, switched, foreign, missing and disappearing targets never receive input"
+  pass "busy, blocked, unknown, switched, foreign, missing and disappearing targets never receive input"
+}
+
+test_blocked_after_receipt() {
+  fixture block-after-receipt
+  touch "$FM_HOME/block-after-receipt"
+  check
+  count "$FM_HOME/text" 0
+  count "$FM_HOME/keys" 0
+  grep -qx blocked "$FM_HOME/status" || fail "fixture never blocked after the receipt"
+  grep -q ERROR "$log" || fail "no refusal after a dialog opened"
+  pass "a dialog opening after the receipt prevents typing despite an empty composer"
 }
 
 test_replacement() {
@@ -360,6 +418,35 @@ test_detached_rekey() {
   [ "$(tail -1 "$state/.lock-frontend")" = "$(tail -1 "$FM_HOME/original-proof")" ] \
     || fail "a re-key changed the process proof"
   pass "a same-process /clear retains the original verified front end"
+}
+
+test_rekey_retry() {
+  fixture detached-tmux-retry
+  frontend=$owner
+  touch "$FM_HOME/rekey" "$FM_HOME/retry"
+  start_helper tmux main
+  [ -e "$FM_HOME/write-failed" ] || fail "fixture did not interrupt the proof write"
+  grep -qx cleared "$FM_HOME/first-session" || fail "session was not committed before retry"
+  cmp "$FM_HOME/original-proof" "$FM_HOME/first-proof" || fail "failed write changed the proof"
+  grep -qx cleared "$state/.lock-frontend" || fail "confirmation did not retry the failed proof update"
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "the next confirmation repairs a transient proof write failure after /clear"
+}
+
+test_rekey_foreign_proof() {
+  fixture detached-tmux-foreign-proof
+  frontend=$owner
+  touch "$FM_HOME/rekey" "$FM_HOME/foreign-proof"
+  start_helper tmux main
+  grep -qx cleared "$FM_HOME/first-session" || fail "session did not change"
+  cmp "$FM_HOME/original-proof" "$state/.lock-frontend" || fail "rekey accepted a foreign anchor"
+  check
+  count "$FM_HOME/text" 0
+  count "$FM_HOME/keys" 0
+  grep -q 'ERROR unverified' "$log" || fail "missing stale proof refusal"
+  pass "repeated confirmations cannot rekey a foreign proof with a stale process stamp"
 }
 
 test_reanchor_owner_exits_during_probe() {
@@ -570,4 +657,5 @@ fm_test_run test_healthy test_nudge test_queue test_refusals test_away test_miss
   test_tmux test_races test_stop_claim test_handoff test_unconfirmed \
   test_detached_herdr test_detached_tmux test_replacement test_contract_away test_contract_quiet \
   test_detached_reclaim test_reanchor_owner_exits_during_probe test_detached_reclaim_refusals \
-  test_younger_frontend_refused test_detached_rekey
+  test_younger_frontend_refused test_detached_rekey test_rekey_retry test_rekey_foreign_proof \
+  test_herdr_default test_herdr_alphanumeric test_blocked_after_receipt
