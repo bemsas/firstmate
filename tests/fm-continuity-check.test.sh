@@ -42,10 +42,6 @@ cat > "$fake/date" <<'SH'
 #!/usr/bin/env bash
 if [ "$*" = +%s ]; then echo "$NOW"; else exec "$REAL_DATE" "$@"; fi
 SH
-cat > "$fake/notify-send" <<'SH'
-#!/usr/bin/env bash
-echo "$*" >> "$FM_HOME/alerts"
-SH
 cat > "$fake/ps" <<'SH'
 #!/usr/bin/env bash
 if [ "${4:-}" = tpgid= ]; then
@@ -106,7 +102,7 @@ case "$1 $2" in
   *) echo "$*" >> "$FM_HOME/unexpected"; exit 1 ;;
 esac
 SH
-chmod +x "$fake"/{herdr,tmux,ps,date,notify-send}
+chmod +x "$fake"/{herdr,tmux,ps,date}
 # shellcheck source=bin/fm-operational-input.sh
 . "$ROOT/bin/fm-operational-input.sh"
 
@@ -177,7 +173,6 @@ test_healthy() {
   check
   check
   [ ! -e "$FM_HOME/calls" ] && [ ! -e "$log" ] || fail "healthy or idle poll was not passive"
-  count "$FM_HOME/alerts" 0
   pass "idle and healthy homes stay silent without a pane probe or ledger write"
 }
 
@@ -199,20 +194,16 @@ test_nudge() {
   echo idle > "$FM_HOME/status"
   NOW=$((NOW + 599))
   check
-  count "$FM_HOME/alerts" 0
   NOW=$((NOW + 1))
   check
   check
-  count "$FM_HOME/alerts" 1
-  grep -q 'ALERT' "$log" || fail "missing loud escalation"
   NOW=$((NOW + 299))
   check
   count "$FM_HOME/text" 1
   NOW=$((NOW + 1))
   check
   count "$FM_HOME/text" 2
-  count "$FM_HOME/alerts" 1
-  pass "one verified watcher prompt, one ten-minute escalation and a fifteen-minute retry"
+  pass "one verified watcher prompt and a fifteen-minute retry"
 }
 
 test_queue() {
@@ -231,7 +222,6 @@ test_queue() {
   check
   NOW=$((NOW + 600))
   check
-  count "$FM_HOME/alerts" 0
   echo idle > "$FM_HOME/status"
   cp "$FM_HOME/original" "$state/.wake-queue"
   check
@@ -346,11 +336,9 @@ test_away() {
   grep -q away "$log" || fail "away posture was not recorded"
   grep -q quiet "$log" || fail "quiet posture was not recorded"
   count "$FM_HOME/calls" 0
-  count "$FM_HOME/alerts" 0
   mv "$state/.afk" "$FM_HOME/returned"
   check
   count "$FM_HOME/text" 1
-  count "$FM_HOME/alerts" 0
   pass "away and quiet only log, returning permits the first nudge"
 }
 
@@ -435,7 +423,6 @@ test_unconfirmed() {
   check
   count "$FM_HOME/text" 1
   count "$FM_HOME/keys" 0
-  count "$FM_HOME/alerts" 1
   grep -q 'ERROR unconfirmed' "$log" || fail "ambiguous send was marked successful"
   pass "a transport failure after typing cannot trigger another send inside the cooldown"
 }

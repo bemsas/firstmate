@@ -6,7 +6,7 @@
 # persistent output is this check's ledger: state/.continuity.log and, for
 # record-backed harnesses, its operational-inbox/continuity-*.msg receipts.
 # Each log line is a checkpoint: epoch, first missing beat observation, first
-# attempted contact, last reserved send, notified flag, and human-readable event.
+# attempted contact, last reserved send, and human-readable event.
 # Flock and a write BEFORE each side effect protect overlapping or killed runs.
 # A healthy or no-longer-due observation ends the episode.
 set -u
@@ -17,7 +17,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
     --help|-h)
       echo 'Usage: FM_HOME=/path/to/primary bin/fm-continuity-check.sh'
-      echo 'Check once. See state/.continuity.log for contact attempts and alerts.'
+      echo 'Check once. See state/.continuity.log for contact attempts.'
       exit 0 ;;
   esac
   [ "$#" -eq 0 ] && [ -n "${FM_HOME:-}" ] || exit 2
@@ -29,14 +29,13 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 
 checkpoint() {
-  local next="$missing $first $sent $notified $1"
+  local next="$missing $first $sent $1"
   [ "$next" != "$previous" ] || return 0
   printf '%s %s\n' "$now" "$next" >&9 || exit 1
   previous=$next
 }
 
 # The optional Stop hand-back already retries its own operational prompt.
-# Keep the desktop escalation available if the hand-back remains unhandled.
 handoff_active() {
   local owner token
   [ -s "$STATE/.supervision-handoff-pending" ] && [ -f "$STATE/.supervision-handoff-owner" ] || return 1
@@ -230,7 +229,7 @@ check_continuity() {
   . "$bin/fm-supervision-lib.sh"
   # shellcheck source=bin/fm-wake-lib.sh
   . "$bin/fm-wake-lib.sh"
-  local log="$STATE/.continuity.log" now reason='' previous='' missing=0 first=0 sent=0 notified=0 line
+  local log="$STATE/.continuity.log" now reason='' previous='' missing=0 first=0 sent=0 line
   now=$(date +%s) || return 1
   [ ! -L "$log" ] && { [ ! -e "$log" ] || [ -f "$log" ]; } || return 1
   if [ ! -e "$log" ] && ! overdue; then return 0; fi
@@ -238,12 +237,12 @@ check_continuity() {
   flock -n 9 || return 0
   if [ -s "$log" ]; then
     line=$(tail -n 1 "$log") || return 1
-    [[ "$line" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [01]\ .+ ]] || return 1
+    [[ "$line" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ .+ ]] || return 1
     previous=${line#* }
-    read -r missing first sent notified _ <<<"$previous"
+    read -r missing first sent _ <<<"$previous"
   fi
   if ! overdue; then
-    missing=0 first=0 sent=0 notified=0
+    missing=0 first=0 sent=0
     checkpoint recovered
     return
   fi
@@ -253,13 +252,6 @@ check_continuity() {
     return
   fi
   if [ "$first" = 0 ]; then first=$now; fi
-  if [ "$notified" = 0 ] && [ "$((now - first))" -ge 600 ]; then
-    notified=1
-    checkpoint "ALERT supervision still overdue ($reason)"
-    if command -v notify-send >/dev/null; then
-      notify-send -u critical 'Firstmate supervision overdue' "Check the primary session ($reason)." >/dev/null 2>&1 || true
-    fi
-  fi
   if handoff_active; then
     checkpoint "deferred to active handoff ($reason)"
   elif [ "$sent" = 0 ] || [ "$((now - sent))" -ge 900 ]; then

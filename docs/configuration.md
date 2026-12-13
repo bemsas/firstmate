@@ -551,7 +551,6 @@ An optional Linux user timer checks once a minute while supervision is due or a 
 After five minutes without a watcher beat, or when a wake has waited over five minutes, it asks the primary to resume supervision.
 The timer never arms a watcher or acknowledges work.
 It sends at most one prompt every 15 minutes during a lapse.
-If supervision is still overdue 10 minutes after the first attempt, it logs an alert and uses `notify-send` when available.
 An away or quiet marker makes the check log only.
 
 Delivery requires `flock`, readable Linux procfs and a verified foreground session in tmux or Herdr with an idle, empty composer.
