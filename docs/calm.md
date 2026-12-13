@@ -287,8 +287,8 @@ Evidence for 2.1.280 and the record-backed doorbell is also in its [2026-09-25 r
 - Firstmate's typed producers bound for a Claude Code pane ride the record-backed doorbell, so they hide like any operational row.
   Those producers are the away-mode daemon's escalations and a worker's launch brief.
   Only an envelope that reaches Claude Code some other way, as bare typed or launch-prompt text, arrives without its U+2063 and stays visible.
-- Every record write prunes operational-inbox records once they reach about seven days of elapsed age (the boundary is approximate).
-  Age alone does not remove a record without a later write.
+- Record pruning is producer-scoped; [`fm-operational-input.sh`](../bin/fm-operational-input.sh) owns its retention and scope.
+  Age alone does not remove a record without a later matching write.
   Once its record is gone, a doorbell is no longer recognized.
   It draws as a visible user row after Calm rechecks it (for example on `/calm` toggle or `claude --continue`), and `/ahoy` treats it as a captain boundary.
 - On the main-screen layout (not the fullscreen alternate screen), a toggle redraws the live screen by clearing and reprinting it.
