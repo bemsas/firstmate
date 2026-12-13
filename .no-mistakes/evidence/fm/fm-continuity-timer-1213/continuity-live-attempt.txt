@@ -1,0 +1,4 @@
+Isolated checker invocation: FM_HOME=<disposable lab> bin/fm-continuity-check.sh
+Exit status: 0
+Ledger: absent (no overdue queue or primary lock in isolated lab)
+Claude primary launch: cli reached repository trust prompt; no trust response sent.
