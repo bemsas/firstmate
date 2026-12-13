@@ -222,8 +222,8 @@ test_handling_successor_does_not_go_blind() {
   pass "a resurfacing handling successor stays alive and supervises instead of going blind"
 }
 
-# Block the first beacon after the startup arm-check. The prior turn can now
-# take over the episode before the successor scans an already seen decision.
+# Block the first beacon after the startup arm-check. The prior turn may
+# start handling, acknowledge, or leave the episode announced through poll 1.
 test_handling_successor_rechecks_startup_episode() {
   local phase=$1 dir state child now out
   dir=$(make_case "recovery-startup-$phase")
@@ -237,6 +237,10 @@ test_handling_successor_rechecks_startup_episode() {
     fm_wake_status_mark_current "$2" "$2/old.status"
   ' _ "$ROOT/bin/fm-wake-lib.sh" "$state" || fail "could not mark the prior decision seen"
   printf 'pending:downtime:startup.1\n' > "$state/.watcher-down"
+  if [ "$phase" = announced ]; then
+    printf '%s\t1\tcheck\tinbox:n1\tcheck: waiting row\n' "$(date +%s)" > "$state/.wake-queue"
+    printf '1\n' > "$state/.wake-queue.seq"
+  fi
   cat > "$dir/fakebin/touch" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = "$FM_STATE_OVERRIDE/.last-watcher-beat" ]; then
@@ -260,6 +264,7 @@ SH
   # shellcheck disable=SC2016 # The fixture shell advances the marker under its lock.
   fx_env "$dir" bash -c '
     . "$1"
+    [ "$3" != announced ] || exit 0
     fm_recovery_marker_begin_handling "$2" startup.1 || exit 1
     [ "$3" = handling ] || fm_recovery_marker_ack "$2" startup.1
   ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" "$phase" || fail "could not advance the episode"
@@ -279,39 +284,10 @@ SH
   assert_no_grep 'check: rearm-resurface' "$out" "the $phase episode resurfaced for an old open decision"
   assert_grep 'crew.status' "$out" "successor missed the later event"
   assert_grep "$(printf '\tsignal\tcrew.status\t')" "$state/.wake-queue" "new event was not durable"
-  pass "a successor skips the $phase startup episode and delivers the next event"
-}
-
-# A handling successor must surface a pending episode consumed at startup.
-test_handling_successor_surfaces_startup_pending_episode() {
-  local dir state child now out
-  dir=$(make_case recovery-startup-pending)
-  state="$dir/state"
-  mkdir -p "$dir/home/data"
-  printf 'pending:downtime:startup.1.aaa\n' > "$state/.watcher-down"
-  chmod 600 "$state/.watcher-down"
-  printf '%s\t1\tcheck\tinbox:n1\tcheck: waiting row\n' "$(date +%s)" > "$state/.wake-queue"
-  out="$dir/watch.out"
-  PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" \
-    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 \
-    FM_WATCH_HANDLING_SUCCESSOR=1 "$WATCH" > "$out" 2>&1 &
-  child=$!
-  now=0
-  while [ "$now" -lt 40 ] && kill -0 "$child" 2>/dev/null; do
-    sleep 0.25
-    now=$((now + 1))
-  done
-  if kill -0 "$child" 2>/dev/null; then
-    kill -TERM "$child" 2>/dev/null || true
-    wait "$child" 2>/dev/null || true
-    fail "handling successor lost its startup recovery: $(cat "$out")"
+  if [ "$phase" = announced ]; then
+    assert_grep "$(printf '\tcheck\tinbox:n1\t')" "$state/.wake-queue" "startup lost the waiting row"
   fi
-  wait "$child" 2>/dev/null || true
-  [ "$(grep -c '^check: rearm-resurface$' "$out")" -eq 1 ] \
-    || fail "expected one startup recovery wake: $(cat "$out")"
-  grep "$(printf '\tcheck\tinbox:n1\t')" "$state/.wake-queue" >/dev/null \
-    || fail "startup recovery lost the waiting row"
-  pass "handling successor surfaces a pending episode consumed at startup"
+  pass "a successor skips the $phase startup episode and delivers the next event"
 }
 
 # T3: a row appended after the predecessor closes but before its handling
@@ -533,7 +509,7 @@ test_superseded_remote_capture_does_not_hold_recovery_open() {
 
 test_handling_successor_rechecks_startup_episode acked
 test_handling_successor_rechecks_startup_episode handling
-test_handling_successor_surfaces_startup_pending_episode
+test_handling_successor_rechecks_startup_episode announced
 test_handling_successor_does_not_go_blind
 test_handling_successor_resurfaces_a_row_appended_during_startup
 test_superseded_remote_capture_does_not_hold_recovery_open
