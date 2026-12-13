@@ -4361,25 +4361,15 @@ recovery_open_decision_pending() {
 }
 
 resurface_after_downtime() {
-  # Handling successors already have a predecessor-delivered wake on the way.
-  # Re-announcing from this cycle is what turned a lost handshake into an
-  # unbounded recovery loop. A handled host turn explicitly settles its
-  # handoff after consuming the predecessor's rows, making any row left for
-  # main a recoverable downtime episode.
-  if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ] && [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
-    if ! fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER"; then
-      echo "watcher: recovery state could not be consumed safely" >&2
-      exit 1
-    fi
-    [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
-    WATCHER_RECOVERY_PENDING=1
-  fi
   if [ "$WATCHER_RECOVERY_PENDING" -ne 1 ]; then
     if ! fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER"; then
       echo "watcher: recovery state could not be consumed safely" >&2
       exit 1
     fi
     [ "$FM_RECOVERY_MARKER_ACTION" = recover ] || return 0
+    if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
+      WATCHER_RECOVERY_PENDING=1
+    fi
   fi
   if recovery_queue_empty && ! recovery_open_decision_pending; then
     if [ "$RECOVERY_EMPTY_LOGGED" -eq 0 ]; then
@@ -4388,6 +4378,21 @@ resurface_after_downtime() {
     fi
     WATCHER_RECOVERY_PENDING=0
     return 0
+  fi
+  # The predecessor can start handling or acknowledge the episode after
+  # startup, even during the decision scan. An old open key must not revive
+  # that wake. A later append will publish pending downtime for the next poll.
+  if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
+    if ! fm_recovery_marker_snapshot "$WATCHER_DOWNTIME_MARKER"; then
+      echo "watcher: recovery state could not be inspected safely" >&2
+      exit 1
+    fi
+    case "$FM_RECOVERY_MARKER_TOKEN" in
+      acked:*|*:handling:*)
+        WATCHER_RECOVERY_PENDING=0
+        return 0
+        ;;
+    esac
   fi
   wake "check: rearm-resurface"
 }
