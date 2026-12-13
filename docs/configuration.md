@@ -555,6 +555,8 @@ If supervision is still overdue 10 minutes after the first attempt, it logs an a
 An away or quiet marker makes the check log only.
 
 Delivery requires `flock`, readable Linux procfs and a verified foreground session in tmux or Herdr with an idle, empty composer.
+For a detached Claude session, the check needs the `state/.lock-frontend` record that `bin/fm-lock.sh` writes when ownership moves from the front end to a background helper.
+Herdr delivery pauses during server replacement.
 Check `state/.continuity.log` for refusals, including unsupported terminals.
 Claude receives a reference to a private `state/operational-inbox/continuity-*.msg` record.
 

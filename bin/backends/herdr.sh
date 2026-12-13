@@ -3271,7 +3271,17 @@ fm_backend_herdr_parse_target() {  # <target>
 # Passive read-only probes (e.g. composer inspection) must stay observable-only
 # and fail fast on inactive or bad targets without starting a new server.
 fm_backend_herdr_target_observable() {  # <target>
+  local status socket dir
   fm_backend_herdr_parse_target "$1" || return 1
+  # During replacement the old server can still answer running. Require
+  # the socket directory from that same read before any continuity input.
+  if [ "${FM_BACKEND_HERDR_NO_AUTOSTART:-}" = 1 ]; then
+    status=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" status --json 2>/dev/null) || return 1
+    socket=$(jq -er 'select(.server.running == true) | .server.socket | strings | select(startswith("/"))' <<<"$status") || return 1
+    dir=$(dirname "$socket") || return 1
+    [ -d "$dir" ] && [ -x "$dir" ] && [ ! -e "$dir/$FM_BACKEND_HERDR_SERVER_REPLACING_MARKER" ]
+    return
+  fi
   [ "$(fm_backend_herdr_server_running_state "$FM_BACKEND_HERDR_SESSION")" = running ]
 }
 

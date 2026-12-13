@@ -76,17 +76,14 @@ overdue() {
   reason=watcher-down
 }
 
-# The timer inherits no trusted target. Read only the lock owner's pane
+# The timer inherits no trusted target. Read the verified front end's pane
 # coordinates, never a default pane, a caller override or a task endpoint.
 pin_primary() {
-  local item home='' h_env='' pane='' mux='' socket='' elapsed
   [ -f "$STATE/.lock" ] && [ ! -L "$STATE/.lock" ] || return 1
   pid=$(cat "$STATE/.lock") || return 1
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] && fm_harness_pid_alive "$pid" || return 1
   identity=$(fm_pid_identity "$pid") || return 1
-  # A reused PID cannot be the process that created an older session lock.
-  elapsed=$(ps -o etimes= -p "$pid" | tr -d ' ') || return 1
-  [[ "$elapsed" =~ ^[0-9]+$ ]] && [ "$(fm_path_age "$STATE/.lock")" -le "$((elapsed + 1))" ] || return 1
+  fm_session_lock_pid_predates_lock "$STATE" "$pid" || return 1
   if [ "$FM_HARNESS_IS_CLAUDE" = 1 ]; then
     harness=claude
   else
@@ -95,10 +92,20 @@ pin_primary() {
     harness=${harness#comm }
   fi
   session_id=
+  frontend=$pid
   if [ -e "$STATE/.lock-session" ] || [ -L "$STATE/.lock-session" ]; then
     session_id=$(fm_session_lock_recorded_session_id "$STATE") || return 1
     [ "$harness" = claude ] || return 1
+    frontend=$(fm_session_lock_frontend "$STATE" "$pid" "$session_id") || frontend=$pid
   fi
+  if [ "$pid" != "$frontend" ]; then
+    primary_environment "$pid" || return 1
+  fi
+  primary_environment "$frontend"
+}
+
+primary_environment() {
+  local item home='' h_env='' h_session='' pane='' mux='' socket=''
   while IFS= read -r -d '' item; do
     case "$item" in
       FM_HOME=*) home=${item#*=} ;;
@@ -106,18 +113,25 @@ pin_primary() {
       TMUX_PANE=*) mux=${item#*=} ;;
       TMUX=*) socket=${item#*=} ;;
       HERDR_ENV=*) h_env=${item#*=} ;;
-      HERDR_SESSION=*) server=${item#*=} ;;
+      HERDR_SESSION=*) h_session=${item#*=} ;;
       HERDR_PANE_ID=*) pane=${item#*=} ;;
     esac
-  done < "/proc/$pid/environ" || return 1
-  [ -n "$home" ] || home=$(fm_backend_process_cwd "$pid") || return 1
+  done < "/proc/$1/environ" || return 1
+  # A detached helper may lack pane coordinates, but a worker or another
+  # home's helper must never authorize input through the old front end.
+  if [ "$1" != "$frontend" ]; then
+    [ -z "$home" ] || [ "$home" -ef "$FM_HOME" ]
+    return
+  fi
+  [ -n "$home" ] || home=$(fm_backend_process_cwd "$1") || return 1
   [ "$home" -ef "$FM_HOME" ] || return 1
   if [[ "$mux" =~ ^%[0-9]+$ && "$socket" == /*,* ]]; then
     export TMUX="$socket" TMUX_PANE="$mux"
     backend=tmux
     target=$mux
-  elif [ "$h_env" = 1 ] && fm_backend_endpoint_atom_valid "$server" && [[ "$pane" =~ ^w[0-9]+:p[0-9]+$ ]]; then
+  elif [ "$h_env" = 1 ] && fm_backend_endpoint_atom_valid "$h_session" && [[ "$pane" =~ ^w[0-9]+:p[0-9]+$ ]]; then
     backend=herdr
+    server=$h_session
     target="$server:$pane"
     export FM_BACKEND_HERDR_NO_AUTOSTART=1
   else
@@ -131,13 +145,13 @@ pane_owns_session() {
   case "$backend" in
     tmux)
       pane_pid=$(tmux display-message -p -t "$target" '#{pane_pid}') || return 1
-      [[ "$pane_pid" =~ ^[1-9][0-9]*$ ]] && [ "$pane_pid" -gt 1 ] && fm_pid_descends_from "$pid" "$pane_pid" || return 1
-      pgid=$(ps -o pgid= -p "$pid" | tr -d ' ') || return 1
+      [[ "$pane_pid" =~ ^[1-9][0-9]*$ ]] && [ "$pane_pid" -gt 1 ] && fm_pid_descends_from "$frontend" "$pane_pid" || return 1
+      pgid=$(ps -o pgid= -p "$frontend" | tr -d ' ') || return 1
       [ "$pgid" -gt 1 ] && [ "$pgid" = "$(fm_tmux_agent_process "$target")" ] || return 1 ;;
     herdr)
       fm_backend_herdr_target_observable "$target" || return 1
       pane=$FM_BACKEND_HERDR_PANE
-      fm_backend_herdr_pane_owns_session "$server" "$pane" "$pid" || return 1
+      fm_backend_herdr_pane_owns_session "$server" "$pane" "$frontend" || return 1
       agent=$(fm_backend_herdr_cli "$server" agent get "$pane") || return 1
       jq -e --arg h "$harness" --arg id "$session_id" --arg pane "$pane" '
         .result.agent | .agent == $h and (.agent_session.agent // $h) == $h and (.pane_id // $pane) == $pane
@@ -148,6 +162,9 @@ pane_owns_session() {
   if [ -e "$STATE/.lock-session" ] || [ -L "$STATE/.lock-session" ]; then
     current=$(fm_session_lock_recorded_session_id "$STATE") || return 1
   fi
+  if [ "$frontend" != "$pid" ]; then
+    [ "$(fm_session_lock_frontend "$STATE" "$pid" "$current")" = "$frontend" ] || return 1
+  fi
   [ ! -e "$STATE/.lock.acquire" ] && [ ! -L "$STATE/.lock" ] \
     && [ "$(cat "$STATE/.lock")" = "$pid" ] \
     && [ "$(fm_pid_identity "$pid")" = "$identity" ] \
@@ -155,7 +172,7 @@ pane_owns_session() {
 }
 
 try_contact() {
-  local pid identity session_id harness backend target server='' busy verdict message
+  local pid frontend identity session_id harness backend target server='' busy verdict message
   local body='check: continuity gap. Verify ownership of the fleet lock before acting. Follow the primary supervision protocol, handle pending wakes and acknowledge only handled work. Leave watcher ownership with the existing hook or adapter.'
   # shellcheck source=bin/fm-backend.sh
   . "$bin/fm-backend.sh"

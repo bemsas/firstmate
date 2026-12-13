@@ -43,6 +43,11 @@
 # the sidecar, as for a line 1 in the ancestry, and a later acquisition
 # re-anchors.
 #
+# On Linux a trusted re-anchor also leaves a best-effort .lock-frontend
+# record for the desktop continuity check. Its two lines are the unchanged
+# conversation id and fm_session_lock_frontend_stamp for the pair. This
+# record never grants the front end any rights over the lock.
+#
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
 #        fm-lock.sh status    print holder and liveness; always exits 0.
 #                             A held lock is not proof the holder is consuming
@@ -205,6 +210,22 @@ publish_lock_session_or_die() {
   exit 1
 }
 
+# Carry the original live front end forward across successive helper changes.
+remember_frontend() {
+  local previous=$1 session front stamp tmp
+  [ -r /proc/sys/kernel/random/boot_id ] || return 0
+  fm_session_lock_same_session "$STATE" "$2" || return 1
+  session=$(fm_session_lock_recorded_session_id "$STATE") || return 1
+  fm_session_lock_pid_predates_lock "$STATE" "$previous" || return 1
+  front=$(fm_session_lock_frontend "$STATE" "$previous" "$session") || front=$previous
+  stamp=$(fm_session_lock_frontend_stamp "$me" "$front") || return 1
+  tmp=$(mktemp "$STATE/.lock-frontend.XXXXXX") || return 1
+  if ! { printf '%s\n%s\n' "$session" "$stamp" > "$tmp" && mv -fT "$tmp" "$STATE/.lock-frontend"; }; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 # This session already holds the lock, recorded as pid $1. Line 1 stays exactly
 # as recorded while that pid is alive and in this session's ancestry; only the
 # sidecar is refreshed, under the claim lock, so a /clear re-key inside the same
@@ -231,6 +252,7 @@ confirm_own_lock() {  # <recorded-pid>
       && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
       LEASE_LOCK_HELD=1
       REANCHOR=$recorded
+      remember_frontend "$recorded" "$pids" 2>/dev/null || true
       return 0
     fi
     publish_lock_session_or_die

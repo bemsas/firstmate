@@ -12,19 +12,29 @@ fi
 
 tmp=$(fm_test_tmproot fm-continuity)
 fake=$(fm_fakebin "$tmp")
-export HOME="$tmp" PATH="$fake:$PATH"
+export HOME="$tmp" PATH="$fake:$PATH" ROOT
 unset FM_WAKE_QUEUE FM_PROC_ROOT_OVERRIDE TMUX TMUX_PANE FM_TASK_INBOX FM_SUPERVISION_ACTOR
-owner=
+owner='' frontend=''
 stop_owner() {
-  if [ -n "$owner" ]; then
-    kill "$owner" 2>/dev/null || true
-    wait "$owner" 2>/dev/null || true
-    owner=
-  fi
+  local child
+  for child in "$owner" "$frontend"; do
+    [ -n "$child" ] || continue
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  done
+  owner='' frontend=''
 }
 trap 'stop_owner; fm_test_cleanup' EXIT
 ln -s "$(type -P sleep)" "$fake/claude"
 ln -s "$(type -P sleep)" "$fake/codex"
+mkdir "$tmp/helper"
+ln -s "$(type -P bash)" "$tmp/helper/claude"
+cat > "$tmp/reanchor" <<'SH'
+set -eu
+CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=main bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/acquired"
+touch "$FM_HOME/ready"
+exec "$1" 180
+SH
 REAL_DATE=$(type -P date)
 REAL_PS=$(type -P ps)
 export REAL_DATE REAL_PS
@@ -48,7 +58,7 @@ cat > "$fake/tmux" <<'SH'
 #!/usr/bin/env bash
 [[ "$*" == *'%77'* && "$TMUX" == "$FM_HOME/socket,1,0" ]] || exit 1
 case "$1:$*" in
-  display-message:*'#{pane_pid}'*) cat "$FM_HOME/state/.lock" ;;
+  display-message:*'#{pane_pid}'*) cat "$FM_HOME/pane-pid" ;;
   display-message:*'#{cursor_y}'*) echo 0 ;;
   capture-pane:*) cat "$FM_HOME/screen" ;;
   send-keys:*'-l '*) echo "$5" >> "$FM_HOME/text" ;;
@@ -64,24 +74,29 @@ echo "$1 $2" >> "$FM_HOME/calls"
 case "$1 $2" in
   'status --json')
     if [ -e "$FM_HOME/offline" ]; then echo '{"server":{"running":false}}'
-    else echo '{"server":{"running":true}}'; fi ;;
+    elif [ -e "$FM_HOME/no-socket" ]; then echo '{"server":{"running":true}}'
+    else printf '{"server":{"running":true,"socket":"%s/.server.socket"}}\n' "$FM_HOME"; fi ;;
   'agent get')
     printf '{"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":{"agent":"claude","kind":"id","value":"%s"}}}}\n' \
       "$(cat "$FM_HOME/status")" "$(cat "$FM_HOME/binding")" ;;
   'pane process-info')
-    pid=$(cat "$FM_HOME/state/.lock")
+    pid=$(cat "$FM_HOME/pane-pid")
     group=$(ps -o pgid= -p "$pid" | tr -d ' ')
     [ ! -e "$FM_HOME/foreign" ] || group=99999999
     printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p9","shell_pid":%s,"foreground_process_group_id":%s}}}\n' "$pid" "$group" ;;
   'pane read')
     cat "$FM_HOME/screen"
     if [ -e "$FM_HOME/switch" ]; then echo changed > "$FM_HOME/state/.lock-session"; fi
+    if [ -e "$FM_HOME/unpin" ] && [ -e "$FM_HOME/state/.lock-frontend" ]; then
+      mv "$FM_HOME/state/.lock-frontend" "$FM_HOME/old-proof"
+    fi
     if [ -e "$FM_HOME/recover" ]; then touch "$FM_HOME/state/.last-watcher-beat"; fi
     if [ -e "$FM_HOME/away" ]; then touch "$FM_HOME/state/.afk"; fi
     if [ -e "$FM_HOME/disappear" ]; then touch "$FM_HOME/offline"; fi ;;
   'pane send-text')
     [ "$3" = w1:p9 ] || exit 1
     echo "$4" >> "$FM_HOME/text"
+    if [ -e "$FM_HOME/replace" ]; then touch "$FM_HOME/firstmate-server-replacing"; fi
     [ ! -e "$FM_HOME/lost" ] || exit 1
     printf '❯ %s\n' "$4" > "$FM_HOME/screen" ;;
   'pane send-keys')
@@ -109,12 +124,19 @@ fixture() {
   printf '❯ \n' > "$FM_HOME/screen"
   if [ "$1" = tmux ]; then
     TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$fake/codex" 180 &
+  elif [ "$1" = detached-tmux ]; then
+    echo main > "$state/.lock-session"
+    TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 setsid "$fake/claude" 180 &
+  elif [ "$1" = detached-herdr ]; then
+    echo main > "$state/.lock-session"
+    HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 setsid "$fake/claude" 180 &
   else
     echo main > "$state/.lock-session"
     HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$fake/claude" 180 &
   fi
   owner=$!
   echo "$owner" > "$state/.lock"
+  echo "$owner" > "$FM_HOME/pane-pid"
 }
 
 healthy() {
@@ -219,13 +241,13 @@ test_queue() {
 
 test_refusals() {
   local fault
-  for fault in draft unknown busy foreign binding switch missing nonagent disappear; do
+  for fault in draft unknown busy foreign binding switch missing nonagent disappear no-socket; do
     fixture "$fault"
     case "$fault" in
       draft) printf '❯ unsent text\n' > "$FM_HOME/screen" ;;
       unknown) echo unreadable > "$FM_HOME/screen" ;;
       busy) echo working > "$FM_HOME/status" ;;
-      foreign|switch|disappear) touch "$FM_HOME/$fault" ;;
+      foreign|switch|disappear|no-socket) touch "$FM_HOME/$fault" ;;
       binding) echo different > "$FM_HOME/binding" ;;
       missing) mv "$state/.lock" "$FM_HOME/unlocked" ;;
       nonagent) echo "$$" > "$state/.lock" ;;
@@ -236,6 +258,82 @@ test_refusals() {
     grep -q 'ERROR' "$log" || fail "no loud refusal for $fault"
   done
   pass "busy, unknown, switched, foreign, missing and disappearing targets never receive input"
+}
+
+test_replacement() {
+  fixture replacing
+  touch "$FM_HOME/firstmate-server-replacing"
+  check
+  count "$FM_HOME/text" 0
+  count "$FM_HOME/keys" 0
+  grep -q ERROR "$log" || fail "replacement went unreported"
+  mv "$FM_HOME/firstmate-server-replacing" "$FM_HOME/replaced"
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  fixture mid-replacement
+  touch "$FM_HOME/replace"
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 0
+  pass "Herdr replacement blocks both a new send and Enter after typing without starting a server"
+}
+
+detached() {
+  local transport=$1 i
+  fixture "detached-$transport"
+  frontend=$owner
+  # An unrelated Claude process reclaims the same session through the real
+  # lock writer. The pane still contains the original, live front end.
+  if [ "$transport" = tmux ]; then
+    TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" &
+  else
+    HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" &
+  fi
+  owner=$!
+  for ((i=0; i<200; i++)); do
+    [ ! -e "$FM_HOME/ready" ] || break
+    sleep 0.02
+  done
+  [ -e "$FM_HOME/ready" ] && [ "$(cat "$state/.lock")" = "$owner" ] && [ "$owner" != "$frontend" ] \
+    || fail "fixture failed to move the session lock onto a detached model loop"
+}
+
+test_detached_herdr() {
+  detached herdr
+  echo other > "$FM_HOME/binding"
+  check
+  count "$FM_HOME/text" 0
+  echo main > "$FM_HOME/binding"
+  touch "$FM_HOME/unpin"
+  check
+  check
+  count "$FM_HOME/text" 0
+  count "$FM_HOME/keys" 0
+  mv "$FM_HOME/unpin" "$FM_HOME/pinned"
+  mv "$FM_HOME/old-proof" "$state/.lock-frontend"
+  check
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "a detached Claude owner can reach its verified Herdr front end only in the same session"
+}
+
+test_detached_tmux() {
+  detached tmux
+  echo other > "$state/.lock-session"
+  check
+  count "$FM_HOME/text" 0
+  echo main > "$state/.lock-session"
+  touch "$FM_HOME/background"
+  check
+  count "$FM_HOME/text" 0
+  mv "$FM_HOME/background" "$FM_HOME/foreground"
+  check
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "tmux requires the detached owner's original foreground Claude session"
 }
 
 test_away() {
@@ -343,4 +441,5 @@ test_unconfirmed() {
 }
 
 fm_test_run test_healthy test_nudge test_queue test_refusals test_away test_missing_beat \
-  test_tmux test_races test_stop_claim test_handoff test_unconfirmed
+  test_tmux test_races test_stop_claim test_handoff test_unconfirmed \
+  test_detached_herdr test_detached_tmux test_replacement

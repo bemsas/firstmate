@@ -833,6 +833,39 @@ fm_session_lock_recorded_session_id() {  # <state>
   printf '%s\n' "$recorded"
 }
 
+# A reused PID cannot have created an older lock. Linux ps and the file
+# timestamp are rounded independently to seconds.
+fm_session_lock_pid_predates_lock() {  # <state> <pid>
+  local elapsed
+  elapsed=$(ps -o etimes= -p "$2" | tr -d ' ') || return 1
+  [[ "$elapsed" =~ ^[0-9]+$ ]] && [ "$(fm_path_age "$1/.lock")" -le "$((elapsed + 1))" ]
+}
+
+# Linux continuity checks can follow a trusted Claude re-anchor back to
+# the original front end. Pin both processes to this boot and their kernel
+# start ticks, without copying command lines into the record.
+fm_session_lock_frontend_stamp() {  # <anchor> <front-end>
+  local boot anchor_start front_start
+  [[ "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[1-9][0-9]*$ ]] || return 1
+  IFS= read -r boot < /proc/sys/kernel/random/boot_id && [ -n "$boot" ] || return 1
+  _fm_proc_starttime_to anchor_start /proc "$1" || return 1
+  _fm_proc_starttime_to front_start /proc "$2" || return 1
+  printf '%s %s %s %s %s\n' "$2" "$front_start" "$1" "$anchor_start" "$boot"
+}
+
+# This proves the handoff only. The caller still has to prove the current
+# lock owner, the pane's foreground occupant and the empty composer.
+fm_session_lock_frontend() {  # <state> <anchor> <trusted-session-id>
+  local file=$1/.lock-frontend id stamp front
+  [ -n "$3" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  { IFS= read -r id && IFS= read -r stamp; } < "$file" || return 1
+  [ "$id" = "$3" ] || return 1
+  front=${stamp%% *}
+  [ -n "$stamp" ] && [ "$stamp" = "$(fm_session_lock_frontend_stamp "$2" "$front")" ] || return 1
+  fm_harness_pid_alive "$front" && [ "$FM_HARNESS_IS_CLAUDE" = 1 ] || return 1
+  printf '%s\n' "$front"
+}
+
 # True when the lock in state dir $1 was recorded by this same Claude session:
 # the trusted id equals the id recorded beside the lock. No trusted id, no
 # sidecar, or a different recorded id is false.
