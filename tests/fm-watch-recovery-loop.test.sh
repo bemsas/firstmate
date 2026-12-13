@@ -222,6 +222,66 @@ test_handling_successor_does_not_go_blind() {
   pass "a resurfacing handling successor stays alive and supervises instead of going blind"
 }
 
+# Block the first beacon after the startup arm-check. The prior turn can now
+# take over the episode before the successor scans an already seen decision.
+test_handling_successor_rechecks_startup_episode() {
+  local phase=$1 dir state child now out
+  dir=$(make_case "recovery-startup-$phase")
+  state="$dir/state"
+  out="$dir/watch.out"
+  mkdir -p "$dir/home/data"
+  printf 'needs-decision [key=old]: still open\n' > "$state/old.status"
+  # shellcheck disable=SC2016 # The fixture shell receives the library and state as arguments.
+  fx_env "$dir" bash -c '
+    . "$1"
+    fm_wake_status_mark_current "$2" "$2/old.status"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state" || fail "could not mark the prior decision seen"
+  printf 'pending:downtime:startup.1\n' > "$state/.watcher-down"
+  cat > "$dir/fakebin/touch" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = "$FM_STATE_OVERRIDE/.last-watcher-beat" ]; then
+  : > "$FM_STATE_OVERRIDE/ready"
+  while [ ! -e "$FM_STATE_OVERRIDE/resume" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.05; done
+fi
+exec "$REAL_TOUCH" "$@"
+SH
+  chmod +x "$dir/fakebin/touch"
+  REAL_TOUCH=$(command -v touch) PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=600 \
+    FM_WATCH_HANDLING_SUCCESSOR=1 "$WATCH" > "$out" 2>&1 &
+  child=$!
+  now=0
+  while [ ! -e "$state/ready" ] && [ "$now" -lt 120 ] && kill -0 "$child" 2>/dev/null; do
+    sleep 0.1
+    now=$((now + 1))
+  done
+  assert_present "$state/ready" "successor never reached its first beacon"
+  assert_grep 'announced:downtime:startup.1' "$state/.watcher-down" "startup did not consume the pending marker"
+  # shellcheck disable=SC2016 # The fixture shell advances the marker under its lock.
+  fx_env "$dir" bash -c '
+    . "$1"
+    fm_recovery_marker_begin_handling "$2" startup.1 || exit 1
+    [ "$3" = handling ] || fm_recovery_marker_ack "$2" startup.1
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$state/.watcher-down" "$phase" || fail "could not advance the episode"
+  printf 'done: new event\n' > "$state/crew.status"
+  : > "$state/resume"
+  now=0
+  while [ "$now" -lt 120 ] && kill -0 "$child" 2>/dev/null; do
+    sleep 0.1
+    now=$((now + 1))
+  done
+  if kill -0 "$child" 2>/dev/null; then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    fail "successor missed the new event after $phase: $(cat "$out")"
+  fi
+  wait "$child" || fail "successor failed after $phase: $(cat "$out")"
+  assert_no_grep 'check: rearm-resurface' "$out" "the $phase episode resurfaced for an old open decision"
+  assert_grep 'crew.status' "$out" "successor missed the later event"
+  assert_grep "$(printf '\tsignal\tcrew.status\t')" "$state/.wake-queue" "new event was not durable"
+  pass "a successor skips the $phase startup episode and delivers the next event"
+}
+
 # A handling successor must surface a pending episode consumed at startup.
 test_handling_successor_surfaces_startup_pending_episode() {
   local dir state child now out
@@ -471,6 +531,8 @@ test_superseded_remote_capture_does_not_hold_recovery_open() {
   pass "a superseded remote capture settles recovery while a real newer episode survives"
 }
 
+test_handling_successor_rechecks_startup_episode acked
+test_handling_successor_rechecks_startup_episode handling
 test_handling_successor_surfaces_startup_pending_episode
 test_handling_successor_does_not_go_blind
 test_handling_successor_resurfaces_a_row_appended_during_startup

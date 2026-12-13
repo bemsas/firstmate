@@ -104,6 +104,10 @@ write_arm_fixture() {
 #!/usr/bin/env bash
 if [ -n "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
   printf 'arm=%s predecessor=%s\n' "$$" "$FM_WATCH_PREDECESSOR_ARM_PID" >> "$FM_HOME/state/successor-ran"
+  if [ -e "$FM_HOME/state/supersede-on-start" ]; then
+    printf 'epoch=999 owner_pid=1 outcome=arming updated_at=%s\nfixture-superseder-identity\n' "$(date +%s)" \
+      > "$FM_HOME/state/.claude-autoarm-epoch"
+  fi
   if [ -e "$FM_HOME/state/successor-fail" ]; then
     printf 'watcher: FAILED - no live watcher with a fresh beacon\n'
     exit 1
@@ -212,6 +216,13 @@ SH
 printf '%s\n' "${FM_GUARD_GRACE:-unset}" > "$FM_HOME/state/arm-received-grace"
 printf 'watcher: attached pid=%s (beacon 2s)\n' "$$"
 exit 0
+SH
+      ;;
+    repeated-refusal)
+      cat >> "$dir/bin/fm-watch-arm.sh" <<'SH'
+printf 'acked:handling:prior\n' > "$FM_HOME/state/.watcher-down"
+printf 'watcher: attached pid=%s (beacon fresh)\n' "$$"
+printf 'check: rearm-resurface\n'
 SH
       ;;
     attached-delivered)
@@ -2140,6 +2151,11 @@ SH
         ;;
       benign-refusal)
         cat <<'SH'
+if [ -e "$FM_HOME/state/.watcher-down" ]; then
+  printf 'pending:downtime:later\n' > "$FM_HOME/state/.watcher-down"
+  printf 'signal: later.status\n'
+  exit 0
+fi
 printf 'acked:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 printf 'signal: fixture.status\n'
 printf 'supervision-host: branch-outcome: fixture\n'
@@ -2304,10 +2320,121 @@ test_host_stand_down_is_silent() {
   pass "auto-arm: a host that stood down closes silently without a retry"
 }
 
-# Main already drained and acknowledged the wake, so the rewake is refused on a
-# marker that is no longer downtime: that refusal stays silent and opens no
-# failure episode.
-test_host_benign_rewake_refusal_opens_no_failure_episode() {
+# Force the attached close even though the preceding turn has already taken
+# the episode. The next foreground arm must follow the detached successor.
+test_refused_close_follows_successor() {
+  local phase=$1 dir state out status pid now successor marker
+  dir=$(make_primary_dir "$TMP_ROOT/refused-$phase")
+  state="$dir/state"
+  out="$dir/hook.out"
+  : > "$state/task.meta"
+  printf 'announced:downtime:prior\n' > "$state/.watcher-down"
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+state="$FM_HOME/state"
+if [ -n "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
+  mkdir "$state/singleton" || { echo 'watcher: FAILED - duplicate successor'; exit 1; }
+  echo "$$" >> "$state/successors"
+  printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+  while [ ! -e "$state/release-$$" ] && [ "$SECONDS" -lt 60 ]; do sleep 0.05; done
+  rmdir "$state/singleton"
+  exit 0
+fi
+if [ ! -s "$state/successors" ]; then
+  printf 'watcher: attached pid=%s (beacon fresh)\n' "$$"
+  : > "$state/attached"
+  while [ ! -e "$state/close" ] && [ "$SECONDS" -lt 60 ]; do sleep 0.05; done
+  echo 'check: rearm-resurface'
+else
+  peer=$(cat "$state/successors")
+  kill -0 "$peer" || exit 1
+  printf 'watcher: attached pid=%s (beacon fresh)\n' "$peer"
+  : > "$state/release-$peer"
+  while [ -d "$state/singleton" ] && [ "$SECONDS" -lt 60 ]; do sleep 0.05; done
+  printf 'pending:downtime:later\n' > "$state/.watcher-down"
+  echo 'signal: task.status done: second event'
+fi
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  run_autoarm_bg "$dir" "$out"
+  pid=$RUN_AUTOARM_BG_PID
+  now=$SECONDS
+  while [ ! -e "$state/attached" ] && kill -0 "$pid" 2>/dev/null && [ $((SECONDS - now)) -lt 60 ]; do sleep 0.1; done
+  assert_present "$state/attached" "first arm did not attach"
+  FM_HOME="$dir" bash -c '
+    . "$FM_HOME/bin/fm-wake-lib.sh"
+    fm_recovery_marker_begin_handling "$1" prior || exit 1
+    [ "$2" = handling ] || fm_recovery_marker_ack "$1" prior
+  ' _ "$state/.watcher-down" "$phase" || fail "could not advance the attached episode"
+  marker=$(cat "$state/.watcher-down")
+  : > "$state/close"
+  status=0
+  wait "$pid" || status=$?
+  assert_present "$state/successors" "the attached close never started a successor"
+  successor=$(tail -1 "$state/successors")
+  kill -0 "$successor" || fail "no watcher survived the hook"
+  : > "$state/release-$successor"
+  expect_code 2 "$status" "lost listener after $phase (ledger=$(epoch_outcome "$dir"), successors=$(cat "$state/successors"))"
+  [ "$(wc -l < "$state/successors")" -eq 2 ] || fail "expected one singleton per close"
+  [ "$(grep -c '^firstmate watcher wake' "$out")" -eq 1 ] || fail "expected one handling turn: $(cat "$out")"
+  assert_grep 'signal: task.status done: second event' "$out" "second event was lost"
+  assert_no_grep 'check: rearm-resurface' "$out" "refused close leaked into the next turn"
+  assert_no_grep 'did not confirm' "$out" "successor overlapped another watcher"
+  assert_absent "$state/.claude-autoarm-failure-notified" "a recovered refusal opened a failure episode"
+  assert_grep "generation=1 marker=${marker%:*} attempt=2 exit=2" "$state/.claude-autoarm-last-refusal" \
+    "missing the owned refusal and eventual exit"
+  [ "$(epoch_outcome "$dir")" = rewake ] && [ "$(epoch_field "$dir" recovery_generation)" = later ] \
+    || fail "the one rewake did not commit the second event"
+  pass "auto-arm: an attached $phase close follows one successor and delivers only the next event"
+}
+
+test_refused_close_exhaustion_notifies() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/refused-exhaustion")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" repeated-refusal
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "repeated refusals must wake Claude with a failure"
+  [ "$(wc -l < "$dir/state/arm-ran")" -eq 2 ] || fail "refused closes exceeded the arm attempt budget"
+  assert_contains "$out" "auto-arm FAILED" "exhausted refusal was silent"
+  assert_present "$dir/state/.claude-autoarm-failure-notified" "exhaustion was not recorded"
+  assert_grep 'generation=1 marker=acked:handling attempt=2 exit=2' "$dir/state/.claude-autoarm-last-refusal" \
+    "missing the exhausted refusal and exit"
+  [ "$(epoch_outcome "$dir")" = failed ] || fail "refusal left the ledger at $(epoch_outcome "$dir")"
+  pass "auto-arm: repeated refused closes exhaust the bounded retries and notify"
+}
+
+test_refused_close_notice_write_failure_keeps_listener() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/refused-no-notice")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" repeated-refusal
+  ln -s "$dir/state/missing/notice" "$dir/state/.claude-autoarm-failure-notified"
+  out=$(FM_CLAUDE_AUTOARM_ATTEMPTS=1 run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "an unwritable notice must not strand the detached successor"
+  assert_contains "$out" "auto-arm FAILED" "no reason for the last-resort continuation"
+  [ "$(epoch_outcome "$dir")" = failed-suppressed ] || fail "no committed retry after notice failure"
+  pass "auto-arm: notice write failure after refusal still commits a retry"
+}
+
+test_refused_close_respects_supersession() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/refused-superseded")
+  : > "$dir/state/task.meta"
+  : > "$dir/state/supersede-on-start"
+  write_arm_fixture "$dir" repeated-refusal
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "the superseding generation owns the listener"
+  [ -z "$out" ] || fail "a superseded hook emitted a stale banner: $out"
+  [ "$(wc -l < "$dir/state/arm-ran")" -eq 1 ] || fail "a superseded hook tried to attach again"
+  [ "$(epoch_field "$dir" epoch)" = 999 ] || fail "a superseded hook changed the winning ledger"
+  assert_absent "$dir/state/.claude-autoarm-last-refusal" "losing hook wrote a refusal record"
+  pass "auto-arm: supersession during successor startup prevents retry and delivery"
+}
+
+# An acknowledgement retires only the previous event. With supervision still
+# needed, the host must park again for the next one under the same claim.
+test_host_acknowledged_close_reparks() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/host-benign-refusal")
   mkdir -p "$dir/config"
@@ -2315,11 +2442,14 @@ test_host_benign_rewake_refusal_opens_no_failure_episode() {
   : > "$dir/state/task.meta"
   write_host_fixture "$dir" benign-refusal
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  expect_code 0 "$status" "a refused rewake on an acknowledged marker must stay silent"
+  expect_code 2 "$status" "the host must deliver the event after an acknowledged close"
+  [ "$(wc -l < "$dir/state/host-ran")" -eq 2 ] || fail "host did not park again exactly once"
+  assert_contains "$out" "signal: later.status" "host lost the next event"
+  assert_not_contains "$out" "signal: fixture.status" "host replayed the acknowledged close"
   assert_not_contains "$out" "auto-arm FAILED" "a benign refusal must not deliver a failure notice"
   assert_absent "$dir/state/.claude-autoarm-failure-notified" "a benign refusal opened a failure episode"
-  [ "$(epoch_outcome "$dir")" != failed ] || fail "a benign refusal must not record outcome=failed"
-  pass "auto-arm: a host rewake refused on an acknowledged marker opens no failure episode"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "host did not commit the later event"
+  pass "auto-arm: the host parks again after acknowledgement without opening a failure episode"
 }
 
 # The host handed a wake back but left the marker in handling (pending or
@@ -2424,6 +2554,12 @@ test_fm_lock_status_still_works_with_shared_lib() {
   pass "fm-lock: shared session-lock lib preserves the status path"
 }
 
+test_refused_close_follows_successor acked
+test_refused_close_follows_successor handling
+test_refused_close_exhaustion_notifies
+test_refused_close_notice_write_failure_keeps_listener
+test_refused_close_respects_supersession
+test_host_acknowledged_close_reparks
 test_inert_in_child_worktree
 test_inert_without_session_lock
 test_reclaims_stale_session_lock_before_arming
@@ -2490,7 +2626,6 @@ test_host_handback_beside_a_quiet_record_carries_no_away_note
 test_plain_arm_banner_keeps_its_wake_line_cap
 test_host_handback_carries_every_host_line
 test_host_stand_down_is_silent
-test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
 test_host_crash_is_retried_then_reported

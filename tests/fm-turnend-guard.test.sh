@@ -2109,7 +2109,8 @@ test_hook_claude_mode_concurrent_recovery_resets_are_idempotent() {
 # generations after it. <variant> picks the terminal path: arm (the watcher
 # arm keeps failing), lost-handback / lost-announced-handback (the supervision
 # host hands back a wake but leaves a pending or announced handling marker, so
-# no rewake can commit), or signal (the hook is TERMed mid-arm).
+# no rewake can commit), refused-close (a detached successor stays healthy
+# after a refused rewake), or signal (the hook is TERMed mid-arm).
 assert_autoarm_commits_attended_alarm_on_exhausted_continuation() {
   local variant=$1 dir i guard_status auto_status pid identity
   local alarmed=-1 loud=0 suppressed_reasons=0 empty=0
@@ -2117,6 +2118,31 @@ assert_autoarm_commits_attended_alarm_on_exhausted_continuation() {
   : > "$dir/state/task1.meta"
   install_integrated_autoarm "$dir"
   case "$variant" in
+    refused-close)
+      {
+        printf '#!/usr/bin/env bash\n'
+        declare -f record_watcher_lock
+        cat <<'SH'
+. "$FM_HOME/bin/fm-wake-lib.sh"
+state="$FM_HOME/state"
+if [ -n "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
+  if fm_watcher_healthy "$state" "$FM_HOME/bin/fm-watch.sh" 300 "$FM_HOME"; then
+    printf 'watcher: attached pid=%s\n' "$FM_WATCHER_HEALTHY_PID"
+    exit 0
+  fi
+  record_watcher_lock "$FM_HOME" "$$" "$(fm_pid_identity "$$")"
+  touch "$state/.last-watcher-beat"
+  printf 'watcher: started pid=%s\n' "$$"
+  while [ -e "$state/task1.meta" ] && [ ! -e "$state/release" ]; do sleep 0.1; done
+  exit 0
+fi
+# Hold this claim open until the guard has observed it.
+while [ ! -f "$FM_HOME/guard-$STOP_NUMBER.status" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.1; done
+printf 'acked:handling:prior\n' > "$state/.watcher-down"
+printf 'check: rearm-resurface\n'
+SH
+      } > "$dir/bin/fm-watch-arm.sh"
+      ;;
     arm|alarm-signal)
       printf '#!/usr/bin/env bash\nsleep 1\nprintf '"'"'watcher: FAILED - persistent fixture failure\\n'"'"'\nexit 1\n' > "$dir/bin/fm-watch-arm.sh"
       ;;
@@ -2163,6 +2189,9 @@ SH
   # lock as its own session's however the test itself is launched.
   cat > "$dir/stop-driver.sh" <<'SH'
 i=$1 variant=$2
+if [ "$variant" = refused-close ]; then
+  export STOP_NUMBER=$i FM_CLAUDE_TURNEND_BLOCK_BUDGET=3
+fi
 # Each Stop is a new fake-claude pid, as a real Stop is a new hook process.
 # The session lock sidecar is what makes those Stops the same session, so an
 # interrupted episode can still exhaust its budget instead of resetting.
@@ -2214,6 +2243,11 @@ SH
     grep -q 'suppressed continuation' "$dir/auto-$i.out" && suppressed_reasons=$((suppressed_reasons + 1))
     { [ "$auto_status" -eq 2 ] && [ ! -s "$dir/auto-$i.out" ]; } && empty=$((empty + 1))
     case "$variant" in
+      refused-close)
+        FM_HOME="$dir" bash -c '. "$FM_HOME/bin/fm-wake-lib.sh"
+          fm_watcher_healthy "$FM_HOME/state" "$FM_HOME/bin/fm-watch.sh" 300 "$FM_HOME"' \
+          || fail "detached successor was unhealthy after stop $i"
+        ;;
       lost-handback|lost-announced-handback)
         # The host's actionable wake lines ride every hand-back that rewakes.
         if [ "$auto_status" -eq 2 ]; then
@@ -2223,6 +2257,16 @@ SH
         ;;
     esac
   done
+  if [ "$variant" = refused-close ]; then
+    : > "$dir/state/release"
+    local notices
+    notices=$(grep -l 'auto-arm FAILED' "$dir"/auto-*.out | wc -l)
+    [ "$notices" -eq 1 ] || fail "$notices notices for one refused-close episode (alarm at stop $alarmed)"
+    [ "$alarmed" -eq 5 ] || fail "expected the alarm after three retries, got stop $alarmed"
+    for i in 6 7; do
+      expect_code 0 "$(cat "$dir/guard-$i.status")" "the guard re-blocked after the refused-close alarm"
+    done
+  fi
   assert_present "$dir/state/.claude-autoarm-failure-notified" "the failure episode notice was never consumed ($variant)"
   [ "$alarmed" -ge 0 ] || fail "the auto-arm never committed the attended alarm ($variant)"
   expect_code 2 "$(cat "$dir/auto-$alarmed.status")" "the committing invocation must deliver its final rewake ($variant)"
@@ -2231,6 +2275,7 @@ SH
   [ "$empty" -eq 0 ] || fail "$empty rewake-triggering continuations carried an empty body ($variant)"
   expect_code 2 "$(cat "$dir/auto-1.status")" "the first exhausted failure must still notify ($variant)"
   case "$variant" in
+    refused-close) assert_contains "$(cat "$dir/auto-1.out")" "auto-arm FAILED - no listener" "the first refusal omitted its notice" ;;
     arm|alarm-signal) assert_contains "$(cat "$dir/auto-1.out")" "automatic supervision mechanism is broken" "the first failure omitted its notice" ;;
     signal) assert_contains "$(cat "$dir/auto-1.out")" "firstmate watcher auto-arm INTERRUPTED" "the first interruption omitted its notice" ;;
     *) assert_contains "$(cat "$dir/auto-1.out")" "auto-arm FAILED - the supervision host returned an actionable wake" "the first lost hand-back omitted its notice" ;;
@@ -2257,6 +2302,11 @@ SH
   assert_absent "$dir/state/.claude-autoarm-failure-notified" "positive recovery left the failure notice ($variant)"
   assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "positive recovery left the attended alarm ($variant)"
   assert_absent "$dir/state/.turnend-claude-blocks" "positive recovery left the block budget ($variant)"
+}
+
+test_hook_claude_mode_refused_close_preserves_failure_budget() {
+  assert_autoarm_commits_attended_alarm_on_exhausted_continuation refused-close
+  pass "fm-turnend-guard --claude: a healthy detached successor preserves the refused-close budget through one attended alarm"
 }
 
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation() {
@@ -2736,6 +2786,7 @@ test_hook_claude_mode_frozen_epoch_reaches_bounded_fail_open
 test_hook_claude_mode_frozen_epoch_without_verified_failure_spends_budget_and_keeps_blocking
 test_hook_claude_mode_recovery_contention_is_not_ordinary_allow
 test_hook_claude_mode_concurrent_recovery_resets_are_idempotent
+test_hook_claude_mode_refused_close_preserves_failure_budget
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
