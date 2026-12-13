@@ -44,8 +44,9 @@
 # re-anchors.
 #
 # On Linux a trusted re-anchor or same-session reclaim of a dead helper
-# preserves .lock-frontend for desktop continuity. Its two lines are the unchanged
-# conversation id and fm_session_lock_frontend_stamp for the pair. This
+# preserves .lock-frontend for desktop continuity. Its two lines are the current
+# conversation id and fm_session_lock_frontend_stamp for the pair. A /clear
+# can update only the id, with both processes still verified. This
 # record never grants the front end any rights over the lock.
 #
 # Usage: fm-lock.sh           acquire; exit 1 unless ownership is verified
@@ -213,30 +214,27 @@ publish_lock_session_or_die() {
 # Read the old lock and sidecar together under the claim lock, before
 # publication can replace either. Only a live owner can seed the proof.
 frontend_record() {  # <previous>
-  local previous=$1 session front stamp reclaim='' proof_mode=''
+  local previous=$1 session front stamp start reclaim=''
   [ -r /proc/sys/kernel/random/boot_id ] || return 1
   fm_session_lock_same_session "$STATE" || return 1
   session=$(fm_session_lock_recorded_session_id "$STATE") || return 1
-  if [ -n "$REANCHOR" ]; then
-    if ! fm_session_lock_pid_predates_lock "$STATE" "$previous"; then
-      reclaim=--reclaim-dead
-      proof_mode=$reclaim
-    fi
-  else
+  if [ -z "$REANCHOR" ] || ! fm_session_lock_pid_predates_lock "$STATE" "$previous"; then
     reclaim=--reclaim-dead
   fi
   if ! front=$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim"); then
-    if [ -n "$REANCHOR" ]; then
-      proof_mode=--reclaim-dead
-      front=$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$proof_mode") || front=$previous
-    else
-      return 1
-    fi
+    # A failed lifetime check permits only an existing dead-helper proof.
+    [ -z "$reclaim" ] || return 1
+    # A previously live helper may have exited during the probe.
+    reclaim=--reclaim-dead
+    front=$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim") || front=$previous
   fi
   stamp=$(fm_session_lock_frontend_stamp "$me" "$front") || return 1
   # Refuse a PID recycled between reading the old record and sampling the new pair.
-  if [ "$front" != "$previous" ]; then
-    [ "$(fm_session_lock_frontend "$STATE" "$previous" "$session" "${proof_mode:-$reclaim}")" = "$front" ] || return 1
+  if [ "$front" = "$previous" ]; then
+    read -r _ start _ <<< "$stamp"
+    fm_session_lock_start_predates_lock "$STATE" "$start" || return 1
+  else
+    [ "$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim")" = "$front" ] || return 1
   fi
   printf '%s\n%s\n' "$session" "$stamp"
 }
@@ -248,6 +246,16 @@ remember_frontend() {  # <verified-record>
     rm -f "$tmp"
     return 1
   fi
+}
+
+# A /clear changes the trusted ID while the same model loop holds the
+# claim lock. Carry the exact old stamp only if both processes still match.
+rekey_frontend() {  # <previous-session>
+  local current stamp
+  current=$(fm_session_lock_recorded_session_id "$STATE") || return 1
+  [ "$current" != "$1" ] || return 0
+  stamp=$(fm_session_lock_frontend "$STATE" "$me" "$1" --stamp) || return 1
+  remember_frontend "$current"$'\n'"$stamp"
 }
 
 # This session already holds the lock, recorded as pid $1. Line 1 stays exactly
@@ -263,7 +271,7 @@ remember_frontend() {  # <verified-record>
 # prior-session-sweep-is-finishing refusal is a takeover rule and does not
 # apply here.
 confirm_own_lock() {  # <recorded-pid>
-  local recorded pids waited=0
+  local recorded pids waited=0 prior=''
   if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
     fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
     CLAIM_LOCK_HELD=1
@@ -278,8 +286,14 @@ confirm_own_lock() {  # <recorded-pid>
       REANCHOR=$recorded
       return 0
     fi
+    if [ "$recorded" = "$me" ] && [ -f "$STATE/.lock-frontend" ]; then
+      prior=$(fm_session_lock_recorded_session_id "$STATE") || prior=''
+    fi
     publish_lock_session_or_die
     commit_lock_session
+    if [ -n "$prior" ]; then
+      rekey_frontend "$prior" 2>/dev/null || true
+    fi
     release_claim_lock
     echo "lock acquired: harness pid $recorded"
     exit 0

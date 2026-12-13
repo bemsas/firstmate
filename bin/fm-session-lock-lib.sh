@@ -841,6 +841,20 @@ fm_session_lock_pid_predates_lock() {  # <state> <pid>
   [[ "$elapsed" =~ ^[0-9]+$ ]] && [ "$(fm_path_age "$1/.lock")" -le "$((elapsed + 1))" ]
 }
 
+# Seeding a durable front-end proof needs finer resolution than ps. Read
+# uptime before wall time and include the whole start tick, so an ambiguous
+# start near the lock timestamp fails closed.
+fm_session_lock_start_predates_lock() {  # <state> <stamped-start-ticks>
+  local hz uptime now written
+  hz=$(getconf CLK_TCK) || return 1
+  read -r uptime _ < /proc/uptime || return 1
+  now=$(date +%s.%N) && written=$(date -r "$1/.lock" +%s.%N) || return 1
+  [[ "$hz" =~ ^[1-9][0-9]*$ && "$2" =~ ^[0-9]+$ ]] || return 1
+  [[ "$uptime" =~ ^[0-9]+\.[0-9]+$ && "$now" =~ ^[0-9]+\.[0-9]+$ && "$written" =~ ^[0-9]+\.[0-9]+$ ]] || return 1
+  LC_ALL=C awk -v now="$now" -v up="$uptime" -v start="$2" -v hz="$hz" -v lock="$written" \
+    'BEGIN { exit !(now - up + (start + 1) / hz < lock) }'
+}
+
 # Linux continuity checks can follow a trusted Claude re-anchor back to
 # the original front end. Pin both processes to this boot and their kernel
 # start ticks, without copying command lines into the record.
@@ -861,7 +875,7 @@ fm_session_lock_frontend_stamp() {  # <anchor> <front-end> [<dead-anchor-start>]
 
 # This proves the handoff only. The caller still has to prove the current
 # lock owner, the pane's foreground occupant and the empty composer.
-fm_session_lock_frontend() {  # <state> <anchor> <trusted-session-id> [--reclaim-dead]
+fm_session_lock_frontend() {  # <state> <anchor> <trusted-session-id> [--reclaim-dead|--stamp]
   local file=$1/.lock-frontend id stamp front retired_start=''
   [ -n "$3" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 1
   { IFS= read -r id && IFS= read -r stamp; } < "$file" || return 1
@@ -875,7 +889,11 @@ fm_session_lock_frontend() {  # <state> <anchor> <trusted-session-id> [--reclaim
   fi
   [ -n "$stamp" ] && [ "$stamp" = "$(fm_session_lock_frontend_stamp "$2" "$front" "$retired_start")" ] || return 1
   fm_harness_pid_alive "$front" && [ "$FM_HARNESS_IS_CLAUDE" = 1 ] || return 1
-  printf '%s\n' "$front"
+  if [ "${4:-}" = --stamp ]; then
+    printf '%s\n' "$stamp"
+  else
+    printf '%s\n' "$front"
+  fi
 }
 
 # True when the lock in state dir $1 was recorded by this same Claude session:

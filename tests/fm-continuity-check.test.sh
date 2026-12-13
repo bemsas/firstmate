@@ -32,6 +32,10 @@ ln -s "$(type -P bash)" "$tmp/helper/claude"
 cat > "$tmp/reanchor" <<'SH'
 set -eu
 CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=$2 bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/acquired"
+if [ -e "$FM_HOME/rekey" ]; then
+  cp "$FM_HOME/state/.lock-frontend" "$FM_HOME/original-proof"
+  CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=cleared bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/confirmed"
+fi
 touch "$FM_HOME/ready-$$"
 exec "$1" 180
 SH
@@ -135,6 +139,8 @@ fixture() {
     HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$fake/claude" 180 &
   fi
   owner=$!
+  # The fake front end must predate its lock by at least one kernel tick.
+  if [[ "$1" == detached-* ]]; then sleep 0.05; fi
   echo "$owner" > "$state/.lock"
   echo "$owner" > "$FM_HOME/pane-pid"
 }
@@ -314,6 +320,46 @@ test_detached_reclaim() {
   count "$FM_HOME/text" 1
   count "$FM_HOME/keys" 1
   pass "a same-session helper reclaiming a dead owner's lock keeps the verified live front end"
+}
+
+test_younger_frontend_refused() {
+  local age before
+  for age in old recent; do
+    before=$(date +%s.%N)
+    fixture "detached-tmux-younger-$age"
+    frontend=$owner
+    # A process started even a fraction of a second after the old lock
+    # cannot be its original front end, even with a matching session ID.
+    if [ "$age" = old ]; then
+      touch -d "@$((NOW - 3600))" "$state/.lock"
+      check
+      count "$FM_HOME/text" 0
+    else
+      touch -d "@$before" "$state/.lock"
+    fi
+    start_helper tmux main
+    check
+    count "$FM_HOME/text" 0
+    count "$FM_HOME/keys" 0
+    [ ! -e "$state/.lock-frontend" ] || fail "younger PID was recorded as a front end"
+    grep -q 'ERROR unverified' "$log" || fail "missing refusal for $age lock"
+  done
+  pass "re-anchoring never promotes a process younger than the old lock"
+}
+
+test_detached_rekey() {
+  fixture detached-tmux-rekey
+  frontend=$owner
+  touch "$FM_HOME/rekey"
+  start_helper tmux main
+  [ "$(cat "$state/.lock-session")" = cleared ] || fail "same-process session ID did not change"
+  check
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  [ "$(tail -1 "$state/.lock-frontend")" = "$(tail -1 "$FM_HOME/original-proof")" ] \
+    || fail "a re-key changed the process proof"
+  pass "a same-process /clear retains the original verified front end"
 }
 
 test_reanchor_owner_exits_during_probe() {
@@ -523,4 +569,5 @@ test_unconfirmed() {
 fm_test_run test_healthy test_nudge test_queue test_refusals test_away test_missing_beat \
   test_tmux test_races test_stop_claim test_handoff test_unconfirmed \
   test_detached_herdr test_detached_tmux test_replacement test_contract_away test_contract_quiet \
-  test_detached_reclaim test_reanchor_owner_exits_during_probe test_detached_reclaim_refusals
+  test_detached_reclaim test_reanchor_owner_exits_during_probe test_detached_reclaim_refusals \
+  test_younger_frontend_refused test_detached_rekey
