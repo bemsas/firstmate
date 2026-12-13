@@ -242,8 +242,22 @@ allow_supervised_stop() {
   exit 2
 }
 
+# A detached successor can keep beating after its listener failed to commit
+# a wake. Keep charging that episode even if the next Stop is already arming.
+# The last refusal survives recovery, so ignore it if it predates this notice.
+refused_close_pending() {
+  local refusal="$STATE/.claude-autoarm-last-refusal"
+  [ "$CLAUDE_MODE" -eq 1 ] && [ -e "$FAILURE_NOTICE" ] && [ -s "$refusal" ] \
+    && [ ! "$refusal" -ot "$FAILURE_NOTICE" ] || return 1
+  case "$(_fm_autoarm_epoch_field "$STATE/.claude-autoarm-epoch" outcome)" in
+    arming|failed|failed-suppressed) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
-  allow_supervised_stop
+  refused_close_pending || allow_supervised_stop
+  [ ! -e "$FAILURE_ALARM" ] || exit 0
 fi
 
 # Away mode transfers supervision ownership from the watcher to the away-mode
@@ -410,9 +424,13 @@ budget_account_current_epoch() {  # [observe|block]
   return 0
 }
 
+watcher_proves_recovery() {
+  fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" && ! refused_close_pending
+}
+
 autoarm_owns_recovery() {
   local pid role outcome age
-  fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME" && return 0
+  watcher_proves_recovery && return 0
   # An open generation claim owns recovery; fm_autoarm_claim_open in
   # bin/fm-wake-lib.sh owns the full predicate, including session reachability.
   # The outcome cases below still cover a claim that finished moments ago, so
@@ -504,7 +522,7 @@ terminal_fail_open() {
     fm_lock_release "$OWNER_LOCK"
     return 1
   fi
-  if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
+  if watcher_proves_recovery; then
     if ! fm_failure_episode_reset "$STATE" held; then
       fm_lock_release "$BUDGET_LOCK"
       fm_lock_release "$OWNER_LOCK"
@@ -547,7 +565,7 @@ failure_episode_verified() {
 i=0
 while [ "$i" -lt $((SYNC_WAIT_MS / 100)) ]; do
   if autoarm_owns_recovery; then
-    if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
+    if watcher_proves_recovery; then
       fm_failure_episode_reset "$STATE" || exit 2
     fi
     exit 0
@@ -556,7 +574,7 @@ while [ "$i" -lt $((SYNC_WAIT_MS / 100)) ]; do
   i=$((i + 1))
 done
 if autoarm_owns_recovery; then
-  if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
+  if watcher_proves_recovery; then
     fm_failure_episode_reset "$STATE" || exit 2
   fi
   exit 0
