@@ -44,6 +44,9 @@ if [ "$*" = +%s ]; then echo "$NOW"; else exec "$REAL_DATE" "$@"; fi
 SH
 cat > "$fake/ps" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = -o ] && [ "${2:-}" = etimes= ] && [ "${4:-}" = "${RETIRE_ON_ELAPSED_PID:-}" ] && [ -n "${RETIRE_ON_ELAPSED_PID:-}" ]; then
+  kill "$RETIRE_ON_ELAPSED_PID" 2>/dev/null || true
+fi
 if [ "${4:-}" = tpgid= ]; then
   if [ -e "$FM_HOME/background" ]; then echo -1; else exec "$REAL_PS" -p "$2" -o pgid=; fi
 else
@@ -313,6 +316,29 @@ test_detached_reclaim() {
   pass "a same-session helper reclaiming a dead owner's lock keeps the verified live front end"
 }
 
+test_reanchor_owner_exits_during_probe() {
+  local previous next i
+  detached tmux -race
+  previous=$owner
+  RETIRE_ON_ELAPSED_PID=$previous
+  export RETIRE_ON_ELAPSED_PID
+  TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" main &
+  next=$!
+  wait "$previous" 2>/dev/null || true
+  unset RETIRE_ON_ELAPSED_PID
+  owner=$next
+  for ((i=0; i<200; i++)); do
+    [ ! -e "$FM_HOME/ready-$owner" ] || break
+    sleep 0.02
+  done
+  [ -e "$FM_HOME/ready-$owner" ] && [ "$(cat "$state/.lock")" = "$owner" ] \
+    || fail "successor did not reclaim after the confirmed helper exited"
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "a helper exiting during re-anchor validation carries its verified front end"
+}
+
 test_detached_reclaim_refusals() {
   local fault session
   for fault in foreign-session reused-front prior-boot; do
@@ -497,4 +523,4 @@ test_unconfirmed() {
 fm_test_run test_healthy test_nudge test_queue test_refusals test_away test_missing_beat \
   test_tmux test_races test_stop_claim test_handoff test_unconfirmed \
   test_detached_herdr test_detached_tmux test_replacement test_contract_away test_contract_quiet \
-  test_detached_reclaim test_detached_reclaim_refusals
+  test_detached_reclaim test_reanchor_owner_exits_during_probe test_detached_reclaim_refusals

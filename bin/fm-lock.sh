@@ -213,23 +213,30 @@ publish_lock_session_or_die() {
 # Read the old lock and sidecar together under the claim lock, before
 # publication can replace either. Only a live owner can seed the proof.
 frontend_record() {  # <previous>
-  local previous=$1 session front stamp reclaim=''
+  local previous=$1 session front stamp reclaim='' proof_mode=''
   [ -r /proc/sys/kernel/random/boot_id ] || return 1
   fm_session_lock_same_session "$STATE" || return 1
   session=$(fm_session_lock_recorded_session_id "$STATE") || return 1
   if [ -n "$REANCHOR" ]; then
-    fm_session_lock_pid_predates_lock "$STATE" "$previous" || return 1
+    if ! fm_session_lock_pid_predates_lock "$STATE" "$previous"; then
+      reclaim=--reclaim-dead
+      proof_mode=$reclaim
+    fi
   else
     reclaim=--reclaim-dead
   fi
   if ! front=$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim"); then
-    [ -n "$REANCHOR" ] || return 1
-    front=$previous
+    if [ -n "$REANCHOR" ]; then
+      proof_mode=--reclaim-dead
+      front=$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$proof_mode") || front=$previous
+    else
+      return 1
+    fi
   fi
   stamp=$(fm_session_lock_frontend_stamp "$me" "$front") || return 1
   # Refuse a PID recycled between reading the old record and sampling the new pair.
   if [ "$front" != "$previous" ]; then
-    [ "$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim")" = "$front" ] || return 1
+    [ "$(fm_session_lock_frontend "$STATE" "$previous" "$session" "${proof_mode:-$reclaim}")" = "$front" ] || return 1
   fi
   printf '%s\n%s\n' "$session" "$stamp"
 }
