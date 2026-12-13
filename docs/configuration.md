@@ -547,7 +547,8 @@ It is a seatbelt against supervisor drift, not a sandbox: nested shells such as 
 
 ## Desktop continuity timer
 
-An optional Linux user timer checks once a minute while supervision is due or a durable wake is queued.
+An optional Linux user timer runs the checker once a minute.
+The checker is otherwise idle until supervision is overdue or a durable wake has waited over five minutes.
 After five minutes without a watcher beat, or when a wake has waited over five minutes, it asks the primary to resume supervision.
 The timer never arms a watcher or acknowledges work.
 It sends at most one prompt every 15 minutes during a lapse.
