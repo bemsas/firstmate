@@ -4226,10 +4226,10 @@ if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" != 1 ] \
 fi
 fm_recovery_marker_arm_check "$WATCHER_DOWNTIME_MARKER" "$STARTUP_LOCK_BOUND" \
   || startup_lock_failed "could not be consumed safely"
-if [ "$FM_RECOVERY_MARKER_ACTION" = recover ]; then
-  WATCHER_RECOVERY_PENDING=1
-elif [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
+if [ "${FM_WATCH_HANDLING_SUCCESSOR:-0}" = 1 ]; then
   WATCHER_RECOVERY_PENDING=0
+elif [ "$FM_RECOVERY_MARKER_ACTION" = recover ]; then
+  WATCHER_RECOVERY_PENDING=1
 fi
 # Side-band ledger publication, detached from the poll loop.
 #
