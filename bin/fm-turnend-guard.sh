@@ -247,12 +247,22 @@ allow_supervised_stop() {
 # The last refusal survives recovery, so ignore it if it predates this notice.
 refused_close_pending() {
   local refusal="$STATE/.claude-autoarm-last-refusal"
-  [ "$CLAUDE_MODE" -eq 1 ] && [ -e "$FAILURE_NOTICE" ] && [ -s "$refusal" ] \
-    && [ ! "$refusal" -ot "$FAILURE_NOTICE" ] || return 1
-  case "$(_fm_autoarm_epoch_field "$STATE/.claude-autoarm-epoch" outcome)" in
-    arming|failed|failed-suppressed) return 0 ;;
+  [ "$CLAUDE_MODE" -eq 1 ] && [ -e "$FAILURE_NOTICE" ] || return 1
+  fm_autoarm_ledger_read "$STATE" || return 1
+  case "$FM_AUTOARM_OUTCOME" in
+    failed|failed-suppressed)
+      # The owner commits the notice before its EXIT trap records a refusal.
+      # Check its identity first so an exit during the probe leaves the
+      # completed record for the file check below.
+      if [ -n "$FM_AUTOARM_IDENTITY" ] \
+        && [ "$(fm_pid_identity "$FM_AUTOARM_OWNER" 2>/dev/null)" = "$FM_AUTOARM_IDENTITY" ]; then
+        return 0
+      fi
+      ;;
+    arming) ;;
     *) return 1 ;;
   esac
+  [ -s "$refusal" ] && [ ! "$refusal" -ot "$FAILURE_NOTICE" ]
 }
 
 if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then

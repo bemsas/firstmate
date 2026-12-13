@@ -2119,6 +2119,19 @@ assert_autoarm_commits_attended_alarm_on_exhausted_continuation() {
   install_integrated_autoarm "$dir"
   case "$variant" in
     refused-close)
+      # Stop 1 runs the guard after the failure notice commits, while the
+      # owner is still in its EXIT trap and has not published the refusal.
+      cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
+mktemp() {
+  case "${STOP_NUMBER:-}:$1" in
+    1:*/.claude-autoarm-refusal.*)
+      : > "$FM_HOME/writing-refusal"
+      while [ ! -f "$FM_HOME/guard-1.status" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.05; done
+      ;;
+  esac
+  command mktemp "$@"
+}
+SH
       {
         printf '#!/usr/bin/env bash\n'
         declare -f record_watcher_lock
@@ -2136,8 +2149,8 @@ if [ -n "${FM_WATCH_PREDECESSOR_ARM_PID:-}" ]; then
   while [ -e "$state/task1.meta" ] && [ ! -e "$state/release" ]; do sleep 0.1; done
   exit 0
 fi
-# Hold this claim open until the guard has observed it.
-while [ ! -f "$FM_HOME/guard-$STOP_NUMBER.status" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.1; done
+# Hold subsequent claims open until the guard has observed them.
+while [ "$STOP_NUMBER" != 1 ] && [ ! -f "$FM_HOME/guard-$STOP_NUMBER.status" ] && [ "$SECONDS" -lt 30 ]; do sleep 0.1; done
 printf 'acked:handling:prior\n' > "$state/.watcher-down"
 printf 'check: rearm-resurface\n'
 SH
@@ -2201,12 +2214,15 @@ printf '%s\n' "$CLAUDE_CODE_SESSION_ID" > "$FM_HOME/state/.lock-session"
 printf '{"session_id":"sess-claude-mode","stop_hook_active":false}\n' \
   | FM_CLAUDE_AUTOARM_ATTEMPTS=1 "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/auto-$i.out" 2>&1 &
 auto_pid=$!
-# Fire the guard only once this generation's claim is observed open, so the
-# guard deterministically takes its step-aside observe branch instead of racing
-# the pre-claim ledger (the fixture still runs for ~1s).
+# Observe an open claim except for the first refused close, when the
+# same-Stop guard arrives between the notice and the refusal record.
 waited=0
 while [ "$waited" -lt 100 ]; do
-  [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] && break
+  if [ "$variant:$i" = refused-close:1 ]; then
+    [ -f "$FM_HOME/writing-refusal" ] && break
+  else
+    [ "$(sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" = arming ] && break
+  fi
   sleep 0.05
   waited=$((waited + 1))
 done
@@ -2244,6 +2260,7 @@ SH
     { [ "$auto_status" -eq 2 ] && [ ! -s "$dir/auto-$i.out" ]; } && empty=$((empty + 1))
     case "$variant" in
       refused-close)
+        assert_present "$dir/state/.claude-autoarm-failure-notified" "the guard lost the refused-close notice on stop $i"
         FM_HOME="$dir" bash -c '. "$FM_HOME/bin/fm-wake-lib.sh"
           fm_watcher_healthy "$FM_HOME/state" "$FM_HOME/bin/fm-watch.sh" 300 "$FM_HOME"' \
           || fail "detached successor was unhealthy after stop $i"
