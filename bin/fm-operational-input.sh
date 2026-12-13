@@ -26,8 +26,9 @@
 # pasted back by anyone while its record exists, is treated as Firstmate's.
 #   Record:   <state>/operational-inbox/<name>.msg, <name> matching [0-9a-z-]+,
 #             exactly the encoded envelope bytes, published by atomic rename.
-#             Records are never re-rung or acknowledged; every write prunes
-#             records at about FM_OPERATIONAL_RECORD_RETENTION_DAYS (7) elapsed days.
+#             Records are never re-rung or acknowledged. Writes prune at about
+#             FM_OPERATIONAL_RECORD_RETENTION_DAYS (7) elapsed days. A library
+#             caller with a private prefix prunes only its own records.
 #   Doorbell: FM_OPERATIONAL_DOORBELL_PREFIX <absolute physical record path>
 #             FM_OPERATIONAL_DOORBELL_SUFFIX, one printable-ASCII line whose
 #             leading ": " is the shell no-op, as for the steering doorbell.
@@ -229,15 +230,15 @@ fm_operational_harness_needs_record() {  # <harness>
   return 1
 }
 
-fm_operational_record_prune() {  # <record-dir>
-  local stat_cmd path mtime cutoff
+fm_operational_record_prune() {  # <record-dir> [prefix]
+  local stat_cmd path mtime cutoff prefix=${2:-}
   if [ "$(uname)" = Darwin ]; then
     stat_cmd=(/usr/bin/stat -f '%m %N')
   else
     stat_cmd=(stat -c '%Y %n')
   fi
   cutoff=$(( $(date +%s) - FM_OPERATIONAL_RECORD_RETENTION_DAYS * 86400 ))
-  find "$1" -maxdepth 1 -type f \( -name '*.msg' -o -name '.record.*' \) \
+  find "$1" -maxdepth 1 -type f \( -name "$prefix*.msg" -o -name ".record.$prefix*" \) \
     -exec "${stat_cmd[@]}" {} + 2>/dev/null | while read -r mtime path; do
     case "$mtime" in ''|*[!0-9]*) continue ;; esac
     if [ "$mtime" -lt "$cutoff" ]; then printf '%s\0' "$path"; fi
@@ -248,9 +249,14 @@ fm_operational_record_prune() {  # <record-dir>
 # Write one generic-kind record under <state-dir> and return its doorbell line.
 # Exits 2 for invalid input and 1 when the record cannot be published or its
 # physical path cannot be carried by a printable-ASCII doorbell.
-fm_operational_record_write() {  # <state-dir> <kind> <body> <doorbell-var>
+fm_operational_record_write() {  # <state-dir> <kind> <body> <doorbell-var> [producer]
   local state=${1-} kind=${2-} body=${3-} result_var=${4-} encoded dir abs nonce name tmp
-  local LC_ALL=C
+  local LC_ALL=C prefix=${5:-}
+  case "$prefix" in
+    '') ;;
+    *[!a-z0-9-]*) return 2 ;;
+    *) prefix="$prefix-" ;;
+  esac
   [ -n "$state" ] && [ -n "$result_var" ] || return 2
   fm_operational_input_encode "$kind" "$body" encoded || return 2
   dir="$state/$FM_OPERATIONAL_RECORD_DIRNAME"
@@ -261,13 +267,13 @@ fm_operational_record_write() {  # <state-dir> <kind> <body> <doorbell-var>
   esac
   nonce=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
   case "$nonce" in ''|*[!0-9a-f]*) return 1 ;; esac
-  name="$(date +%s)-$nonce.msg"
-  tmp=$(mktemp "$dir/.record.XXXXXX" 2>/dev/null) || return 1
+  name="$prefix$(date +%s)-$nonce.msg"
+  tmp=$(mktemp "$dir/.record.${prefix}XXXXXX" 2>/dev/null) || return 1
   if ! printf '%s' "$encoded" >"$tmp" || ! mv -f "$tmp" "$dir/$name"; then
     rm -f "$tmp"
     return 1
   fi
-  fm_operational_record_prune "$dir"
+  fm_operational_record_prune "$dir" "$prefix"
   printf -v "$result_var" '%s%s/%s%s' "$FM_OPERATIONAL_DOORBELL_PREFIX" "$abs" "$name" \
     "$FM_OPERATIONAL_DOORBELL_SUFFIX"
 }

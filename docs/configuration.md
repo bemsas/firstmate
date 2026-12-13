@@ -545,6 +545,41 @@ It is opt-in per home: register the wrapper by absolute path in that home's priv
 It is a seatbelt against supervisor drift, not a sandbox: nested shells such as `bash -c`, variable expansion, and aliases are not evaluated.
 `bin/fm-delegation-guard.py --help` owns the classification, grant limits, and deny payload.
 
+## Desktop continuity timer
+
+An optional Linux user timer runs the checker once a minute.
+The checker is otherwise idle until supervision is overdue or a durable wake has waited over five minutes.
+After five minutes without a watcher beat, or when a wake has waited over five minutes, it asks the primary to resume supervision.
+The timer never arms a watcher or acknowledges work.
+It sends at most one prompt every 15 minutes during a lapse.
+While either the away or quiet record (`state/.afk-contract`) or the daemon flag (`state/.afk`) exists, the checker only logs the lapse.
+
+Delivery requires `flock`, readable Linux procfs and a verified foreground session in tmux or Herdr with an idle, empty composer.
+For a detached Claude session, `bin/fm-lock.sh` records the original front end in `state/.lock-frontend` and verifies it again when a replacement helper takes over the same session.
+Herdr delivery pauses during server replacement.
+Check `state/.continuity.log` for refusals, including unsupported terminals.
+Claude receives a reference to a private `state/operational-inbox/continuity-*.msg` record.
+
+To install, run these commands from the primary checkout.
+Before enabling the timer, adjust `WorkingDirectory`, `FM_HOME` and `PATH` in the copied [service](../contrib/systemd/fm-continuity.service) if the checkout is outside `~/Projects/firstmate` or the local tools are elsewhere.
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp contrib/systemd/fm-continuity.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now fm-continuity.timer
+systemctl --user list-timers fm-continuity.timer
+```
+
+These commands remove the [timer](../contrib/systemd/fm-continuity.timer) and service while preserving diagnostic history.
+
+```sh
+systemctl --user disable --now fm-continuity.timer
+systemctl --user stop fm-continuity.service
+rm ~/.config/systemd/user/fm-continuity.{service,timer}
+systemctl --user daemon-reload
+```
+
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
 The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10` and an archive at `data/done-archive.md`.
