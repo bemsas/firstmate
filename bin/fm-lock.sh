@@ -43,8 +43,8 @@
 # the sidecar, as for a line 1 in the ancestry, and a later acquisition
 # re-anchors.
 #
-# On Linux a trusted re-anchor also leaves a best-effort .lock-frontend
-# record for the desktop continuity check. Its two lines are the unchanged
+# On Linux a trusted re-anchor or same-session reclaim of a dead helper
+# preserves .lock-frontend for desktop continuity. Its two lines are the unchanged
 # conversation id and fm_session_lock_frontend_stamp for the pair. This
 # record never grants the front end any rights over the lock.
 #
@@ -210,17 +210,34 @@ publish_lock_session_or_die() {
   exit 1
 }
 
-# Carry the original live front end forward across successive helper changes.
-remember_frontend() {
-  local previous=$1 session front stamp tmp
-  [ -r /proc/sys/kernel/random/boot_id ] || return 0
-  fm_session_lock_same_session "$STATE" "$2" || return 1
+# Read the old lock and sidecar together under the claim lock, before
+# publication can replace either. Only a live owner can seed the proof.
+frontend_record() {  # <previous>
+  local previous=$1 session front stamp reclaim=''
+  [ -r /proc/sys/kernel/random/boot_id ] || return 1
+  fm_session_lock_same_session "$STATE" || return 1
   session=$(fm_session_lock_recorded_session_id "$STATE") || return 1
-  fm_session_lock_pid_predates_lock "$STATE" "$previous" || return 1
-  front=$(fm_session_lock_frontend "$STATE" "$previous" "$session") || front=$previous
+  if [ -n "$REANCHOR" ]; then
+    fm_session_lock_pid_predates_lock "$STATE" "$previous" || return 1
+  else
+    reclaim=--reclaim-dead
+  fi
+  if ! front=$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim"); then
+    [ -n "$REANCHOR" ] || return 1
+    front=$previous
+  fi
   stamp=$(fm_session_lock_frontend_stamp "$me" "$front") || return 1
+  # Refuse a PID recycled between reading the old record and sampling the new pair.
+  if [ "$front" != "$previous" ]; then
+    [ "$(fm_session_lock_frontend "$STATE" "$previous" "$session" "$reclaim")" = "$front" ] || return 1
+  fi
+  printf '%s\n%s\n' "$session" "$stamp"
+}
+
+remember_frontend() {  # <verified-record>
+  local tmp
   tmp=$(mktemp "$STATE/.lock-frontend.XXXXXX") || return 1
-  if ! { printf '%s\n%s\n' "$session" "$stamp" > "$tmp" && mv -fT "$tmp" "$STATE/.lock-frontend"; }; then
+  if ! { printf '%s\n' "$1" > "$tmp" && mv -fT "$tmp" "$STATE/.lock-frontend"; }; then
     rm -f "$tmp"
     return 1
   fi
@@ -252,7 +269,6 @@ confirm_own_lock() {  # <recorded-pid>
       && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
       LEASE_LOCK_HELD=1
       REANCHOR=$recorded
-      remember_frontend "$recorded" "$pids" 2>/dev/null || true
       return 0
     fi
     publish_lock_session_or_die
@@ -300,6 +316,7 @@ if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
   CLAIM_LOCK_HELD=1
 fi
 
+frontend_proof=
 if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
   if [ ! -f "$LOCK" ] || [ -L "$LOCK" ]; then
     echo "error: session lock is not a regular file; operate read-only until resolved" >&2
@@ -317,6 +334,9 @@ if [ -e "$LOCK" ] || [ -L "$LOCK" ]; then
     if [ -z "$REANCHOR" ] && [ "$old" != "$me" ] && fm_session_lock_pid_blocks_reclaim "$old"; then
       refuse_live_owner "$old"
     fi
+  fi
+  if [ -n "$REANCHOR" ] || { [ "$old" != "$me" ] && [ -f "$STATE/.lock-frontend" ]; }; then
+    frontend_proof=$(frontend_record "$old" 2>/dev/null) || frontend_proof=
   fi
 fi
 # The sidecar goes first: a fresh pid beside a previous session's id would let
@@ -378,6 +398,9 @@ if [ -n "$REANCHOR" ] && fm_autoarm_ledger_read "$STATE" && [ "$FM_AUTOARM_SESSI
   release_autoarm_lock
 fi
 commit_lock_session
+if [ -n "$frontend_proof" ]; then
+  remember_frontend "$frontend_proof" 2>/dev/null || true
+fi
 release_lease_lock
 release_claim_lock
 echo "lock acquired: harness pid $me"

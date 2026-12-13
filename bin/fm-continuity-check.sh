@@ -43,6 +43,18 @@ handoff_active() {
   [ -n "$token" ] && fm_pid_alive "$owner" && [ "$(fm_pid_identity "$owner")" = "$token" ]
 }
 
+# A parked primary can have only the posture record. Check both forms
+# before probing the pane and again just before reserving a send.
+posture_suppressed() {
+  local mode
+  if [ -e "$STATE/.afk" ]; then
+    mode=$(fm_afk_mode "$STATE")
+  else
+    mode=$(fm_afk_contract_mode "$STATE") || return 1
+  fi
+  checkpoint "suppressed $mode $reason"
+}
+
 # Read the queue directly, including presented but unacknowledged rows. The
 # row's enqueue time survives appends, re-presentation and partial acks.
 overdue() {
@@ -207,7 +219,7 @@ try_contact() {
     checkpoint "ERROR primary changed during probe ($reason)"
     return
   fi
-  if ! overdue || [ "$reason" = waiting ] || handoff_active || [ -e "$STATE/.afk" ]; then return 0; fi
+  if ! overdue || [ "$reason" = waiting ] || handoff_active || posture_suppressed; then return 0; fi
   now=$(date +%s) || return 1
   if [ "$sent" = 0 ]; then first=$now; fi
   sent=$now
@@ -247,10 +259,9 @@ check_continuity() {
     return
   fi
   if [ "$reason" = waiting ]; then checkpoint waiting; return; fi
-  if [ -e "$STATE/.afk" ]; then
-    checkpoint "suppressed $(fm_afk_mode "$STATE") $reason"
-    return
-  fi
+  # shellcheck source=bin/fm-afk-contract.sh
+  . "$bin/fm-afk-contract.sh" || return 1
+  if posture_suppressed; then return 0; fi
   if [ "$first" = 0 ]; then first=$now; fi
   if handoff_active; then
     checkpoint "deferred to active handoff ($reason)"

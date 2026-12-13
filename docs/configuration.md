@@ -552,10 +552,10 @@ The checker is otherwise idle until supervision is overdue or a durable wake has
 After five minutes without a watcher beat, or when a wake has waited over five minutes, it asks the primary to resume supervision.
 The timer never arms a watcher or acknowledges work.
 It sends at most one prompt every 15 minutes during a lapse.
-An away or quiet marker makes the check log only.
+While either the away or quiet record (`state/.afk-contract`) or the daemon flag (`state/.afk`) exists, the checker only logs the lapse.
 
 Delivery requires `flock`, readable Linux procfs and a verified foreground session in tmux or Herdr with an idle, empty composer.
-For a detached Claude session, the check needs the `state/.lock-frontend` record that `bin/fm-lock.sh` writes when ownership moves from the front end to a background helper.
+For a detached Claude session, `bin/fm-lock.sh` records the original front end in `state/.lock-frontend` and verifies it again when a replacement helper takes over the same session.
 Herdr delivery pauses during server replacement.
 Check `state/.continuity.log` for refusals, including unsupported terminals.
 Claude receives a reference to a private `state/operational-inbox/continuity-*.msg` record.

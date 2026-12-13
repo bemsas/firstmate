@@ -844,24 +844,36 @@ fm_session_lock_pid_predates_lock() {  # <state> <pid>
 # Linux continuity checks can follow a trusted Claude re-anchor back to
 # the original front end. Pin both processes to this boot and their kernel
 # start ticks, without copying command lines into the record.
-fm_session_lock_frontend_stamp() {  # <anchor> <front-end>
-  local boot anchor_start front_start
+fm_session_lock_frontend_stamp() {  # <anchor> <front-end> [<dead-anchor-start>]
+  local boot anchor_start=${3:-} front_start
   [[ "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[1-9][0-9]*$ ]] || return 1
   IFS= read -r boot < /proc/sys/kernel/random/boot_id && [ -n "$boot" ] || return 1
-  _fm_proc_starttime_to anchor_start /proc "$1" || return 1
+  if [ -n "$anchor_start" ]; then
+    # Only the old helper can be gone during a same-session reclaim.
+    # A live process at the old PID, including a reused PID, disqualifies it.
+    [[ "$anchor_start" =~ ^[0-9]+$ ]] && [ ! -e "/proc/$1" ] || return 1
+  else
+    _fm_proc_starttime_to anchor_start /proc "$1" || return 1
+  fi
   _fm_proc_starttime_to front_start /proc "$2" || return 1
   printf '%s %s %s %s %s\n' "$2" "$front_start" "$1" "$anchor_start" "$boot"
 }
 
 # This proves the handoff only. The caller still has to prove the current
 # lock owner, the pane's foreground occupant and the empty composer.
-fm_session_lock_frontend() {  # <state> <anchor> <trusted-session-id>
-  local file=$1/.lock-frontend id stamp front
+fm_session_lock_frontend() {  # <state> <anchor> <trusted-session-id> [--reclaim-dead]
+  local file=$1/.lock-frontend id stamp front retired_start=''
   [ -n "$3" ] && [ -f "$file" ] && [ ! -L "$file" ] || return 1
   { IFS= read -r id && IFS= read -r stamp; } < "$file" || return 1
   [ "$id" = "$3" ] || return 1
   front=${stamp%% *}
-  [ -n "$stamp" ] && [ "$stamp" = "$(fm_session_lock_frontend_stamp "$2" "$front")" ] || return 1
+  if [ "${4:-}" = --reclaim-dead ]; then
+    fm_session_lock_pid_verdict "$2"
+    [ "$FM_SESSION_LOCK_PID_VERDICT" = dead ] || return 1
+    read -r _ _ _ retired_start _ <<< "$stamp"
+    [ -n "$retired_start" ] || return 1
+  fi
+  [ -n "$stamp" ] && [ "$stamp" = "$(fm_session_lock_frontend_stamp "$2" "$front" "$retired_start")" ] || return 1
   fm_harness_pid_alive "$front" && [ "$FM_HARNESS_IS_CLAUDE" = 1 ] || return 1
   printf '%s\n' "$front"
 }

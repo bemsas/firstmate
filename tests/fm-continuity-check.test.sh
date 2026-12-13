@@ -31,8 +31,8 @@ mkdir "$tmp/helper"
 ln -s "$(type -P bash)" "$tmp/helper/claude"
 cat > "$tmp/reanchor" <<'SH'
 set -eu
-CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=main bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/acquired"
-touch "$FM_HOME/ready"
+CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ID=$2 bash "$ROOT/bin/fm-lock.sh" > "$FM_HOME/acquired"
+touch "$FM_HOME/ready-$$"
 exec "$1" 180
 SH
 REAL_DATE=$(type -P date)
@@ -88,6 +88,7 @@ case "$1 $2" in
     fi
     if [ -e "$FM_HOME/recover" ]; then touch "$FM_HOME/state/.last-watcher-beat"; fi
     if [ -e "$FM_HOME/away" ]; then touch "$FM_HOME/state/.afk"; fi
+    if [ -e "$FM_HOME/park" ]; then echo 'mode: quiet' > "$FM_HOME/state/.afk-contract"; fi
     if [ -e "$FM_HOME/disappear" ]; then touch "$FM_HOME/offline"; fi ;;
   'pane send-text')
     [ "$3" = w1:p9 ] || exit 1
@@ -120,7 +121,7 @@ fixture() {
   printf '❯ \n' > "$FM_HOME/screen"
   if [ "$1" = tmux ]; then
     TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$fake/codex" 180 &
-  elif [ "$1" = detached-tmux ]; then
+  elif [[ "$1" == detached-tmux* ]]; then
     echo main > "$state/.lock-session"
     TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 setsid "$fake/claude" 180 &
   elif [ "$1" = detached-herdr ]; then
@@ -269,24 +270,70 @@ test_replacement() {
   pass "Herdr replacement blocks both a new send and Enter after typing without starting a server"
 }
 
-detached() {
-  local transport=$1 i
-  fixture "detached-$transport"
-  frontend=$owner
+start_helper() {
+  local transport=$1 session=$2 i
   # An unrelated Claude process reclaims the same session through the real
   # lock writer. The pane still contains the original, live front end.
   if [ "$transport" = tmux ]; then
-    TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" &
+    TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" "$session" &
   else
-    HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" &
+    HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$tmp/helper/claude" "$tmp/reanchor" "$fake/claude" "$session" &
   fi
   owner=$!
   for ((i=0; i<200; i++)); do
-    [ ! -e "$FM_HOME/ready" ] || break
+    [ ! -e "$FM_HOME/ready-$owner" ] || break
     sleep 0.02
   done
-  [ -e "$FM_HOME/ready" ] && [ "$(cat "$state/.lock")" = "$owner" ] && [ "$owner" != "$frontend" ] \
+  [ -e "$FM_HOME/ready-$owner" ] && [ "$(cat "$state/.lock")" = "$owner" ] && [ "$owner" != "$frontend" ] \
     || fail "fixture failed to move the session lock onto a detached model loop"
+}
+
+detached() {
+  fixture "detached-$1${2:-}"
+  frontend=$owner
+  start_helper "$1" main
+}
+
+exit_helper() {
+  kill "$owner"
+  wait "$owner" 2>/dev/null || true
+  [ ! -e "/proc/$owner" ] || fail "the old helper is still live"
+  kill -0 "$frontend" || fail "the front end exited with the old helper"
+  owner=''
+}
+
+test_detached_reclaim() {
+  detached tmux -reclaim
+  exit_helper
+  start_helper tmux main
+  check
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "a same-session helper reclaiming a dead owner's lock keeps the verified live front end"
+}
+
+test_detached_reclaim_refusals() {
+  local fault session
+  for fault in foreign-session reused-front prior-boot; do
+    detached tmux "-$fault"
+    exit_helper
+    session=main
+    if [ "$fault" = foreign-session ]; then
+      session=other
+    else
+      # Keep the same PIDs but invalidate one part of the real handoff.
+      awk -v fault="$fault" 'NR == 2 { if (fault == "reused-front") $2 = 0; else $5 = "old-boot" } 1' \
+        "$state/.lock-frontend" > "$FM_HOME/stale"
+      mv "$FM_HOME/stale" "$state/.lock-frontend"
+    fi
+    start_helper tmux "$session"
+    check
+    count "$FM_HOME/text" 0
+    count "$FM_HOME/keys" 0
+    grep -q 'ERROR unverified' "$log" || fail "missing refusal for $fault"
+  done
+  pass "a stale lock never transfers the front end across sessions, boots or a reused PID"
 }
 
 test_detached_herdr() {
@@ -342,6 +389,26 @@ test_away() {
   pass "away and quiet only log, returning permits the first nudge"
 }
 
+check_parked_record() {
+  local mode=$1
+  fixture "contract-$mode"
+  printf 'mode: %s\n' "$mode" > "$state/.afk-contract"
+  printf '%s\t1\tcheck\ta\told\n' "$((NOW - 301))" > "$state/.wake-queue"
+  check
+  NOW=$((NOW + 901))
+  check
+  count "$FM_HOME/calls" 0
+  count "$FM_HOME/text" 0
+  grep -q "suppressed $mode" "$log" || fail "missing $mode suppression"
+  mv "$state/.afk-contract" "$FM_HOME/archived"
+  check
+  count "$FM_HOME/text" 1
+  pass "contract-only $mode mode suppresses overdue wakes until return"
+}
+
+test_contract_away() { check_parked_record away; }
+test_contract_quiet() { check_parked_record quiet; }
+
 test_missing_beat() {
   fixture missing-beat
   mv "$state/.last-watcher-beat" "$FM_HOME/unused"
@@ -370,7 +437,7 @@ test_tmux() {
 
 test_races() {
   local change other
-  for change in recover away; do
+  for change in recover away park; do
     fixture "race-$change"
     touch "$FM_HOME/$change"
     check
@@ -429,4 +496,5 @@ test_unconfirmed() {
 
 fm_test_run test_healthy test_nudge test_queue test_refusals test_away test_missing_beat \
   test_tmux test_races test_stop_claim test_handoff test_unconfirmed \
-  test_detached_herdr test_detached_tmux test_replacement
+  test_detached_herdr test_detached_tmux test_replacement test_contract_away test_contract_quiet \
+  test_detached_reclaim test_detached_reclaim_refusals
