@@ -3276,6 +3276,12 @@ fm_backend_herdr_target_observable() {  # <target>
 }
 
 fm_backend_herdr_target_ready() {  # <target>
+  # An out-of-session continuity check may use only an existing server,
+  # including on every nested busy read, literal send and Enter.
+  if [ "${FM_BACKEND_HERDR_NO_AUTOSTART:-}" = 1 ]; then
+    fm_backend_herdr_target_observable "$1"
+    return
+  fi
   fm_backend_herdr_parse_target "$1" || return 1
   fm_backend_herdr_server_ensure "$FM_BACKEND_HERDR_SESSION" || return 1
 }

@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+# Linux desktop timer: isolated homes, real lock identities, fake local transports.
+# No watcher, primary harness, notification service or Herdr server is started.
+set -eu
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+if [ "$(uname)" != Linux ] || ! command -v flock >/dev/null; then
+  printf '1..0 # SKIP requires Linux procfs and flock\nFM_TEST_COMPLETE\n'
+  exit 0
+fi
+
+tmp=$(fm_test_tmproot fm-continuity)
+fake=$(fm_fakebin "$tmp")
+export HOME="$tmp" PATH="$fake:$PATH"
+unset FM_WAKE_QUEUE FM_PROC_ROOT_OVERRIDE TMUX TMUX_PANE FM_TASK_INBOX FM_SUPERVISION_ACTOR
+owner=
+stop_owner() {
+  if [ -n "$owner" ]; then
+    kill "$owner" 2>/dev/null || true
+    wait "$owner" 2>/dev/null || true
+    owner=
+  fi
+}
+trap 'stop_owner; fm_test_cleanup' EXIT
+ln -s "$(type -P sleep)" "$fake/claude"
+ln -s "$(type -P sleep)" "$fake/codex"
+REAL_DATE=$(type -P date)
+REAL_PS=$(type -P ps)
+export REAL_DATE REAL_PS
+cat > "$fake/date" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = +%s ]; then echo "$NOW"; else exec "$REAL_DATE" "$@"; fi
+SH
+cat > "$fake/notify-send" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$FM_HOME/alerts"
+SH
+cat > "$fake/ps" <<'SH'
+#!/usr/bin/env bash
+if [ "${4:-}" = tpgid= ]; then
+  if [ -e "$FM_HOME/background" ]; then echo -1; else exec "$REAL_PS" -p "$2" -o pgid=; fi
+else
+  exec "$REAL_PS" "$@"
+fi
+SH
+cat > "$fake/tmux" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == *'%77'* && "$TMUX" == "$FM_HOME/socket,1,0" ]] || exit 1
+case "$1:$*" in
+  display-message:*'#{pane_pid}'*) cat "$FM_HOME/state/.lock" ;;
+  display-message:*'#{cursor_y}'*) echo 0 ;;
+  capture-pane:*) cat "$FM_HOME/screen" ;;
+  send-keys:*'-l '*) echo "$5" >> "$FM_HOME/text" ;;
+  send-keys:*) echo "$4" >> "$FM_HOME/keys" ;;
+  *) exit 1 ;;
+esac
+SH
+cat > "$fake/herdr" <<'SH'
+#!/usr/bin/env bash
+set -eu
+echo "$1 $2" >> "$FM_HOME/calls"
+[[ "$*" == *'--session desk' ]] || exit 1
+case "$1 $2" in
+  'status --json')
+    if [ -e "$FM_HOME/offline" ]; then echo '{"server":{"running":false}}'
+    else echo '{"server":{"running":true}}'; fi ;;
+  'agent get')
+    printf '{"result":{"agent":{"agent":"claude","agent_status":"%s","agent_session":{"agent":"claude","kind":"id","value":"%s"}}}}\n' \
+      "$(cat "$FM_HOME/status")" "$(cat "$FM_HOME/binding")" ;;
+  'pane process-info')
+    pid=$(cat "$FM_HOME/state/.lock")
+    group=$(ps -o pgid= -p "$pid" | tr -d ' ')
+    [ ! -e "$FM_HOME/foreign" ] || group=99999999
+    printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p9","shell_pid":%s,"foreground_process_group_id":%s}}}\n' "$pid" "$group" ;;
+  'pane read')
+    cat "$FM_HOME/screen"
+    if [ -e "$FM_HOME/switch" ]; then echo changed > "$FM_HOME/state/.lock-session"; fi
+    if [ -e "$FM_HOME/recover" ]; then touch "$FM_HOME/state/.last-watcher-beat"; fi
+    if [ -e "$FM_HOME/away" ]; then touch "$FM_HOME/state/.afk"; fi
+    if [ -e "$FM_HOME/disappear" ]; then touch "$FM_HOME/offline"; fi ;;
+  'pane send-text')
+    [ "$3" = w1:p9 ] || exit 1
+    echo "$4" >> "$FM_HOME/text"
+    [ ! -e "$FM_HOME/lost" ] || exit 1
+    printf '❯ %s\n' "$4" > "$FM_HOME/screen" ;;
+  'pane send-keys')
+    echo "$4" >> "$FM_HOME/keys"
+    echo working > "$FM_HOME/status"
+    printf '❯ \n' > "$FM_HOME/screen" ;;
+  *) echo "$*" >> "$FM_HOME/unexpected"; exit 1 ;;
+esac
+SH
+chmod +x "$fake"/{herdr,tmux,ps,date,notify-send}
+# shellcheck source=bin/fm-operational-input.sh
+. "$ROOT/bin/fm-operational-input.sh"
+
+fixture() {
+  stop_owner
+  export FM_HOME="$tmp/$1" NOW
+  NOW=$("$REAL_DATE" +%s)
+  state=$FM_HOME/state
+  log=$state/.continuity.log
+  mkdir -p "$state"
+  touch "$state/work.meta"
+  touch -d "@$((NOW - 300))" "$state/.last-watcher-beat"
+  echo main > "$FM_HOME/binding"
+  echo idle > "$FM_HOME/status"
+  printf '❯ \n' > "$FM_HOME/screen"
+  if [ "$1" = tmux ]; then
+    TMUX="$FM_HOME/socket,1,0" TMUX_PANE=%77 "$fake/codex" 180 &
+  else
+    echo main > "$state/.lock-session"
+    HERDR_ENV=1 HERDR_SESSION=desk HERDR_PANE_ID=w1:p9 "$fake/claude" 180 &
+  fi
+  owner=$!
+  echo "$owner" > "$state/.lock"
+}
+
+healthy() {
+  local lock=$state/.watch.lock
+  mkdir -p "$lock"
+  echo "$$" > "$lock/pid"
+  echo "$ROOT/bin/fm-watch.sh" > "$lock/watcher-path"
+  echo "$FM_HOME" > "$lock/fm-home"
+  process_identity "$$" > "$lock/pid-identity"
+  touch -d "@$NOW" "$state/.last-watcher-beat"
+}
+
+process_identity() {
+  # Keep the wake library's home globals local to this fixture read.
+  # shellcheck disable=SC2016 # The child consumes both positional arguments.
+  bash -c '. "$1" && fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$1"
+}
+
+check() {
+  local output
+  output=$(bash "$ROOT/bin/fm-continuity-check.sh" 2>&1) || fail "check failed: $output"
+  [ -z "$output" ] || fail "expected a silent check: $output"
+  [ ! -e "$FM_HOME/unexpected" ] || fail "unexpected transport operation"
+}
+
+count() {
+  local actual=0
+  [ ! -f "$1" ] || actual=$(wc -l < "$1")
+  [ "$actual" -eq "$2" ] || fail "$1 got $actual calls, expected $2"
+}
+
+test_healthy() {
+  fixture healthy
+  mv "$state/work.meta" "$FM_HOME/inactive"
+  check
+  mv "$FM_HOME/inactive" "$state/work.meta"
+  healthy
+  check
+  check
+  [ ! -e "$FM_HOME/calls" ] && [ ! -e "$log" ] || fail "healthy or idle poll was not passive"
+  count "$FM_HOME/alerts" 0
+  pass "idle and healthy homes stay silent without a pane probe or ledger write"
+}
+
+test_nudge() {
+  local kind doorbell
+  fixture dead
+  mkdir "$state/operational-inbox"
+  touch -d '10 days ago' "$state/operational-inbox/unrelated.msg"
+  touch -d '10 days ago' "$state/operational-inbox/continuity-older.msg"
+  check
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  grep -qx enter "$FM_HOME/keys" || fail "missing submit"
+  doorbell=$(cat "$FM_HOME/text")
+  fm_operational_doorbell_kind "$doorbell" "$state" kind && [ "$kind" = watcher ] || fail "invalid operational record"
+  [ -f "$state/operational-inbox/unrelated.msg" ] || fail "pruned another producer's input"
+  [ ! -e "$state/operational-inbox/continuity-older.msg" ] || fail "failed to expire old continuity receipt"
+  echo idle > "$FM_HOME/status"
+  NOW=$((NOW + 599))
+  check
+  count "$FM_HOME/alerts" 0
+  NOW=$((NOW + 1))
+  check
+  check
+  count "$FM_HOME/alerts" 1
+  grep -q 'ALERT' "$log" || fail "missing loud escalation"
+  NOW=$((NOW + 299))
+  check
+  count "$FM_HOME/text" 1
+  NOW=$((NOW + 1))
+  check
+  count "$FM_HOME/text" 2
+  count "$FM_HOME/alerts" 1
+  pass "one verified watcher prompt, one ten-minute escalation and a fifteen-minute retry"
+}
+
+test_queue() {
+  fixture queue
+  mv "$state/work.meta" "$FM_HOME/inactive"
+  healthy
+  printf '%s\t1\tcheck\ta\told\n%s\t2\tsignal\tb\tnew\n' "$((NOW - 300))" "$NOW" > "$state/.wake-queue"
+  check
+  count "$FM_HOME/text" 0
+  NOW=$((NOW + 1))
+  cp "$state/.wake-queue" "$FM_HOME/original"
+  check
+  count "$FM_HOME/text" 1
+  cmp "$state/.wake-queue" "$FM_HOME/original" || fail "mutated durable queue"
+  : > "$state/.wake-queue"
+  check
+  NOW=$((NOW + 600))
+  check
+  count "$FM_HOME/alerts" 0
+  echo idle > "$FM_HOME/status"
+  cp "$FM_HOME/original" "$state/.wake-queue"
+  check
+  count "$FM_HOME/text" 2
+  pass "oldest unhandled wake wins even with a healthy watcher, recovery clears the episode"
+}
+
+test_refusals() {
+  local fault
+  for fault in draft unknown busy foreign binding switch missing nonagent disappear; do
+    fixture "$fault"
+    case "$fault" in
+      draft) printf '❯ unsent text\n' > "$FM_HOME/screen" ;;
+      unknown) echo unreadable > "$FM_HOME/screen" ;;
+      busy) echo working > "$FM_HOME/status" ;;
+      foreign|switch|disappear) touch "$FM_HOME/$fault" ;;
+      binding) echo different > "$FM_HOME/binding" ;;
+      missing) mv "$state/.lock" "$FM_HOME/unlocked" ;;
+      nonagent) echo "$$" > "$state/.lock" ;;
+    esac
+    check
+    count "$FM_HOME/text" 0
+    count "$FM_HOME/keys" 0
+    grep -q 'ERROR' "$log" || fail "no loud refusal for $fault"
+  done
+  pass "busy, unknown, switched, foreign, missing and disappearing targets never receive input"
+}
+
+test_away() {
+  fixture away
+  echo away > "$state/.afk"
+  check
+  NOW=$((NOW + 1000))
+  echo quiet > "$state/.afk"
+  check
+  grep -q away "$log" || fail "away posture was not recorded"
+  grep -q quiet "$log" || fail "quiet posture was not recorded"
+  count "$FM_HOME/calls" 0
+  count "$FM_HOME/alerts" 0
+  mv "$state/.afk" "$FM_HOME/returned"
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/alerts" 0
+  pass "away and quiet only log, returning permits the first nudge"
+}
+
+test_missing_beat() {
+  fixture missing-beat
+  mv "$state/.last-watcher-beat" "$FM_HOME/unused"
+  check
+  NOW=$((NOW + 299))
+  check
+  count "$FM_HOME/text" 0
+  NOW=$((NOW + 1))
+  check
+  count "$FM_HOME/text" 1
+  pass "a missing first beat gets a bounded startup grace"
+}
+
+test_tmux() {
+  fixture tmux
+  touch "$FM_HOME/background"
+  check
+  count "$FM_HOME/text" 0
+  mv "$FM_HOME/background" "$FM_HOME/foreground"
+  check
+  count "$FM_HOME/text" 1
+  grep -qx Enter "$FM_HOME/keys" || fail "tmux prompt was not submitted"
+  [ "$(bash "$ROOT/bin/fm-operational-input.sh" kind < "$FM_HOME/text")" = watcher ] || fail "wrong tmux envelope"
+  pass "tmux requires the foreground owner and carries a direct operational envelope"
+}
+
+test_races() {
+  local change other
+  for change in recover away; do
+    fixture "race-$change"
+    touch "$FM_HOME/$change"
+    check
+    count "$FM_HOME/text" 0
+    count "$FM_HOME/keys" 0
+  done
+  fixture overlap
+  check &
+  other=$!
+  check
+  wait "$other" || fail "concurrent check failed"
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 1
+  pass "recovery or away during a probe cancels delivery and simultaneous polls send once"
+}
+
+test_stop_claim() {
+  fixture stop
+  {
+    echo "epoch=1 owner_pid=$owner outcome=arming"
+    process_identity "$owner"
+  } > "$state/.claude-autoarm-epoch"
+  check
+  count "$FM_HOME/calls" 0
+  touch -d "@$((NOW - 301))" "$state/.claude-autoarm-epoch"
+  check
+  count "$FM_HOME/text" 1
+  pass "a live Stop claim covers startup but a stale generation cannot hide a lapse"
+}
+
+test_handoff() {
+  fixture handoff
+  echo pending > "$state/.supervision-handoff-pending"
+  printf '%s\t%s\n' "$owner" "$(process_identity "$owner")" > "$state/.supervision-handoff-owner"
+  printf '%s\t1\tcheck\ta\told\n' "$((NOW - 301))" > "$state/.wake-queue"
+  check
+  count "$FM_HOME/calls" 0
+  printf '%s\tstale\n' "$owner" > "$state/.supervision-handoff-owner"
+  check
+  count "$FM_HOME/text" 1
+  pass "a verified handoff owns delivery, a stale handoff does not"
+}
+
+test_unconfirmed() {
+  fixture lost
+  touch "$FM_HOME/lost"
+  check
+  check
+  NOW=$((NOW + 600))
+  check
+  count "$FM_HOME/text" 1
+  count "$FM_HOME/keys" 0
+  count "$FM_HOME/alerts" 1
+  grep -q 'ERROR unconfirmed' "$log" || fail "ambiguous send was marked successful"
+  pass "a transport failure after typing cannot trigger another send inside the cooldown"
+}
+
+fm_test_run test_healthy test_nudge test_queue test_refusals test_away test_missing_beat \
+  test_tmux test_races test_stop_claim test_handoff test_unconfirmed
