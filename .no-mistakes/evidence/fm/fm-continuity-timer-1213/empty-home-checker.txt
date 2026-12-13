@@ -1,0 +1,3 @@
+FM_HOME=<empty isolated disposable home>
+checker_exit=0
+ledger_created=no
