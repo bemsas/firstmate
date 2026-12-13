@@ -92,6 +92,8 @@ On either event, an eligible primary with supervision need admits one home-scope
 If a session exits mid-cycle and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim, attaches to the running watcher through `bin/fm-watch-arm.sh`, and delivers the cycle's close.
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
 While supervision is still needed and away mode remains inactive, an actionable close wakes the idle session through exit 2.
+If that close is refused because its recovery episode is already being handled or acknowledged, the hook keeps its generation and uses its remaining attempts to attach to the successor cycle instead of treating a healthy detached watcher as delivery.
+An exhausted refused handoff enters the ordinary visible failure progression when no listener can deliver the next wake.
 StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or supervision is no longer needed.
 The script header owns the storm-bound mechanics, [configuration](configuration.md#environment-variables) lists the cooldown override, and [StopFailure verification](verification/supervision.md#stopfailure-auto-arm) records the Herdr-hosted evidence and deterministic regression entry point.
 
@@ -209,6 +211,7 @@ So a finished, hung, or identity-mismatched claim cannot suppress that recovery 
 The recovery-episode contract below owns once-per-generation announcement.
 A handling successor does not re-announce the predecessor-delivered wake while its handling handoff remains open.
 It enters its poll loop immediately and keeps scanning signals, stale panes, and checks.
+Before resurfacing rows or open decisions, a handling successor checks the current episode marker again; an episode now marked `handling` or `acked` is already owned by the prior turn and is not resurrected from an old open decision.
 An external durable append still republishes that episode as pending downtime, so the successor surfaces it whether the prior handling turn is still running or has acknowledged its rows.
 The append numbers past every queued row, so a lost or malformed sequence counter cannot let an outstanding acknowledgement consume it.
 Once those rows are acknowledged, a later append that repeats one byte for byte still opens a new recovery generation, which the successor recovers.
@@ -566,6 +569,8 @@ It checks that a newly appended keyed decision is classified without rereading e
 - One-notice failure episodes.
 - Exit-2 translation.
 - The handling successor an ended attached cycle starts with the closed arm as its predecessor and that outlives the rewake.
+- A successor suppresses an old decision wake after the episode becomes handling or acknowledged, while the Stop owner remains available for a later durable event.
+- A refused rewake cannot use a detached healthy watcher as proof of delivery and exhausts through visible failure progression when no listener remains.
 - An unconfirmed successor reported in the banner without withholding the wake.
 - The [session-bound HUP/TERM/INT failure handoff](turnend-guard.md#failure-progression-and-block-budget) and replacement-session notice isolation.
 

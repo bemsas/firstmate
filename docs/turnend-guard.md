@@ -393,8 +393,10 @@ An owned terminal commit therefore decides the exit:
 - Markerless outcomes commit with the ledger write.
 - The once-per-episode failure notice commits only when its marker is created after the winning failed write in the same critical section.
 
-A generation whose required marker cannot be created is refused and exits 0 silently even after printing.
-Its terminal ledger entry is superseded by a later firing, which retries the notice.
+A refused rewake does not commit its collected banner as delivery.
+When its recovery marker shows that the prior turn already took or acknowledged the episode, the owner uses its remaining attempts to attach to the successor cycle; a healthy detached watcher alone cannot substitute for a listener.
+If no listener can deliver the next wake after those attempts, the owner enters the failure progression and makes the exhausted recovery visible.
+Other superseded generations remain silent, and a later eligible firing can retry their uncommitted outcome.
 
 #### Why the claim boundaries exist
 
