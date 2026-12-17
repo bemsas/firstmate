@@ -1,0 +1,2 @@
+probe=skipped state=unknown reason=deliberately stopped (/tmp/fm-stop-live-06ip8qi8/state/.secondmate-stopped-mate); remove that record to resume supervision
+remote_calls=0
