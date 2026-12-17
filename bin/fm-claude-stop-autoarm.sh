@@ -26,8 +26,19 @@
 #     A missing lock, a malformed record, or unresolved ancestry stays inert too,
 #     so a competing session never arms or rewakes.
 #   - AFK: while state/.afk exists the away daemon owns the watcher and triage;
-#     this hook exits 0 and NEVER rewakes the primary (checked again at
-#     translation time so a mid-cycle AFK transition is honored).
+#     this hook never arms and never rewakes the primary for an event (checked
+#     again at translation time so a mid-cycle AFK transition is honored).
+#     When the daemon owns supervision at this Stop, the hook instead follows
+#     it: if that daemon stops owning supervision for a grace period while
+#     state/.afk is still recorded, nothing else would report that supervision
+#     is off, so the newest follower prints the away repair line and exits 2.
+#     A daemon that already does not own supervision at the Stop is left to
+#     the turn-end guard. FM_CLAUDE_AFK_FOLLOW_POLL (15s),
+#     FM_CLAUDE_AFK_FOLLOW_GRACE (60s), and FM_CLAUDE_AFK_FOLLOW_MAX (28500s,
+#     under the registered 28800s hook timeout) bound the follow. At that cap,
+#     with state/.afk still recorded, the follower always exits 2: the same
+#     report without waiting out the grace when the daemon is not supervising,
+#     otherwise one renewal line so the next turn end follows again.
 #   - Need: arms only while the home needs supervision, as
 #     bin/fm-supervision-lib.sh defines it; an idle home exits 0.
 #   - Single-flight: Claude does not dedupe async hooks, so exactly one
@@ -263,8 +274,67 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   RECOVER_SESSION_LOCK=1
 fi
 
-# --- AFK: the away daemon owns the watcher and triage; never rewake ----------
-[ -e "$STATE/.afk" ] && exit 0
+# --- AFK: the away daemon owns the watcher and triage; follow it -------------
+# Only the newest follower (state/.claude-afk-follow) may report, so the many
+# Stops of an away session raise one rewake when the daemon stops.
+afk_follow_bound() {  # <value> <default>
+  case "$1" in ''|*[!0-9]*|0) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
+}
+afk_follow_daemon() {
+  local follow="$STATE/.claude-afk-follow" token tmp poll grace limit started down_since=-1 x_mode mode
+  fm_session_lock_owned_by_self "$STATE" || return 0
+  fm_afk_daemon_owns_supervision "$STATE" || return 0
+  poll=$(afk_follow_bound "${FM_CLAUDE_AFK_FOLLOW_POLL:-}" 15)
+  grace=$(afk_follow_bound "${FM_CLAUDE_AFK_FOLLOW_GRACE:-}" 60)
+  limit=$(afk_follow_bound "${FM_CLAUDE_AFK_FOLLOW_MAX:-}" 28500)
+  token="$$.$(date +%s).$RANDOM"
+  tmp=$(mktemp "$follow.XXXXXX" 2>/dev/null) || return 0
+  if ! printf '%s\n' "$token" > "$tmp" || ! mv -f "$tmp" "$follow" 2>/dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  started=$SECONDS
+  while :; do
+    sleep "$poll"
+    [ -e "$STATE/.afk" ] || return 0
+    [ "$(cat "$follow" 2>/dev/null)" = "$token" ] || return 0
+    fm_session_lock_owned_by_self "$STATE" || return 0
+    # At the cap the away record still stands, so this follower must not end
+    # silently: report a daemon that is not supervising at once, or hand the
+    # follow to the next turn end.
+    if [ $((SECONDS - started)) -ge "$limit" ]; then
+      fm_afk_daemon_owns_supervision "$STATE" || break
+      rm -f "$follow" 2>/dev/null || true
+      printf 'firstmate away-daemon follow reached its bound with the daemon still supervising; ending this turn starts a fresh follower, nothing else to do.\n' >&2
+      return 2
+    fi
+    if fm_afk_daemon_owns_supervision "$STATE"; then
+      down_since=-1
+      continue
+    fi
+    [ "$down_since" -ge 0 ] || down_since=$SECONDS
+    [ $((SECONDS - down_since)) -ge "$grace" ] && break
+  done
+  rm -f "$follow" 2>/dev/null || true
+  # Keep the recorded mode: an /afk entry would replace a quiet record.
+  mode=$(fm_afk_mode "$STATE")
+  {
+    printf 'firstmate %s-mode supervision is OFF - the %s daemon stopped while state/.afk still records %s mode, so no watcher runs and no wake can reach this session.\n' "$mode" "$mode" "$mode"
+    x_mode=0
+    [ ! -f "$CONFIG/x-mode.env" ] || x_mode=1
+    "$SCRIPT_DIR/fm-supervision-instructions.sh" --afk 1 --afk-mode "$mode" --x-mode "$x_mode" --repair-line 2>/dev/null \
+      || if [ "$mode" = quiet ]; then
+        printf 'Quiet mode owns watcher supervision; load /quiet and ensure the daemon is running instead of starting normal supervision directly.\n'
+      else
+        printf 'Away mode owns watcher supervision; load /afk and ensure the daemon is running instead of starting normal supervision directly.\n'
+      fi
+  } >&2
+  return 2
+}
+if [ -e "$STATE/.afk" ]; then
+  afk_follow_daemon
+  exit $?
+fi
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
 need_supervision() {
@@ -649,14 +719,22 @@ autoarm_wake_banner() {
 }
 
 # Keep a single diagnostic across a long park and its eventual hook exit.
+# The guard's refused_close_pending reads this record to keep charging the
+# episode after this owner exits, so a lost write is reported, not ignored: the
+# next Stop may then repeat the failure notice instead of charging the episode.
 autoarm_log_refusal() {  # <retry|exit-status>
-  local tmp
+  local tmp target="$STATE/.claude-autoarm-last-refusal"
   fm_autoarm_still_owner "$STATE" "$MY_GEN" || return 0
-  tmp=$(mktemp "$STATE/.claude-autoarm-refusal.XXXXXX" 2>/dev/null) || return 0
-  if ! printf 'generation=%s marker=%s attempt=%s exit=%s\n' "$MY_GEN" "$REFUSED_MARKER" "$attempt" "$1" > "$tmp" \
-    || ! mv -f "$tmp" "$STATE/.claude-autoarm-last-refusal" 2>/dev/null; then
+  # A directory there would swallow the rename and leave the record unwritten.
+  if [ ! -d "$target" ] && tmp=$(mktemp "$STATE/.claude-autoarm-refusal.XXXXXX" 2>/dev/null); then
+    if printf 'generation=%s marker=%s attempt=%s exit=%s\n' "$MY_GEN" "$REFUSED_MARKER" "$attempt" "$1" > "$tmp" \
+      && mv -f "$tmp" "$target" 2>/dev/null; then
+      return 0
+    fi
     rm -f "$tmp"
   fi
+  printf 'firstmate watcher auto-arm could not record this refused close in state/.claude-autoarm-last-refusal; the next turn end may repeat the failure notice instead of charging this episode.\n' >&2
+  return 1
 }
 
 # Recheck these gates after successor confirmation and any StopFailure wait.
@@ -685,6 +763,7 @@ if fm_supervision_host_enabled "$CONFIG" claude; then
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
 attempt=0
+STALE_CLOSE_FREE=1
 while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   # A superseded owner must not start or attach another watcher or mutate any
   # watcher/wake state: re-verify generation ownership before every arm
@@ -715,16 +794,24 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
 
   if [ -n "$OUT" ] && grep -Eq "$ACTIONABLE_RE" "$OUT" 2>/dev/null; then
     autoarm_check_listener
-    [ ! -e "$FAILURE_ALARM" ] || break
     SUCCESSOR_FAILURE=
     if [ "$HOST_MODE" -eq 0 ]; then
       start_handling_successor "$CLOSED_ARM_PID" || true
     fi
     if autoarm_commit rewake; then
+      # A committed rewake is the recovery proof for a failure episode, even
+      # an alarmed one: it names a real, unacknowledged recovery generation
+      # and this session's own lock. The guard repeats the reset if this
+      # best-effort one loses its lock (docs/turnend-guard.md).
+      if [ -e "$FAILURE_NOTICE" ] || [ -e "$FAILURE_ALARM" ]; then
+        fm_autoarm_reset_owned "$STATE" "$MY_GEN" || true
+      fi
       autoarm_wake_banner
       rm -f "$OUT" 2>/dev/null || true
       exit 2
     fi
+    # After the alarm, a refused close gets no retry or failure continuation.
+    [ ! -e "$FAILURE_ALARM" ] || break
 
     REFUSED_MARKER=$REWAKE_MARKER
     trap 'autoarm_log_refusal "$?"' EXIT
@@ -741,8 +828,16 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
       acked:*|*:handling) ;;
       *) break ;;
     esac
+    # A watcher can publish its close just before the drain takes the same
+    # event (bin/fm-watch.sh resurface_after_downtime); the commit re-read
+    # above is what deduplicates that race, so the first such stale close
+    # costs no bounded attempt.
+    if [ "$STALE_CLOSE_FREE" -eq 1 ]; then
+      STALE_CLOSE_FREE=0
+      AUTOARM_ATTEMPTS=$((AUTOARM_ATTEMPTS + 1))
+    fi
     [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ] || break
-    autoarm_log_refusal retry
+    autoarm_log_refusal retry || true
     rm -f "$OUT" 2>/dev/null || true
     OUT=
     continue

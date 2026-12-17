@@ -92,6 +92,12 @@
 #                              launched a daemon reports that none was running.
 #   fm-afk-launch.sh reconcile Close a recorded-but-dead daemon terminal by exact
 #                              id and drop the record (recovery after a crash).
+#   fm-afk-launch.sh daemon-allowed
+#                              Exit 0 when this home launches the away daemon
+#                              for its recorded mode, 1 when `start` would
+#                              refuse (Pi, or away mode where the supervision
+#                              host runs). Read-only: takes no lock, prints
+#                              nothing.
 #   fm-afk-launch.sh quiet-check
 #                              Whether /quiet needs anything here (QUIET MODE
 #                              above): exit 0 with one line when it needs
@@ -987,6 +993,11 @@ fm_afk_launch_quiet_rollback() {  # <status>
 
 fm_afk_launch_main() {
   local result
+  # A read-only query: no lock, no state change, no output.
+  if [ "${1:-}" = daemon-allowed ]; then
+    fm_afk_launch_daemon_allowed 2>/dev/null
+    return
+  fi
   # Traps first, lock second. Acquiring before the handlers exist leaves a
   # window where a signal terminates this process by default action and leaks
   # the lock directory, which then blocks the next away-mode launch until the
