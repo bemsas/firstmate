@@ -1,11 +1,11 @@
 
 ================================================================================
-SESSION START - /tmp/fm-validation-1217-home
+SESSION START - /tmp/fm-lab.iLryKl
 ================================================================================
 
 LOCK
 --------------------------------------------------------------------------------
-lock acquired: harness pid 936860
+lock acquired: harness pid 1155598
 
 HOME ROLE
 --------------------------------------------------------------------------------
@@ -19,27 +19,45 @@ WAKE QUEUE
 --------------------------------------------------------------------------------
 (no queued wakes)
 ================================================================================
-SUPERVISION OPERATING INSTRUCTIONS - primary harness: unknown
+SUPERVISION OPERATING INSTRUCTIONS - primary harness: codex
 ================================================================================
 Current state:
 - Lock: held by this session; this session owns normal supervision unless away mode says otherwise.
 - Away mode: active; load /afk and keep normal harness supervision paused while the daemon owns the watcher.
 - X mode: inactive; use the default watcher cadence.
-- Ordinary wake: follow the continuation in the harness protocol below; do not use shell &.
+- Supervision host: on; it takes away-posture wakes and, where the dialog mirror is verified, eligible attended wakes itself, and hands the rest to you (protocol at the end of this block).
+- Ordinary wake: take the next foreground bin/fm-watch-checkpoint.sh checkpoint as directed below.
 
-Mode: Unknown harness fallback.
+Mode: Codex foreground checkpoint.
 
-This primary harness does not have a verified watcher wake adapter.
-Follow the generic supervision contract in `AGENTS.md`.
-First cycle: drain queued wakes, then choose a supervision wait that the harness can actually wake from.
-Ordinary wake: drain, handle all emitted wakes, reconcile open decisions and unread status lines, and run the exact `--ack-through` command printed as `WAKE_ACK_REQUIRED`, then repeat that verified wait while supervision is still required.
-Before that acknowledgement, interruption leaves the work durable for idempotent re-handling.
-Use `bin/fm-watch-arm.sh` only when the harness has a tracked background mechanism that survives the tool call and notifies the model on process exit.
-Use a bounded foreground wait over `bin/fm-watch.sh` when that wake mechanism is not verified.
-Never use shell `&` for watcher supervision.
-Failure or missing cycle only: inspect the failure and restore the same verified wait shape.
+When this session owns supervision and away mode is not active:
+1. Drain first with `bin/fm-wake-drain.sh`.
+   After handling all emitted wakes and reconciling open decisions and unread status lines, run the exact `--ack-through` command printed as `WAKE_ACK_REQUIRED`; until then the work remains durable for idempotent re-handling after interruption.
+2. Source `/tmp/fm-lab.iLryKl/config/x-mode.env` first when Relay is active.
+3. First cycle: run one foreground watcher checkpoint with `bin/fm-watch-checkpoint.sh --seconds "${FM_CODEX_WATCH_CHECKPOINT:-180}"`.
+4. Ordinary wake: if the command prints `signal:`, `stale:`, `check:`, or `heartbeat`, drain queued wakes, handle that wake, then start the next checkpoint.
+5. If the command prints `checkpoint:` or exits 124 with no wake, drain queued wakes anyway, process any queued user message now visible to Codex, then start the next checkpoint.
+6. Never use shell `&` or Codex background tasks for firstmate watcher supervision.
+7. Do not run `bin/fm-watch-arm.sh` as Codex's normal supervision command.
+   If it is ever shelled anyway, a backgrounded, piped, or bundled anti-pattern is denied automatically by the PreToolUse seatbelt (`bin/fm-arm-pretool-check.sh`) registered in `.codex/hooks.json`.
+8. Failure or missing cycle only: drain queued wakes, inspect the failure, then start a fresh foreground checkpoint.
 
-Record new verification evidence before promoting an unknown harness to a named snippet.
+Codex cannot reason while a foreground tool call is running.
+The bounded checkpoint returns control regularly so user messages and queued wakes can be handled without relying on background-task wake semantics.
+
+Supervision host: on for this home (`config/supervision-host-off` turns it off; [`supervision-host.md`](../supervision-host.md) owns the design).
+Every foreground checkpoint runs the supervision host in the watcher's place, and everything above still holds with these additions:
+1. Attended (no away record; see [Postures](../supervision-host.md#postures)): every wake reaches you exactly as above, because no verified dialog mirror feeds a supervision session from this harness yet.
+2. Away (an away record exists and no daemon runs): the host hands each wake to a headless away session that runs the supervision branch's contract under the record, and you are parked.
+   Only a wake the host hands back reaches you, as checkpoint output carrying the close plus one `supervision-host: <why>` line.
+   While an away record exists each checkpoint uses the longer away bound (`FM_CODEX_WATCH_CHECKPOINT_AWAY`, default 3600s, subject to the host's park cap; see [`supervision-host.md`](../supervision-host.md#the-park-boundary)), so a captain message waits until the checkpoint returns unless the captain interrupts it.
+   That wake is automatic supervision, not the captain's return: drain and handle it under the away posture, and never run the return from it.
+   After the return, a `supervision-host:` line naming the captain's return during a turn means that turn has visible outcomes missing from the return brief, whether the wake was handled or handed back: relay every following `supervision-host: outcome ...` line to the captain (the rows also remain in `bin/fm-branch-outcome.sh list`), then drain and handle any queued wake before acknowledging.
+   Each such visible outcome is also a queued `check: supervision-host outcome <n> ... was recorded after the captain returned` wake, which the drain presents until acknowledged: relay each outcome once, whichever arrives first, and acknowledge its `BRANCH OUTCOMES` entry too when it has one. Silent outcomes remain in the store but do not generate a handoff line or check wake.
+3. The host's park boundary returns as the checkpoint's ordinary `checkpoint: no actionable wake within <n>s` line; handle it as step 5 above says.
+4. A guarded command that exits 6 naming the branch actor's lease means the supervision session is handling that task right now: leave the lease alone and retry after it releases, which it does when its turn ends.
+5. Captain outcomes the away session records stay in the outcome store until the return drain presents them; the return brief (`bin/fm-afk-return.sh`) counts them and points you to the `BRANCH OUTCOMES` section for processing and acknowledgement ([Captain outcomes](../supervision-host.md#captain-outcomes)).
+6. `/afk` writes only the record here (`bin/fm-afk-launch.sh start` refuses the away daemon on this home); for `/quiet`, follow the [quiet skill](../../.agents/skills/quiet/SKILL.md).
 
 
 ================================================================================
@@ -86,12 +104,12 @@ Orphan status logs (state/*.status without matching .meta)
 
 AFK
 --------------------------------------------------------------------------------
-present - away mode is recorded (legacy flag with no posture record), but NO daemon is running, so supervision is OFF (last daemon log line: [2026-12-15T00:43:16+0000] daemon shutting down) - load /afk and restart the daemon before other work.
+present - away posture recorded at 2026-12-17T12:02:41Z (hold-for-return only; bin/fm-afk-contract.sh readback for the mandate); but NO away daemon is running, so supervision is OFF (last daemon log line: none) - load /afk and restart the daemon before other work.
 
 ================================================================================
 NETWORK CHECKS
 ================================================================================
-completed off the startup path in 1s: GitHub authentication, dead-secondmate relaunch, secondmate convergence, pending handoff delivery, project clone refresh with its drift reporting, and inactive terminal-outcome reconciliation.
+completed off the startup path in 2s: GitHub authentication, dead-secondmate relaunch, secondmate convergence, pending handoff delivery, project clone refresh with its drift reporting, and inactive terminal-outcome reconciliation.
 (silent - no problems found)
 
 ================================================================================
