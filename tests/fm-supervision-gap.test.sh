@@ -74,7 +74,8 @@ HOOK_PID=
 run_stop_bg() {  # <dir> <out>
   local dir=$1 out=$2
   printf '%s\n' '{"session_id":"sess-gap","stop_hook_active":false}' \
-    | FM_HOME="$dir" FM_CLAUDE_AFK_FOLLOW_POLL=1 FM_CLAUDE_AFK_FOLLOW_GRACE=2 \
+    | FM_HOME="$dir" FM_CLAUDE_AFK_FOLLOW_POLL=1 FM_CLAUDE_AFK_FOLLOW_GRACE="${GAP_GRACE:-2}" \
+      FM_CLAUDE_AFK_FOLLOW_MAX="${GAP_MAX:-}" \
       "$FAKE_CLAUDE" -c '
         printf "%s\n" "$$" > "$FM_HOME/state/.lock"
         "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
@@ -140,6 +141,41 @@ test_quiet_daemon_death_keeps_quiet_mode() {
   assert_contains "$(cat "$out")" "load /quiet and ensure the daemon is running" "the wake did not send the session to /quiet"
   assert_not_contains "$(cat "$out")" "/afk" "the wake sent a quiet session to /afk"
   pass "supervision-gap: a stopped quiet daemon's wake keeps quiet mode"
+}
+
+# The follow ends at its cap while the away record stands, so it must not end
+# silently: a live daemon gets one renewal wake for the next turn end to
+# follow again.
+test_follow_cap_renews_while_the_daemon_supervises() {
+  local dir out pid status
+  dir=$(make_away_home "$TMP_ROOT/cap-renew")
+  out="$dir/hook.out"
+  start_daemon "$dir"
+  GAP_MAX=3 run_stop_bg "$dir" "$out"
+  pid=$HOOK_PID
+  hook_status "$pid" 20; status=$HOOK_STATUS
+  [ "$status" = 2 ] || fail "the follow ended at its cap without a renewal wake (status $status): $(cat "$out")"
+  assert_contains "$(cat "$out")" "follow reached its bound with the daemon still supervising" "the cap wake did not say the follow renews"
+  assert_not_contains "$(cat "$out")" "supervision is OFF" "the cap wake reported a live daemon as off"
+  kill "$DAEMON_PID" 2>/dev/null || true
+  pass "supervision-gap: the follow cap renews with one wake while the daemon supervises"
+}
+
+# A daemon that stops in the last grace period before the cap is reported at
+# the cap instead of being dropped.
+test_follow_cap_reports_a_daemon_stopped_inside_the_grace() {
+  local dir out pid status
+  dir=$(make_away_home "$TMP_ROOT/cap-stopped")
+  out="$dir/hook.out"
+  start_daemon "$dir"
+  GAP_MAX=4 GAP_GRACE=60 run_stop_bg "$dir" "$out"
+  pid=$HOOK_PID
+  sleep 1.5
+  kill "$DAEMON_PID"
+  hook_status "$pid" 20; status=$HOOK_STATUS
+  [ "$status" = 2 ] || fail "a daemon stopped inside the grace was dropped at the cap (status $status): $(cat "$out")"
+  assert_contains "$(cat "$out")" "away-mode supervision is OFF" "the cap did not report the stopped daemon"
+  pass "supervision-gap: the follow cap reports a daemon that stopped inside the grace"
 }
 
 test_return_from_away_ends_the_follow_quietly() {
@@ -258,6 +294,8 @@ test_session_start_never_asks_to_restart_a_refused_daemon() {
 
 test_daemon_death_under_away_record_wakes_the_primary_once
 test_quiet_daemon_death_keeps_quiet_mode
+test_follow_cap_renews_while_the_daemon_supervises
+test_follow_cap_reports_a_daemon_stopped_inside_the_grace
 test_return_from_away_ends_the_follow_quietly
 test_daemon_restart_within_grace_is_quiet
 test_no_daemon_at_stop_stays_inert

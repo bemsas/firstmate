@@ -35,7 +35,10 @@
 #     A daemon that already does not own supervision at the Stop is left to
 #     the turn-end guard. FM_CLAUDE_AFK_FOLLOW_POLL (15s),
 #     FM_CLAUDE_AFK_FOLLOW_GRACE (60s), and FM_CLAUDE_AFK_FOLLOW_MAX (28500s,
-#     under the registered 28800s hook timeout) bound the follow.
+#     under the registered 28800s hook timeout) bound the follow. At that cap,
+#     with state/.afk still recorded, the follower always exits 2: the same
+#     report without waiting out the grace when the daemon is not supervising,
+#     otherwise one renewal line so the next turn end follows again.
 #   - Need: arms only while the home needs supervision, as
 #     bin/fm-supervision-lib.sh defines it; an idle home exits 0.
 #   - Single-flight: Claude does not dedupe async hooks, so exactly one
@@ -296,7 +299,15 @@ afk_follow_daemon() {
     [ -e "$STATE/.afk" ] || return 0
     [ "$(cat "$follow" 2>/dev/null)" = "$token" ] || return 0
     fm_session_lock_owned_by_self "$STATE" || return 0
-    [ $((SECONDS - started)) -lt "$limit" ] || return 0
+    # At the cap the away record still stands, so this follower must not end
+    # silently: report a daemon that is not supervising at once, or hand the
+    # follow to the next turn end.
+    if [ $((SECONDS - started)) -ge "$limit" ]; then
+      fm_afk_daemon_owns_supervision "$STATE" || break
+      rm -f "$follow" 2>/dev/null || true
+      printf 'firstmate away-daemon follow reached its bound with the daemon still supervising; ending this turn starts a fresh follower, nothing else to do.\n' >&2
+      return 2
+    fi
     if fm_afk_daemon_owns_supervision "$STATE"; then
       down_since=-1
       continue
