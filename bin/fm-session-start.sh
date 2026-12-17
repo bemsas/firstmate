@@ -1071,7 +1071,13 @@ if [ -f "$STATE/.afk-contract" ]; then
     printf 'present - away posture recorded at %s (hold-for-return only; bin/fm-afk-contract.sh readback for the mandate)' \
       "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
   fi
-  if [ -e "$STATE/.afk" ]; then
+  if [ -e "$STATE/.afk" ] && ! fm_afk_daemon_owns_supervision "$STATE"; then
+    # A recorded posture with no live daemon is supervision off, often since
+    # the session that ran the daemon closed; the daemon log's last line dates it.
+    AFK_DAEMON_LAST=$(tail -n 1 "$STATE/.supervise-daemon.log" 2>/dev/null | cut -c1-200)
+    printf '; but NO %s daemon is running, so supervision is OFF (last daemon log line: %s) - load /%s and restart the daemon before other work.\n' \
+      "$AFK_MODE" "${AFK_DAEMON_LAST:-none}" "$([ "$AFK_MODE" = quiet ] && printf quiet || printf afk)"
+  elif [ -e "$STATE/.afk" ]; then
     if [ "$AFK_MODE" = quiet ]; then
       printf '; the quiet daemon owns the watcher.\n'
     else
@@ -1080,6 +1086,11 @@ if [ -f "$STATE/.afk-contract" ]; then
   else
     printf '; no daemon runs, the ordinary supervision session continues.\n'
   fi
+elif [ -e "$STATE/.afk" ] && ! fm_afk_daemon_owns_supervision "$STATE"; then
+  AFK_DAEMON_LAST=$(tail -n 1 "$STATE/.supervise-daemon.log" 2>/dev/null | cut -c1-200)
+  printf 'present - %s mode is recorded (legacy flag with no posture record), but NO daemon is running, so supervision is OFF (last daemon log line: %s) - load /%s and restart the daemon before other work%s.\n' \
+    "$AFK_MODE" "${AFK_DAEMON_LAST:-none}" "$([ "$AFK_MODE" = quiet ] && printf quiet || printf afk)" \
+    "$([ "$AFK_MODE" != quiet ] || printf '; only an explicit /quiet off exits it')"
 elif [ -e "$STATE/.afk" ]; then
   if [ "$AFK_MODE" = quiet ]; then
     printf 'present - quiet-mode supervision is active; the daemon owns the watcher, only an explicit /quiet off exits it (legacy flag with no posture record).\n'

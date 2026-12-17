@@ -201,7 +201,9 @@ With `state/.afk` absent the daemon lock proves nothing and the strict watcher p
 
 The guard runs only at a turn end, so a daemon that stops while the primary is idle would otherwise leave supervision off with nothing to report it.
 In Claude mode the Stop auto-arm covers that gap: when the daemon owns supervision at a Stop, the newest Stop's hook follows it and wakes the primary once with the away repair line if the daemon stops owning supervision for a grace period while `state/.afk` is still recorded.
-The hook's header owns the follow bounds, and `tests/fm-supervision-gap.test.sh` is the regression.
+A session that closes takes that follower and, usually, the daemon with it, so nothing runs until the next session: its session-start digest then says that away is recorded with no daemon, quoting the daemon log's last line.
+A home left with no session open at all can be covered only by an alarm outside Firstmate.
+The hook's header owns the follow bounds, and `tests/fm-supervision-gap.test.sh` is the regression for both.
 
 ### State directory, grace, and missing input
 

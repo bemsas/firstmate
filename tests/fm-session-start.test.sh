@@ -2956,9 +2956,9 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "away-mode supervision is active" "AFK digest did not report away mode"
+  assert_contains "$out" "away mode is recorded (legacy flag with no posture record), but NO daemon is running" "AFK digest did not report away mode with no daemon"
   assert_contains "$out" "Away mode is active" "next step did not switch to AFK guidance"
-  assert_contains "$out" "daemon owns the watcher" "next step did not delegate watcher ownership to the daemon"
+  assert_contains "$out" "ensure the daemon is running" "next step did not delegate watcher ownership to the daemon"
   assert_contains "$out" "- Away mode: active" "supervision block did not include active AFK state"
   assert_not_contains "$out" "  bin/fm-watch-arm.sh" "AFK next step still told the agent to arm the watcher directly"
 
@@ -2977,7 +2977,7 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "quiet-mode supervision is active" "AFK digest did not report quiet mode for a quiet-content flag"
+  assert_contains "$out" "quiet mode is recorded (legacy flag with no posture record), but NO daemon is running" "AFK digest did not report quiet mode for a quiet-content flag"
   assert_contains "$out" "only an explicit /quiet off exits it" "AFK digest lost the explicit-only exit rule"
   assert_contains "$out" "Quiet mode is active" "next step did not switch to quiet-mode guidance"
   assert_contains "$out" "load /quiet" "next step did not name the /quiet skill"
@@ -3006,7 +3006,7 @@ EOF
 
   assert_contains "$out" "present - quiet mode recorded at" "AFK digest did not name the quiet record"
   assert_contains "$out" "nothing is held for a return" "AFK digest did not say the quiet record holds nothing"
-  assert_contains "$out" "the quiet daemon owns the watcher" "AFK digest lost the quiet daemon line"
+  assert_contains "$out" "NO quiet daemon is running, so supervision is OFF" "AFK digest did not report the missing quiet daemon"
   assert_not_contains "$out" "hold-for-return" "AFK digest read the quiet record as hold-for-return"
 
   FM_HOME="$home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "away entry over quiet failed"
@@ -3029,7 +3029,7 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "away-mode supervision is active" "a legacy empty .afk flag was not read as away mode"
+  assert_contains "$out" "away mode is recorded (legacy flag with no posture record), but NO daemon is running" "a legacy empty .afk flag was not read as away mode"
   assert_contains "$out" "Away mode is active" "a legacy empty .afk flag did not drive away-mode next-step guidance"
   assert_not_contains "$out" "Quiet mode" "a legacy empty .afk flag leaked quiet-mode text"
 

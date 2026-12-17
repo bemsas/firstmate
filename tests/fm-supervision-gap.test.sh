@@ -60,7 +60,7 @@ start_daemon() {  # <dir>
   sleep 600 &
   pid=$!
   DAEMON_PIDS+=("$pid")
-  identity=$(FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$dir/bin/fm-wake-lib.sh" "$pid")
+  identity=$(FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid")
   rm -rf "$lockdir"
   mkdir -p "$lockdir"
   printf '%s\n' "$pid" > "$lockdir/pid"
@@ -174,7 +174,54 @@ test_no_daemon_at_stop_stays_inert() {
   pass "supervision-gap: a Stop with no away daemon stays inert for the guard"
 }
 
+# Session start reads only, so its digest is the first place a closed home
+# shows the gap: a session that ran the daemon closed, the daemon shut down
+# with it, and the away record stayed with nothing running for days.
+SESSION_START="$ROOT/bin/fm-session-start.sh"
+run_session_start() {  # <home> <root>
+  env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    FM_HOME="$1" FM_ROOT_OVERRIDE="$2" PATH="$FAKEBIN:/usr/bin:/bin" \
+    "$SESSION_START" 2>&1
+}
+
+make_session_world() {  # <name>; echoes <home>|<root>
+  local w="$TMP_ROOT/$1"
+  mkdir -p "$w/home/state" "$w/home/data" "$w/home/config"
+  git init -q -b main "$w/root"
+  git -C "$w/root" commit -q --allow-empty -m init
+  FM_HOME="$w/home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "could not record the away posture"
+  printf 'away\n' > "$w/home/state/.afk"
+  printf '%s|%s\n' "$w/home" "$w/root"
+}
+
+test_session_start_reports_away_record_with_no_daemon() {
+  local rec home root out
+  rec=$(make_session_world start-no-daemon)
+  IFS='|' read -r home root <<<"$rec"
+  printf '[2026-12-15T00:43:16+0000] daemon shutting down\n' > "$home/state/.supervise-daemon.log"
+  out=$(run_session_start "$home" "$root")
+  assert_contains "$out" "present - away posture recorded at" "the digest did not date the away record"
+  assert_contains "$out" "NO away daemon is running, so supervision is OFF" "the digest did not say supervision is off"
+  assert_contains "$out" "last daemon log line: [2026-12-15T00:43:16+0000] daemon shutting down" "the digest did not date the daemon's stop"
+  assert_not_contains "$out" "the away daemon owns the watcher" "the digest still claimed a daemon owns the watcher"
+  pass "supervision-gap: session start says plainly that away is recorded with no daemon, and since when"
+}
+
+test_session_start_keeps_the_daemon_line_while_it_runs() {
+  local rec home root out
+  rec=$(make_session_world start-live-daemon)
+  IFS='|' read -r home root <<<"$rec"
+  start_daemon "$home"
+  out=$(run_session_start "$home" "$root")
+  assert_contains "$out" "the away daemon owns the watcher" "the digest lost the live daemon line"
+  assert_not_contains "$out" "supervision is OFF" "the digest reported a live daemon as off"
+  kill "$DAEMON_PID" 2>/dev/null || true
+  pass "supervision-gap: session start keeps the daemon line while the daemon runs"
+}
+
 test_daemon_death_under_away_record_wakes_the_primary_once
 test_return_from_away_ends_the_follow_quietly
 test_daemon_restart_within_grace_is_quiet
 test_no_daemon_at_stop_stays_inert
+test_session_start_reports_away_record_with_no_daemon
+test_session_start_keeps_the_daemon_line_while_it_runs
