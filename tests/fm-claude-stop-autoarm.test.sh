@@ -225,6 +225,27 @@ printf 'watcher: attached pid=%s (beacon fresh)\n' "$$"
 printf 'check: rearm-resurface\n'
 SH
       ;;
+    stale-then-fail-then-wake)
+      # One close the drain already took, one failed start, then a real wake.
+      cat >> "$dir/bin/fm-watch-arm.sh" <<'SH'
+case "$(wc -l < "$FM_HOME/state/arm-ran" | tr -d ' ')" in
+  1)
+    printf 'acked:handling:prior\n' > "$FM_HOME/state/.watcher-down"
+    printf 'watcher: attached pid=%s (beacon fresh)\n' "$$"
+    printf 'check: rearm-resurface\n'
+    ;;
+  2)
+    printf 'watcher: FAILED - no live watcher with a fresh beacon\n'
+    exit 1
+    ;;
+  *)
+    printf 'pending:downtime:later\n' > "$FM_HOME/state/.watcher-down"
+    printf 'watcher: started pid=%s (beacon fresh)\n' "$$"
+    printf 'signal: task.status done: later event\n'
+    ;;
+esac
+SH
+      ;;
     attached-delivered)
       cat >> "$dir/bin/fm-watch-arm.sh" <<'SH'
 printf 'watcher: attached pid=%s (beacon 2s)\n' "$$"
@@ -823,21 +844,45 @@ test_unverified_clean_close_exhausts_retries() {
   pass "auto-arm: unverified clean close exhausts retries and fails closed"
 }
 
-test_post_alarm_actionable_close_is_suppressed() {
+# An alarmed episode ends on the first committed real wake: the wake is
+# delivered and the episode's notice, alarm, and block budget are cleared, so
+# the next failure opens a fresh episode instead of being swallowed forever.
+test_post_alarm_committed_wake_ends_the_episode() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/post-alarm-actionable")
   : > "$dir/state/task.meta"
   : > "$dir/state/.claude-autoarm-failure-notified"
   : > "$dir/state/.claude-autoarm-failure-alarmed"
+  printf 'session=sess-autoarm\ncount=4\nepoch=9\n' > "$dir/state/.turnend-claude-blocks"
   write_arm_fixture "$dir" actionable
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  expect_code 0 "$status" "an actionable result after attended fail-open must not continue"
+  expect_code 2 "$status" "a committed real wake after the alarm must be delivered"
+  assert_contains "$out" "firstmate watcher wake" "the post-alarm wake did not carry its banner: $out"
+  assert_contains "$out" "stale: fixture-win actionable" "the post-alarm wake did not carry its close: $out"
+  assert_not_contains "$out" "automatic supervision mechanism is broken" "post-alarm wake repeated the operator notice: $out"
+  assert_absent "$dir/state/.claude-autoarm-failure-notified" "the committed wake left the failure notice"
+  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "the committed wake left the attended alarm"
+  assert_absent "$dir/state/.turnend-claude-blocks" "the committed wake left the block budget"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "post-alarm committed wake must record rewake, got: $(epoch_outcome "$dir")"
+  pass "auto-arm: a committed real wake after the alarm is delivered and ends the episode"
+}
+
+test_post_alarm_refused_close_is_suppressed() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/post-alarm-refused")
+  : > "$dir/state/task.meta"
+  : > "$dir/state/.claude-autoarm-failure-notified"
+  : > "$dir/state/.claude-autoarm-failure-alarmed"
+  write_arm_fixture "$dir" repeated-refusal
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "a refused close after attended fail-open must not continue"
   assert_contains "$out" "suppressed continuation" "a suppressed post-alarm result did not carry its one-line reason: $out"
-  assert_not_contains "$out" "automatic supervision mechanism is broken" "post-alarm result repeated the operator notice: $out"
-  assert_present "$dir/state/.claude-autoarm-failure-notified" "post-alarm actionable result cleared the failure notice"
-  assert_present "$dir/state/.claude-autoarm-failure-alarmed" "post-alarm actionable result cleared the attended alarm"
-  [ "$(epoch_outcome "$dir")" = failed-suppressed ] || fail "post-alarm actionable result must record failed-suppressed"
-  pass "auto-arm: post-alarm actionable outcomes cannot continue or reset failure state"
+  assert_not_contains "$out" "firstmate watcher wake" "a refused post-alarm close was delivered: $out"
+  assert_present "$dir/state/.claude-autoarm-failure-notified" "post-alarm refused close cleared the failure notice"
+  assert_present "$dir/state/.claude-autoarm-failure-alarmed" "post-alarm refused close cleared the attended alarm"
+  [ "$(wc -l < "$dir/state/arm-ran" | tr -d ' ')" -eq 1 ] || fail "post-alarm refused close retried the arm"
+  [ "$(epoch_outcome "$dir")" = failed-suppressed ] || fail "post-alarm refused close must record failed-suppressed"
+  pass "auto-arm: post-alarm refused closes cannot continue or reset failure state"
 }
 
 test_benign_cycle_end_with_live_watcher_is_silent() {
@@ -2395,13 +2440,48 @@ test_refused_close_exhaustion_notifies() {
   write_arm_fixture "$dir" repeated-refusal
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
   expect_code 2 "$status" "repeated refusals must wake Claude with a failure"
-  [ "$(wc -l < "$dir/state/arm-ran")" -eq 2 ] || fail "refused closes exceeded the arm attempt budget"
+  [ "$(wc -l < "$dir/state/arm-ran")" -eq 3 ] || fail "refused closes did not use the bounded attempts plus one free stale close"
   assert_contains "$out" "auto-arm FAILED" "exhausted refusal was silent"
   assert_present "$dir/state/.claude-autoarm-failure-notified" "exhaustion was not recorded"
-  assert_grep 'generation=1 marker=acked:handling attempt=2 exit=2' "$dir/state/.claude-autoarm-last-refusal" \
+  assert_grep 'generation=1 marker=acked:handling attempt=3 exit=2' "$dir/state/.claude-autoarm-last-refusal" \
     "missing the exhausted refusal and exit"
   [ "$(epoch_outcome "$dir")" = failed ] || fail "refusal left the ledger at $(epoch_outcome "$dir")"
   pass "auto-arm: repeated refused closes exhaust the bounded retries and notify"
+}
+
+# The watcher and the drain can both take one event (review of PR 60); the
+# commit re-read refuses the watcher's stale copy, which must not cost the
+# bounded retry a later real failure still needs.
+test_stale_close_costs_no_attempt() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/stale-close-free")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" stale-then-fail-then-wake
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "the real wake after a stale close and one failed start must be delivered"
+  assert_contains "$out" "signal: task.status done: later event" "the later event was not delivered: $out"
+  assert_not_contains "$out" "auto-arm FAILED" "a stale close was charged as a failed attempt: $out"
+  assert_not_contains "$out" "check: rearm-resurface" "the stale close leaked into the wake: $out"
+  [ "$(wc -l < "$dir/state/arm-ran" | tr -d ' ')" -eq 3 ] || fail "expected three foreground arms"
+  assert_absent "$dir/state/.claude-autoarm-failure-notified" "a stale close opened a failure episode"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "the later event did not commit, ledger: $(epoch_outcome "$dir")"
+  pass "auto-arm: a stale close the drain already took costs no bounded attempt"
+}
+
+# The guard reads the refusal record to keep charging the episode after the
+# owner exits, so a record that cannot be written must be reported.
+test_refusal_record_write_failure_is_reported() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/refusal-record-unwritable")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" repeated-refusal
+  mkdir "$dir/state/.claude-autoarm-last-refusal"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "an unwritable refusal record must not change the exhausted notice"
+  assert_contains "$out" "auto-arm FAILED" "the exhausted refusal lost its notice: $out"
+  assert_contains "$out" "could not record this refused close" "the lost refusal record was not reported: $out"
+  [ -z "$(ls -A "$dir/state/.claude-autoarm-last-refusal")" ] || fail "the record was renamed into the obstructing directory"
+  pass "auto-arm: a refusal record that cannot be written is reported"
 }
 
 test_refused_close_notice_write_failure_keeps_listener() {
@@ -2557,6 +2637,8 @@ test_fm_lock_status_still_works_with_shared_lib() {
 test_refused_close_follows_successor acked
 test_refused_close_follows_successor handling
 test_refused_close_exhaustion_notifies
+test_stale_close_costs_no_attempt
+test_refusal_record_write_failure_is_reported
 test_refused_close_notice_write_failure_keeps_listener
 test_refused_close_respects_supersession
 test_host_acknowledged_close_reparks
@@ -2580,7 +2662,8 @@ test_failed_close_rewakes_with_failure_banner
 test_failed_cycles_notify_once_and_keep_retrying
 test_failure_notice_marker_write_refuses_delivery_and_retries
 test_unverified_clean_close_exhausts_retries
-test_post_alarm_actionable_close_is_suppressed
+test_post_alarm_committed_wake_ends_the_episode
+test_post_alarm_refused_close_is_suppressed
 test_benign_cycle_end_with_live_watcher_is_silent
 test_positive_recovery_budget_contention_preserves_episode
 test_owner_mutex_contention_preserves_failure_episode_reset

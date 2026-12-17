@@ -94,6 +94,7 @@ If a session exits mid-cycle and leaves an orphaned auto-arm hook, the replaceme
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
 While supervision is still needed and away mode remains inactive, an actionable close wakes the idle session through exit 2.
 If that close is refused because its recovery episode is already being handled or acknowledged, the hook keeps its generation and uses its remaining attempts to attach to the successor cycle instead of treating a healthy detached watcher as delivery.
+A watcher can publish such a close just before the drain takes the same event, so the first refused close of a hook run costs no attempt; the commit-time marker re-read is what deduplicates that race.
 An exhausted refused handoff enters the ordinary visible failure progression when no listener can deliver the next wake.
 StopFailure-driven continuations are paced rather than dropped during persistent API errors; after waiting, the hook stands down silently if away mode appeared or supervision is no longer needed.
 The script header owns the storm-bound mechanics, [configuration](configuration.md#environment-variables) lists the cooldown override, and [StopFailure verification](verification/supervision.md#stopfailure-auto-arm) records the Herdr-hosted evidence and deterministic regression entry point.

@@ -199,6 +199,10 @@ That handling can legitimately outrun a fixed 300-second window under load (a sl
 
 With `state/.afk` absent the daemon lock proves nothing and the strict watcher predicate is unchanged.
 
+The guard runs only at a turn end, so a daemon that stops while the primary is idle would otherwise leave supervision off with nothing to report it.
+In Claude mode the Stop auto-arm covers that gap: when the daemon owns supervision at a Stop, the newest Stop's hook follows it and wakes the primary once with the away repair line if the daemon stops owning supervision for a grace period while `state/.afk` is still recorded.
+The hook's header owns the follow bounds, and `tests/fm-supervision-gap.test.sh` is the regression.
+
 ### State directory, grace, and missing input
 
 - `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
@@ -435,6 +439,7 @@ The first fresh exhausted-failure epoch preserves its handoff without consuming 
 Later fresh failed epochs advance the same monotonic progression instead of resetting it.
 When none of those proofs appears, the guard re-blocks up to `FM_CLAUDE_TURNEND_BLOCK_BUDGET` times (default 3, below Claude's 8-block override).
 In Claude mode, positive watcher recovery clears the block budget, failure notice, and attended alarm together under the existing budget lock before either hook reports ordinary recovery.
+A committed rewake is that recovery proof too, even after the attended alarm: the Stop auto-arm delivers the real wake and clears the episode under the same owner-then-budget lock order, and the guard repeats the reset if that best-effort one loses its lock.
 
 The block budget is charged by two rules:
 
@@ -462,7 +467,8 @@ Two writers can commit `state/.claude-autoarm-failure-alarmed`, both under the s
 - The Stop auto-arm's own terminal failure: the exhausted continuation is the one participant that knows no automatic continuation remains, so when this session's consumed block count is already over budget it commits the alarm in the same owned critical section as its `failed-suppressed` ledger write and delivers the one loud final rewake.
   Every failed-suppressed continuation - an ordinary exhausted failure, a lost supervision-host hand-back, an interrupted hook, or a refused healthy-watcher reset - takes this one exhaustion decision before it commits another retry, because the guard's claim-open step-aside would otherwise leave the alarm unwritten on every Stop.
 
-After that alarm, the Stop auto-arm suppresses further exit-2 continuations until the episode resets, so the final fail-open remains reachable.
+After that alarm, the Stop auto-arm suppresses further exit-2 continuations, refused closes included, until the episode resets, so the final fail-open remains reachable.
+Only a committed real wake leaves that suppression, and it ends the episode as positive recovery.
 [Failure progression and block budget](#failure-progression-and-block-budget) owns the reset boundaries, including positive watcher recovery and replacement-session isolation of an interrupted episode.
 The alarm cannot repeat during that failure episode, and a later unhealthy stop blocks again.
 Every suppressed continuation in the episode emits one reason line instead of an empty rewake body, stating why no operator notice repeats and whether a Stop-owned retry stays scheduled.
@@ -618,7 +624,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Bounded attended fail-open.
 - Auto-arm-owned exhaustion alarms while the guard steps aside for open claims, including ordinary failures, pending and announced lost host hand-backs, and interruptions.
 - The same bound against a ledger frozen by an inert auto-arm with and without a verified failure episode.
-- Post-alarm continuation suppression.
+- Post-alarm continuation suppression, and the committed real wake that ends an alarmed episode.
 - Positive recovery reset.
 - Generation and legacy claim cases that must block or clear instead of allowing a blind stop.
 - Away-mode daemon ownership between watcher cycles and over a watcher lock left behind by an exited watcher, plus its dead, pid-reused, absent, stale-beacon, and away-mode-off negatives.

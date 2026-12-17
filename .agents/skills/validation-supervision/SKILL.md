@@ -25,6 +25,7 @@ An ask-user finding returns as `needs-decision`; firstmate loads `ask-user-autho
 Send the same worker one exact decision naming the decision key, step, action, affected finding IDs, instructions where needed, and exact response command, passing `--resolve-key` so the worker's open decision record closes at answer time.
 Require the matching `resolved` event, forbid `--yes`, and require the worker to process every synchronous return until completion or a genuinely new escalation.
 Resume fleet supervision immediately after the decision lands.
+`bin/fm-dod-lib.sh` also owns the worker's auto-fix gate scope, its two-round cap, and its every-third-reattach checkpoint; a `needs-decision` from any of them is decided under `ask-user-authority`, by approving the gate with the remaining findings filed as follow-ups or aborting to a minimal fix, never by allowing another open-ended round.
 
 Judge validation by the resolved state line from [`bin/fm-crew-state.sh`](../../../bin/fm-crew-state.sh), whose header owns outcome mappings and CI-monitor/daemon exceptions, never by shell liveness, the last status event, or a raw run record.
 Workers parked at approval or fix-review must follow the active gate help.

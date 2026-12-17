@@ -624,7 +624,12 @@ Do not include \`## Firstmate spec\`, later Firstmate build constraints, or your
 The \`--intent\` string you pass must be self-sufficient: that string plus the codebase must let a reader reconstruct roughly the same specification, without depending on a separate report, a PR, or context that lives only in this conversation.
 When the captain's intent refers to a report, decision, or PR ("do items 1, 2, 3, and 7 of the report"), write the substance of the referenced items into \`--intent\` in the captain's terms, not only the pointer; that substance is the captain's ask by reference, while Firstmate's build instructions and your own decisions still stay out.
 This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisions and tradeoffs; that advice does not apply to Firstmate-dispatched work.
+Scope exclusions the captain's intent states belong in \`--intent\` itself, not only in a verification plan, so review treats the excluded work as deliberate.
+A verification plan names only the brief's exact test commands; it never asks for a live harness lab or any probe beyond them.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
+At an auto-fix gate, choose fix only for a finding that breaks the accepted intent or is an error inside this task's change; decline the rest with \`--ignore\`, such as a warning about code outside the change being fixed, fault injection into state files, or a wider lock boundary, and name each declined finding as a follow-up in your report.
+After two review fix rounds or two test fix rounds, or a second finding on the same theme, stop and report \`needs-decision\` instead of starting another round.
+After every third reattach within one step, read \`no-mistakes axi status\`: if it shows more than two fix commits, or a probe or live lab nobody asked for, report \`needs-decision\` instead of reattaching.
 
 $drive_block
 A killed or timed-out call is never evidence the daemon died: the daemon accepts your response immediately and runs the round in the background, so the call was only ever waiting for a read while the run kept working.
