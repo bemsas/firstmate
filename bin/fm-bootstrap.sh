@@ -814,14 +814,25 @@ secondmate_liveness_one_timed() {  # <meta> <id> <label>
 # same thing - move on to the next secondmate. Respawned ids are recorded through
 # secondmate_note_respawned so a concurrent sweep can collect them after wait.
 # Probe classification, kill, and spawn live in fm-secondmate-liveness-lib.sh;
-# this function keeps this sweep's exact reporting.
+# this function keeps this sweep's exact reporting. A mate the watcher parked
+# behind its relaunch-bound marker gets the read-only poll probe, so no
+# automatic remote repair runs for it, and is never relaunched here; the
+# watcher's tick owns clearing that park.
 secondmate_liveness_one() {  # <meta> <id>
-  local meta=$1 id=$2
+  local meta=$1 id=$2 bound_marker mode=full
   if ! fm_secondmate_liveness_lock "$id"; then
     echo "SECONDMATE_LIVENESS: secondmate $id: skipped: another liveness check is already in progress"
     return 0
   fi
-  fm_secondmate_liveness_probe "$meta" "$id" full
+  bound_marker="$STATE/.secondmate-relaunch-bound-$id"
+  if [ -e "$bound_marker" ] || [ -L "$bound_marker" ]; then
+    mode=poll
+  fi
+  fm_secondmate_liveness_probe "$meta" "$id" "$mode"
+  if [ "$mode" = poll ] && [ "$FM_SM_LIVE_STATUS" = relaunchable ]; then
+    FM_SM_LIVE_STATUS=skipped
+    FM_SM_LIVE_REASON="auto-relaunch is parked behind $bound_marker; endpoint still $FM_SM_LIVE_STATE - relaunch it manually or retire the route"
+  fi
   case "$FM_SM_LIVE_STATUS" in
     silent)
       ;;

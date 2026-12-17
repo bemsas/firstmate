@@ -23,6 +23,14 @@
 # never retries without --automatic, so a remote too old to repair safely is
 # reported not ready instead of repaired the unsafe way.
 #
+# A deliberate secondmate stop holds the repair: while the sourcing caller's
+# $STATE records a stop for every mate (state/.secondmate-stopped) or for any
+# mate routed to this one's host (state/.secondmate-stopped-<id>), the gap is
+# reported and --fix is never sent, because starting a stopped Herdr server
+# restores and resumes every saved pane in its session, the stopped mates and
+# their finished workers included. bin/fm-secondmate-liveness-lib.sh's header
+# owns the stop record.
+#
 # Returns 0 when the host is ready, 1 when a gap remains, and 255 when SSH could
 # not complete. 255 means unknown remote completion, so a caller preserves its
 # route and reconciles on the same host instead of treating it as a refusal.
@@ -42,8 +50,56 @@ fm_remote_readiness_probe() { # <bin-dir> <secondmate-id> [doctor-args...]
   return "$rc"
 }
 
+# fm_secondmate_stop_marker <id>: print the stop record that holds <id> and
+# succeed, or fail when none does. The per-mate record wins over the home-wide
+# one so the reported path is the most specific.
+fm_secondmate_stop_marker() { # <secondmate-id>
+  local state=${STATE:-}
+  [ -n "$state" ] || return 1
+  if [ -e "$state/.secondmate-stopped-$1" ] || [ -L "$state/.secondmate-stopped-$1" ]; then
+    printf '%s\n' "$state/.secondmate-stopped-$1"
+    return 0
+  fi
+  if [ -e "$state/.secondmate-stopped" ] || [ -L "$state/.secondmate-stopped" ]; then
+    printf '%s\n' "$state/.secondmate-stopped"
+    return 0
+  fi
+  return 1
+}
+
+fm_remote_readiness_meta_host() { # <meta>
+  sed -n 's/^remote_host=//p' "$1" 2>/dev/null | tail -1
+}
+
+# fm_remote_readiness_repair_hold <secondmate-id>: print why an automatic repair
+# on <id>'s host is held and succeed, or fail when nothing holds it. A host
+# that cannot be read from <id>'s record is compared as unknown, so any stopped
+# remote mate holds it.
+fm_remote_readiness_repair_hold() { # <secondmate-id>
+  local id=$1 state=${STATE:-} host meta other other_host marker
+  [ -n "$state" ] || return 1
+  if marker=$(fm_secondmate_stop_marker "$id"); then
+    printf 'secondmate %s is deliberately stopped (%s)\n' "$id" "$marker"
+    return 0
+  fi
+  host=$(fm_remote_readiness_meta_host "$state/$id.meta")
+  for meta in "$state"/*.meta; do
+    [ -f "$meta" ] || continue
+    other=${meta##*/}
+    other=${other%.meta}
+    [ "$other" != "$id" ] || continue
+    [ -e "$state/.secondmate-stopped-$other" ] || [ -L "$state/.secondmate-stopped-$other" ] || continue
+    other_host=$(fm_remote_readiness_meta_host "$meta")
+    [ -n "$other_host" ] || continue
+    [ -z "$host" ] || [ "$other_host" = "$host" ] || continue
+    printf 'secondmate %s on %s is deliberately stopped (%s)\n' "$other" "$other_host" "$state/.secondmate-stopped-$other"
+    return 0
+  done
+  return 1
+}
+
 fm_remote_readiness_ensure() { # <bin-dir> <secondmate-id> [backend]
-  local bin_dir=$1 id=$2 backend=${3:-any} rc
+  local bin_dir=$1 id=$2 backend=${3:-any} rc hold
   local -a doctor_args=()
   [ "$backend" = any ] || doctor_args=(--backend "$backend")
 
@@ -57,6 +113,11 @@ fm_remote_readiness_ensure() { # <bin-dir> <secondmate-id> [backend]
   fi
   [ "$rc" -ne 0 ] || return 0
   [ "$rc" -ne 255 ] || return 255
+  if hold=$(fm_remote_readiness_repair_hold "$id"); then
+    FM_REMOTE_READINESS_OUT="error: automatic repair is held: $hold; starting a stopped server would resume every saved pane on that host, so lift the stop before repairing it
+$FM_REMOTE_READINESS_OUT"
+    return 1
+  fi
 
   fm_remote_readiness_probe "$bin_dir" "$id" --fix --automatic ${doctor_args[@]+"${doctor_args[@]}"}
   rc=$?

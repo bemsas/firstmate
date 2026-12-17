@@ -32,6 +32,16 @@
 # and only once the composer reads empty. An unreadable launch environment is
 # `skipped`, never a relaunch. A process the backend cannot name stays `alive`.
 #
+# A deliberate stop sticks: state/.secondmate-stopped-<id> holds one mate and
+# state/.secondmate-stopped holds every mate of this home. Either file's
+# presence is the whole record (its content is a free-form note), and only
+# removing it lifts the stop. A held mate is never probed, repaired, killed, or
+# relaunched by the sweep or the watcher - the probe reports it `skipped` with
+# no backend or remote call - and bin/fm-remote-readiness-lib.sh holds the
+# automatic repair for its whole host, because starting a stopped Herdr server
+# resumes every saved pane in that session. Teardown removes the per-mate
+# record with the mate.
+#
 # Replacement relaunch goes through `bin/fm-spawn.sh <id> --secondmate` with
 # FM_SPAWN_NO_GUARD=1, the same guarded path every recovery uses. A local mate
 # is pinned to its recorded backend. That path re-resolves placement from the
@@ -151,6 +161,11 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend expected_remote_backend
   window=$(fm_meta_get "$meta" window)
   [ -n "$window" ] || { FM_SM_LIVE_STATUS=silent; return 0; }
+  local stop_marker
+  if stop_marker=$(fm_secondmate_stop_marker "$id"); then
+    FM_SM_LIVE_REASON="deliberately stopped ($stop_marker); remove that record to resume supervision"
+    return 0
+  fi
   harness=$(fm_meta_get "$meta" harness)
   remote_host=$(fm_meta_get "$meta" remote_host)
   if [ -n "$remote_host" ]; then
