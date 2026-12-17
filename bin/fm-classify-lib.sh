@@ -1373,7 +1373,11 @@ EOF
 # FM_OPEN_DECISIONS_FOLD_VERSION must be bumped whenever
 # _fm_decision_fold_line semantics change, so persisted state from an older
 # interpretation is discarded and rebuilt from byte 0; the kind suffix does the
-# same when a task kind changes, because kind changes the fold below.
+# same when a task kind changes the fold below. Kind changes the fold only
+# through the ship/scout terminal rule, so _fm_open_decisions_version_ok
+# compares kinds by that fold class: a secondmate whose metadata is removed or
+# restored (kind `unknown` <-> `secondmate`) keeps its cursor instead of
+# refolding a long log from byte 0.
 #
 # Cursor invalidation is deliberately minimal, matching how status files are
 # ACTUALLY used in this repo: every one is created once (`>`) and only ever
@@ -1442,6 +1446,33 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
 FM_OPEN_DECISIONS_FOLD_VERSION=11
+
+# 0 when a persisted cursor version <persisted> folds exactly as <expected>:
+# equal after each one's kind segment (the field after the first colon) is
+# replaced by its fold class. ship and scout share the terminal rule; every
+# other kind folds without it. Any other difference - fold number, override
+# suffix, timed suffix, or an optional `version=` prefix - still refuses.
+_fm_open_decisions_version_ok() {  # <persisted> <expected>
+  local __fm_vok_persisted __fm_vok_expected
+  [ "$1" = "$2" ] && return 0
+  _fm_open_decisions_version_class "$1" __fm_vok_persisted
+  _fm_open_decisions_version_class "$2" __fm_vok_expected
+  [ "$__fm_vok_persisted" = "$__fm_vok_expected" ]
+}
+
+_fm_open_decisions_version_class() {  # <version> <out-var>
+  local __fm_vcl_head __fm_vcl_rest __fm_vcl_kind __fm_vcl_tail=''
+  case "$1" in *:*) ;; *) printf -v "$2" '%s' "$1"; return 0 ;; esac
+  __fm_vcl_head=${1%%:*}
+  __fm_vcl_rest=${1#*:}
+  __fm_vcl_kind=${__fm_vcl_rest%%:*}
+  case "$__fm_vcl_rest" in *:*) __fm_vcl_tail=":${__fm_vcl_rest#*:}" ;; esac
+  case "$__fm_vcl_kind" in
+    ship|scout) __fm_vcl_kind=terminal ;;
+    secondmate|unknown) __fm_vcl_kind=nonterminal ;;
+  esac
+  printf -v "$2" '%s' "$__fm_vcl_head:$__fm_vcl_kind$__fm_vcl_tail"
+}
 
 # Fold-version suffix naming any classification override in effect, so a cursor
 # folded under one is never trusted by a fold without it, or the reverse.
@@ -1625,7 +1656,7 @@ status_open_decisions_incremental() {  # <status-file> [<captured-end-offset>] [
       case "$first" in
         version=*)
           version=${first#version=}
-          [ "$version" = "$fold_version" ] || version=''
+          _fm_open_decisions_version_ok "$version" "$fold_version" || version=''
           rest=${cursor_data#*$'\n'}
           offset_line=${rest%%$'\n'*}
           case "$offset_line" in
@@ -1798,7 +1829,7 @@ status_open_decisions_cursor_exact() {  # <status-file> <kind> <ident> <size>
   [ -f "$cf" ] && [ -r "$cf" ] && [ ! -L "$cf" ] || return 1
   {
     IFS= read -r version && IFS= read -r offset && IFS= read -r cursor_ident &&
-      [ "$version" = "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" ] &&
+      _fm_open_decisions_version_ok "$version" "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" &&
       [ "$offset" = "offset=$size" ] &&
       [ "$cursor_ident" = "ident=$ident" ] &&
       LC_ALL=C command cat
@@ -1819,7 +1850,7 @@ status_open_decisions_cursor_capture() {  # <status-file> <kind> <ident> <size> 
     IFS= read -r version && IFS= read -r offset && IFS= read -r cursor_ident &&
       open=$(LC_ALL=C command cat)
   } < "$cf" 2>/dev/null || return 1
-  [ "$version" = "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" ] || return 1
+  _fm_open_decisions_version_ok "$version" "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" || return 1
   case "$offset" in offset=*) offset=${offset#offset=} ;; *) return 1 ;; esac
   case "$offset" in ''|*[!0-9]*) return 1 ;; esac
   [ "$cursor_ident" = "ident=$ident" ] && [ "$offset" -le "$size" ] || return 1
@@ -1851,7 +1882,7 @@ status_open_decisions_cursor_resume() {  # <status-file>
     IFS= read -r version && IFS= read -r offset && IFS= read -r cursor_ident &&
       open=$(LC_ALL=C command cat)
   } < "$cf" 2>/dev/null || return 1
-  [ "$version" = "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" ] || return 1
+  _fm_open_decisions_version_ok "$version" "version=$FM_OPEN_DECISIONS_FOLD_VERSION:$kind" || return 1
   offset=${offset#offset=}
   case "$offset" in ''|*[!0-9]*) return 1 ;; esac
   _fm_status_read_ident_size "$f" || return 1
@@ -2475,7 +2506,7 @@ status_open_decisions_cursor_offset() {  # <status-file>
       case "$first" in
         version=*)
           version=${first#version=}
-          [ "$version" = "$fold_version" ] || version=''
+          _fm_open_decisions_version_ok "$version" "$fold_version" || version=''
           rest=${cursor_data#*$'\n'}
           offset_line=${rest%%$'\n'*}
           case "$offset_line" in
@@ -2563,23 +2594,26 @@ status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
 # 0 when a status line is an informational `note:` or a reserved-key
 # pending-reply resolution. Those lines never fold into OPEN DECISIONS, so the
 # drain's unread-status surface is their only guaranteed presentation.
+# Runs once per unread line, so it takes every field through out-vars: a
+# command substitution per line forks, and a reset cursor sends a whole
+# multi-megabyte log through here.
 status_line_is_unread_surface() {  # <status-line>
-  local line=$1 verb key note resolve held prefix
+  local line=$1 __fm_unread_verb __fm_unread_key __fm_unread_note resolve held prefix
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
-  [ "$verb" = note ] && return 0
+  status_line_verb "$line" __fm_unread_verb
+  [ "$__fm_unread_verb" = note ] && return 0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
-  case "$verb" in
+  case "$__fm_unread_verb" in
     "$resolve"|"$held") ;;
     *) return 1 ;;
   esac
-  key=$(_fm_decision_key "$line") || return 1
-  note=$(status_line_note "$line")
+  _fm_decision_key "$line" default __fm_unread_key || return 1
+  status_line_note "$line" __fm_unread_note
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
-    case "$key" in
+    case "$__fm_unread_key" in
       "$prefix"*)
-        _fm_decision_key_transition_allowed "$key" "$note"
+        _fm_decision_key_transition_allowed "$__fm_unread_key" "$__fm_unread_note"
         return
         ;;
     esac
