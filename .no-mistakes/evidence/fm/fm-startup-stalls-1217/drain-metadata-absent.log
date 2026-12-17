@@ -1,0 +1,5 @@
+OPEN DECISIONS (still open, folded from the durable status logs - not just the latest line):
+mate [key=route] needs-decision: choose north
+OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'
+OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.
+exit=0 elapsed_seconds=9

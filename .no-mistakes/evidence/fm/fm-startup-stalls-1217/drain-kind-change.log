@@ -1,0 +1,5 @@
+STATUS OUTCOME BACKSTOP (newest captain-facing task event has no covering branch outcome):
+mate done: task complete
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+exit=0 elapsed_ms=12563
+open_decision_closed=true
