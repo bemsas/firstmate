@@ -470,7 +470,8 @@ The watcher's liveness tick applies the identical rule during ordinary supervisi
 - The remote endpoint is probed read-only once per cadence.
 - Only a positive `dead` or `missing` reply relaunches through that command.
 - An unreachable transport or inconclusive state is left untouched rather than replaced locally.
-- A deliberately stopped mate is neither probed nor relaunched, and no automatic readiness repair runs on its host, because starting a stopped Herdr server resumes every saved pane in its session ([stop record](../bin/fm-secondmate-liveness-lib.sh)).
+- A deliberate stop persists across both the session-start sweep and the watcher's liveness tick; a home-wide stop applies to every mate, while a per-mate stop also holds automatic readiness repair for its host until the stop record is removed ([stop record](../bin/fm-secondmate-liveness-lib.sh)).
+- This host-wide repair hold matters for Herdr because starting its server resumes every saved pane in the session, including stopped mates and their finished workers.
 
 ### Inventory reconcile for markerless routes
 
