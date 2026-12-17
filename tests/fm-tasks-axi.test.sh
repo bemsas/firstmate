@@ -12,6 +12,7 @@
 # that the command refuses addressing it cannot keep correct, and that bootstrap
 # reports any code-root copy that is not this home's own file while staying
 # silent for a link into the home, an absent copy, and the single-home layout.
+# It also covers bin/fm-tasks-axi-lib.sh's guarded dead-lock recovery.
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -242,6 +243,58 @@ test_wrapper_single_home() {
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
+# fm_tasks_axi_remove_dead_lock removes only a provably abandoned tasks-axi lock,
+# and only under its recovery guard: a recoverer that waited behind another one
+# re-proves the lock it then finds instead of deleting a fresh live lock.
+lock_helper() {  # <lock> ; runs the helper in a fresh shell, prints nothing
+  bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-tasks-axi-lib.sh"; fm_tasks_axi_remove_dead_lock "$2"' _ "$ROOT" "$1"
+}
+
+old_lock() {  # <lock> <token>
+  printf '%s\n' "$2" > "$1"
+  touch -t 202001010000 "$1"
+}
+
+test_dead_lock_recovery() {
+  local dir="$TMP_ROOT/dead-lock" dead lock helper_pid helper_rc
+  mkdir -p "$dir"
+  lock="$dir/backlog.md.lock"
+  dead=$(bash -c 'echo $$')
+
+  old_lock "$lock" "$dead:abandoned:0:1"
+  lock_helper "$lock" && [ ! -e "$lock" ] ||
+    fail "dead-lock: an old lock whose pid is gone should be removed"
+  pass "dead-lock: an old lock whose pid is gone is removed"
+
+  old_lock "$lock" "$$:live:0:1"
+  if lock_helper "$lock" || [ ! -e "$lock" ]; then fail "dead-lock: a live holder's lock must stay"; fi
+  printf '%s:young:0:1\n' "$dead" > "$lock"
+  if lock_helper "$lock" || [ ! -e "$lock" ]; then fail "dead-lock: a young lock must stay"; fi
+  old_lock "$lock" "not-a-token"
+  if lock_helper "$lock" || [ ! -e "$lock" ]; then fail "dead-lock: an unparseable lock must stay"; fi
+  pass "dead-lock: live, young, and unparseable locks stay in place"
+
+  # Another recoverer holds the guard while the dead lock is replaced by a live one.
+  old_lock "$lock" "$dead:abandoned:0:1"
+  bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_acquire_wait "$2.recover" || exit 1
+    : > "$3/held"; while [ ! -e "$3/go" ]; do sleep 0.05; done
+    printf "%s:fresh:0:1\n" "$4" > "$2"; fm_lock_release "$2.recover"' _ "$ROOT" "$lock" "$dir" "$$" &
+  while [ ! -e "$dir/held" ]; do sleep 0.05; done
+  lock_helper "$lock" &
+  helper_pid=$!
+  sleep 0.5
+  kill -0 "$helper_pid" 2>/dev/null ||
+    fail "dead-lock: a second recoverer acted while the guard was held"
+  : > "$dir/go"
+  if wait "$helper_pid"; then helper_rc=0; else helper_rc=$?; fi
+  wait
+  [ "$helper_rc" -ne 0 ] && [ "$(cat "$lock")" = "$$:fresh:0:1" ] ||
+    fail "dead-lock: a waiting recoverer removed the live lock that replaced the dead one"
+  pass "dead-lock: a waiting recoverer re-proves and keeps a replacement live lock"
+}
+
+test_dead_lock_recovery
+
 if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_bare_tasks_axi_fork_is_detected
   test_wrapper_writes_through_to_home

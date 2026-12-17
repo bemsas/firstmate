@@ -12,7 +12,8 @@
 #
 # If tasks-axi reports a lock failure, this host may remove and retry once only
 # for its own backlog or delivered lock whose pid is dead and whose mtime is at
-# least 30 seconds old. No live or uncertain lock is touched. On confirmed
+# least 30 seconds old (fm_tasks_axi_remove_dead_lock owns that proof). No live
+# or uncertain lock is touched. On confirmed
 # receipt the delivered scratch file is removed; no other path is deletable.
 set -eu
 
@@ -20,7 +21,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DEST="$FM_HOME/data/backlog.md"
-LOCK_STALE_SECS=30
 
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
@@ -52,30 +52,6 @@ list_keys() { # <file>
       if (id != "" && !seen[id]++) print id
     }
   ' "$1"
-}
-
-lock_age() {
-  local modified now
-  if [ "$(uname 2>/dev/null)" = Darwin ]; then
-    modified=$(/usr/bin/stat -f '%m' "$1" 2>/dev/null) || return 1
-  else
-    modified=$(stat -c '%Y' "$1" 2>/dev/null) || return 1
-  fi
-  now=$(date +%s) || return 1
-  case "$modified$now" in *[!0-9]*) return 1 ;; esac
-  printf '%s\n' "$((now - modified))"
-}
-
-remove_dead_stale_lock() { # <lock-path>
-  local lock=$1 token pid age
-  [ -f "$lock" ] && [ ! -L "$lock" ] || return 1
-  IFS= read -r token < "$lock" || return 1
-  pid=${token%%:*}
-  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null && return 1
-  age=$(lock_age "$lock") || return 1
-  [ "$age" -ge "$LOCK_STALE_SECS" ] || return 1
-  rm -f -- "$lock"
 }
 
 run_move() { # <keys...>
@@ -168,7 +144,7 @@ if [ "${#TO_MOVE[@]}" -gt 0 ]; then
   if ! MOVE_OUT=$(run_move "${TO_MOVE[@]}" 2>&1); then
     recovered=0
     for lock in "$DELIVERED.lock" "$DEST.lock"; do
-      if remove_dead_stale_lock "$lock"; then recovered=1; fi
+      if fm_tasks_axi_remove_dead_lock "$lock"; then recovered=1; fi
     done
     if [ "$recovered" -ne 1 ] || ! MOVE_OUT=$(run_move "${TO_MOVE[@]}" 2>&1); then
       [ "$DEST_CREATED" -eq 0 ] || rm -f -- "$DEST"
