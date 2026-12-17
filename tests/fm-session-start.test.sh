@@ -2956,7 +2956,7 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "away mode is recorded (legacy flag with no posture record), but NO daemon is running" "AFK digest did not report away mode with no daemon"
+  assert_contains "$out" "away mode is recorded (legacy flag with no posture record), but this home never launches the away daemon" "AFK digest did not call a host-home away flag stale"
   assert_contains "$out" "Away mode is active" "next step did not switch to AFK guidance"
   assert_contains "$out" "ensure the daemon is running" "next step did not delegate watcher ownership to the daemon"
   assert_contains "$out" "- Away mode: active" "supervision block did not include active AFK state"
@@ -2977,7 +2977,7 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "quiet mode is recorded (legacy flag with no posture record), but NO daemon is running" "AFK digest did not report quiet mode for a quiet-content flag"
+  assert_contains "$out" "quiet mode is recorded (legacy flag with no posture record), but NO quiet daemon is running" "AFK digest did not report quiet mode for a quiet-content flag"
   assert_contains "$out" "only an explicit /quiet off exits it" "AFK digest lost the explicit-only exit rule"
   assert_contains "$out" "Quiet mode is active" "next step did not switch to quiet-mode guidance"
   assert_contains "$out" "load /quiet" "next step did not name the /quiet skill"
@@ -3029,7 +3029,7 @@ EOF
 
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
 
-  assert_contains "$out" "away mode is recorded (legacy flag with no posture record), but NO daemon is running" "a legacy empty .afk flag was not read as away mode"
+  assert_contains "$out" "away mode is recorded (legacy flag with no posture record), but this home never launches the away daemon" "a legacy empty .afk flag was not read as away mode"
   assert_contains "$out" "Away mode is active" "a legacy empty .afk flag did not drive away-mode next-step guidance"
   assert_not_contains "$out" "Quiet mode" "a legacy empty .afk flag leaked quiet-mode text"
 

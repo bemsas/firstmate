@@ -628,8 +628,8 @@ Scope exclusions the captain's intent states belong in \`--intent\` itself, not 
 A verification plan names only the brief's exact test commands; it never asks for a live harness lab or any probe beyond them.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 At an auto-fix gate, choose fix only for a finding that breaks the accepted intent or is an error inside this task's change; decline the rest with \`--ignore\`, such as a warning about code outside the change being fixed, fault injection into state files, or a wider lock boundary, and name each declined finding as a follow-up in your report.
-After two review fix rounds or two test fix rounds, or a second finding on the same theme, stop and report \`needs-decision\` instead of starting another round.
-After every third reattach within one step, read \`no-mistakes axi status\`: if it shows more than two fix commits, or a probe or live lab nobody asked for, report \`needs-decision\` instead of reattaching.
+After two review fix rounds or two test fix rounds, or a second finding on the same theme, stop and report \`needs-decision [at=<epoch>] [key=nm-<run>-<step>]: {why}\` instead of starting another round; this only escalates and never aborts the run.
+After every third reattach within one step, read \`no-mistakes axi status\`: if it shows more than two fix commits, or a probe or live lab nobody asked for, report \`needs-decision [at=<epoch>] [key=nm-<run>-<step>]: {why}\` instead of reattaching.
 
 $drive_block
 A killed or timed-out call is never evidence the daemon died: the daemon accepts your response immediately and runs the round in the background, so the call was only ever waiting for a read while the run kept working.

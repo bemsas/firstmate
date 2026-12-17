@@ -278,7 +278,7 @@ afk_follow_bound() {  # <value> <default>
   case "$1" in ''|*[!0-9]*|0) printf '%s\n' "$2" ;; *) printf '%s\n' "$1" ;; esac
 }
 afk_follow_daemon() {
-  local follow="$STATE/.claude-afk-follow" token tmp poll grace limit started down_since=-1 x_mode
+  local follow="$STATE/.claude-afk-follow" token tmp poll grace limit started down_since=-1 x_mode mode
   fm_session_lock_owned_by_self "$STATE" || return 0
   fm_afk_daemon_owns_supervision "$STATE" || return 0
   poll=$(afk_follow_bound "${FM_CLAUDE_AFK_FOLLOW_POLL:-}" 15)
@@ -305,12 +305,18 @@ afk_follow_daemon() {
     [ $((SECONDS - down_since)) -ge "$grace" ] && break
   done
   rm -f "$follow" 2>/dev/null || true
+  # Keep the recorded mode: an /afk entry would replace a quiet record.
+  mode=$(fm_afk_mode "$STATE")
   {
-    printf 'firstmate away-mode supervision is OFF - the away daemon stopped while state/.afk still records away mode, so no watcher runs and no wake can reach this session.\n'
+    printf 'firstmate %s-mode supervision is OFF - the %s daemon stopped while state/.afk still records %s mode, so no watcher runs and no wake can reach this session.\n' "$mode" "$mode" "$mode"
     x_mode=0
     [ ! -f "$CONFIG/x-mode.env" ] || x_mode=1
-    "$SCRIPT_DIR/fm-supervision-instructions.sh" --afk 1 --x-mode "$x_mode" --repair-line 2>/dev/null \
-      || printf 'Away mode owns watcher supervision; load /afk and ensure the daemon is running instead of starting normal supervision directly.\n'
+    "$SCRIPT_DIR/fm-supervision-instructions.sh" --afk 1 --afk-mode "$mode" --x-mode "$x_mode" --repair-line 2>/dev/null \
+      || if [ "$mode" = quiet ]; then
+        printf 'Quiet mode owns watcher supervision; load /quiet and ensure the daemon is running instead of starting normal supervision directly.\n'
+      else
+        printf 'Away mode owns watcher supervision; load /afk and ensure the daemon is running instead of starting normal supervision directly.\n'
+      fi
   } >&2
   return 2
 }

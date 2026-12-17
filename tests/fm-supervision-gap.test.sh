@@ -35,8 +35,8 @@ cleanup_daemons() {
 trap cleanup_daemons EXIT
 
 # A primary checkout in away mode with one task in flight.
-make_away_home() {
-  local dir=$1
+make_away_home() {  # <dir> [away|quiet]
+  local dir=$1 mode=${2:-away}
   mkdir -p "$dir/state" "$dir/config"
   git init -q "$dir"
   git -C "$dir" commit -q --allow-empty -m init
@@ -50,7 +50,7 @@ exit 1
 SH
   chmod +x "$dir/bin/fm-watch-arm.sh"
   : > "$dir/state/task.meta"
-  printf 'away\n' > "$dir/state/.afk"
+  printf '%s\n' "$mode" > "$dir/state/.afk"
   printf '%s\n' "$dir"
 }
 
@@ -123,6 +123,25 @@ test_daemon_death_under_away_record_wakes_the_primary_once() {
   pass "supervision-gap: a daemon that stops under the away record wakes the primary once"
 }
 
+# An /afk entry would replace a quiet record with an away one, so the wake for
+# a stopped quiet daemon must send the session to /quiet.
+test_quiet_daemon_death_keeps_quiet_mode() {
+  local dir out pid status
+  dir=$(make_away_home "$TMP_ROOT/quiet-death" quiet)
+  out="$dir/hook.out"
+  start_daemon "$dir"
+  run_stop_bg "$dir" "$out"
+  pid=$HOOK_PID
+  sleep 1.5
+  kill "$DAEMON_PID"
+  hook_status "$pid" 20; status=$HOOK_STATUS
+  [ "$status" = 2 ] || fail "the follower did not wake the primary after the quiet daemon stopped (status $status): $(cat "$out")"
+  assert_contains "$(cat "$out")" "quiet-mode supervision is OFF" "the wake did not name quiet mode"
+  assert_contains "$(cat "$out")" "load /quiet and ensure the daemon is running" "the wake did not send the session to /quiet"
+  assert_not_contains "$(cat "$out")" "/afk" "the wake sent a quiet session to /afk"
+  pass "supervision-gap: a stopped quiet daemon's wake keeps quiet mode"
+}
+
 test_return_from_away_ends_the_follow_quietly() {
   local dir out pid status
   dir=$(make_away_home "$TMP_ROOT/return")
@@ -178,15 +197,18 @@ test_no_daemon_at_stop_stays_inert() {
 # shows the gap: a session that ran the daemon closed, the daemon shut down
 # with it, and the away record stayed with nothing running for days.
 SESSION_START="$ROOT/bin/fm-session-start.sh"
-run_session_start() {  # <home> <root>
+run_session_start() {  # <home> <root> [primary-harness]
   env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
     FM_HOME="$1" FM_ROOT_OVERRIDE="$2" PATH="$FAKEBIN:/usr/bin:/bin" \
-    "$SESSION_START" 2>&1
+    FM_TEST_HARNESS="${3:-claude}" "$SESSION_START" 2>&1
 }
 
-make_session_world() {  # <name>; echoes <home>|<root>
+# A home that opts out of the supervision host launches the away daemon, as
+# the live plain-arm home does; pass "host" to keep the host on.
+make_session_world() {  # <name> [host]; echoes <home>|<root>
   local w="$TMP_ROOT/$1"
   mkdir -p "$w/home/state" "$w/home/data" "$w/home/config"
+  [ "${2:-}" = host ] || : > "$w/home/config/supervision-host-off"
   git init -q -b main "$w/root"
   git -C "$w/root" commit -q --allow-empty -m init
   FM_HOME="$w/home" "$ROOT/bin/fm-afk-contract.sh" enter >/dev/null 2>&1 || fail "could not record the away posture"
@@ -219,9 +241,26 @@ test_session_start_keeps_the_daemon_line_while_it_runs() {
   pass "supervision-gap: session start keeps the daemon line while the daemon runs"
 }
 
+# Pi, and away mode on a home that runs the supervision host, never launch the
+# daemon (bin/fm-afk-launch.sh refuses), so a flag there is stale, not a
+# daemon to restart.
+test_session_start_never_asks_to_restart_a_refused_daemon() {
+  local rec home root out harness
+  for harness in pi claude; do
+    rec=$(make_session_world "start-refused-$harness" host)
+    IFS='|' read -r home root <<<"$rec"
+    out=$(run_session_start "$home" "$root" "$harness")
+    assert_contains "$out" "this home never launches the away daemon" "$harness: the digest did not call the flag stale"
+    assert_not_contains "$out" "restart the daemon" "$harness: the digest told the session to restart a refused daemon"
+  done
+  pass "supervision-gap: session start never asks Pi or supervision-host homes to restart a refused daemon"
+}
+
 test_daemon_death_under_away_record_wakes_the_primary_once
+test_quiet_daemon_death_keeps_quiet_mode
 test_return_from_away_ends_the_follow_quietly
 test_daemon_restart_within_grace_is_quiet
 test_no_daemon_at_stop_stays_inert
 test_session_start_reports_away_record_with_no_daemon
 test_session_start_keeps_the_daemon_line_while_it_runs
+test_session_start_never_asks_to_restart_a_refused_daemon
