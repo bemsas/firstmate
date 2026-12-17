@@ -1,0 +1,8 @@
+ok - supervision-gap: a daemon that stops under the away record wakes the primary once
+ok - supervision-gap: a stopped quiet daemon's wake keeps quiet mode
+ok - supervision-gap: leaving away mode ends the daemon follow quietly
+ok - supervision-gap: a daemon restart inside the grace is not reported
+ok - supervision-gap: a Stop with no away daemon stays inert for the guard
+ok - supervision-gap: session start says plainly that away is recorded with no daemon, and since when
+ok - supervision-gap: session start keeps the daemon line while the daemon runs
+ok - supervision-gap: session start never asks Pi or supervision-host homes to restart a refused daemon
